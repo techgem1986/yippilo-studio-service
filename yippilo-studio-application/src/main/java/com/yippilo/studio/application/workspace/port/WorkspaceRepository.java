@@ -10,6 +10,8 @@ public interface WorkspaceRepository {
 
   Optional<Workspace> findById(UUID id);
 
+  Optional<Workspace> findByIdForUpdate(UUID id);
+
   /** Returns only workspaces where the user has an active membership. */
   PageResult<WorkspaceView> findForUser(UUID userId, int page, int size);
 

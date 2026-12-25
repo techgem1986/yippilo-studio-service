@@ -10,9 +10,8 @@ public interface EmailTokenRepository {
 
   void insert(EmailToken token);
 
-  Optional<EmailToken> findByHash(String tokenHash);
-
-  void markConsumed(UUID tokenId, Instant consumedAt);
+  /** Atomically consumes an unexpired token and returns it exactly once. */
+  Optional<EmailToken> consume(String tokenHash, EmailTokenPurpose purpose, Instant consumedAt);
 
   /** Removes previously issued, still-usable tokens of the same purpose for a user. */
   void deleteUsableFor(UUID userId, EmailTokenPurpose purpose);

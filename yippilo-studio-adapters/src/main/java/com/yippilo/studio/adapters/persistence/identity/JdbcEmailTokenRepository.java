@@ -39,20 +39,16 @@ public class JdbcEmailTokenRepository implements EmailTokenRepository {
   }
 
   @Override
-  public Optional<EmailToken> findByHash(String tokenHash) {
+  public Optional<EmailToken> consume(
+      String tokenHash, EmailTokenPurpose purpose, Instant consumedAt) {
     return jdbc.sql(
-            "SELECT id, user_id, purpose, token_hash, expires_at, consumed_at, created_at"
-                + " FROM email_tokens WHERE token_hash = ?")
-        .param(tokenHash)
+            "UPDATE email_tokens SET consumed_at = ?::timestamptz"
+                + " WHERE token_hash = ? AND purpose = ? AND consumed_at IS NULL"
+                + " AND expires_at > ?::timestamptz"
+                + " RETURNING id, user_id, purpose, token_hash, expires_at, consumed_at, created_at")
+        .params(JsonCodec.toDb(consumedAt), tokenHash, purpose.name(), JsonCodec.toDb(consumedAt))
         .query(this::map)
         .optional();
-  }
-
-  @Override
-  public void markConsumed(UUID tokenId, Instant consumedAt) {
-    jdbc.sql("UPDATE email_tokens SET consumed_at = ?::timestamptz WHERE id = ?")
-        .params(JsonCodec.toDb(consumedAt), tokenId)
-        .update();
   }
 
   @Override

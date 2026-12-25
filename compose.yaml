@@ -100,7 +100,10 @@ services:
       YIPPILO_BOOTSTRAP_ADMIN_PASSWORD: ${YIPPILO_BOOTSTRAP_ADMIN_PASSWORD:?set YIPPILO_BOOTSTRAP_ADMIN_PASSWORD (run scripts/local-up.sh)}
       YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME: ${YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME:-Local Administrator}
       YIPPILO_BOOTSTRAP_WORKSPACE_NAME: ${YIPPILO_BOOTSTRAP_WORKSPACE_NAME:-Local Workspace}
+      MAIL_CAPTURE_DIR: /var/lib/yippilo/mail
       SERVER_PORT: 8080
+    volumes:
+      - yippilo-mail:/var/lib/yippilo/mail
     ports:
       - "${API_PORT:-8080}:8080"
     depends_on:
@@ -204,3 +207,4 @@ volumes:
   yippilo-rabbitmq:
   yippilo-seaweedfs:
   yippilo-valkey:
+  yippilo-mail:

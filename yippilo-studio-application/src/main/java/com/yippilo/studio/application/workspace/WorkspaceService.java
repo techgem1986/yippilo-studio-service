@@ -136,9 +136,13 @@ public final class WorkspaceService {
 
   public WorkspaceMemberView upsertMember(
       UUID workspaceId, UUID actorUserId, String email, UserRole role) {
-    requireAdmin(workspaceId, actorUserId);
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
+      workspaceRepository
+          .findByIdForUpdate(workspaceId)
+          .orElseThrow(
+              () -> ApplicationException.notFound("WORKSPACE_NOT_FOUND", "Workspace not found."));
+      requireAdmin(workspaceId, actorUserId);
       UserAccount target =
           userRepository
               .findByEmail(UserAccount.normalizeEmail(email))

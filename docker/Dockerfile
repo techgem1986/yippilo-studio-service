@@ -26,7 +26,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-RUN useradd --system --uid 10001 --create-home yippilo
+RUN useradd --system --uid 10001 --create-home yippilo \
+    && mkdir -p /var/lib/yippilo/mail \
+    && chown -R yippilo:yippilo /var/lib/yippilo \
+    && chmod 700 /var/lib/yippilo/mail
 COPY --from=build /workspace/yippilo-studio-boot/target/yippilo-studio-service.jar /app/app.jar
 USER yippilo
 EXPOSE 8080

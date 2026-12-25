@@ -37,6 +37,14 @@ public class JdbcWorkspaceRepository implements WorkspaceRepository {
   }
 
   @Override
+  public Optional<Workspace> findByIdForUpdate(UUID id) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM workspaces w WHERE w.id = ? FOR UPDATE")
+        .param(id)
+        .query(this::map)
+        .optional();
+  }
+
+  @Override
   public PageResult<WorkspaceView> findForUser(UUID userId, int page, int size) {
     List<WorkspaceView> items =
         jdbc.sql(

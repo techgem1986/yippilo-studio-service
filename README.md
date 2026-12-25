@@ -263,8 +263,17 @@ docker compose -f compose.yaml --profile cache up -d     # Valkey 9.2.2 cache (o
 
 Valkey is deliberately **not** part of the default stack: PostgreSQL is the source of truth for
 durable coordination, and caching is added only if profiling shows a concrete need. Mailpit is
-available for inspecting captured verification/reset emails when an SMTP relay is wired in later
-phases; the current local mail adapter captures messages in memory and to an optional directory.
+not connected to the current mail adapter. Verification and password-reset messages are written
+to the private `yippilo-mail` volume. To retrieve a token locally:
+
+```bash
+docker compose exec api ls -1 /var/lib/yippilo/mail
+docker compose exec api cat /var/lib/yippilo/mail/mail-EXAMPLE.txt  # replace with a listed filename
+```
+
+Treat these files as secrets, restrict access to the Docker volume, and remove expired messages.
+For a non-Docker run, messages are written under `./capture/mail` unless `MAIL_CAPTURE_DIR` is set.
+An SMTP provider has not been implemented; do not use the local capture adapter for production mail.
 
 ### Verifying a running stack manually
 
@@ -351,9 +360,9 @@ The integration-test profile (`application-test.yml`) enables the bootstrap admi
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MAIL_ENABLED` | `false` | Enables an SMTP mail adapter when configured; local profile uses capture. |
-| `MAIL_FROM` | `no-reply@yippilo.local` | Sender address. |
-| `MAIL_CAPTURE_DIR` | *(empty)* | Optional directory for captured local mail files. Message bodies (tokens) are never logged. |
+| `MAIL_ENABLED` | `false` | Reserved for future SMTP integration; the current adapter always captures locally. |
+| `MAIL_FROM` | `no-reply@yippilo.local` | Reserved sender address for future SMTP integration. |
+| `MAIL_CAPTURE_DIR` | `./capture/mail` | Local capture directory. Compose uses `/var/lib/yippilo/mail` in a named volume; an empty value is reserved for in-memory tests. |
 | `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | Renderer binaries used by the worker image. |
 | `RENDER_MAX_CONCURRENT` | `2` | Render concurrency bound in the worker. |
 
@@ -437,7 +446,8 @@ service uses server-managed cookies instead of bearer tokens in browser storage.
 Session policy (`application.yml`): 8-hour idle timeout, `HttpOnly`, `SameSite=Lax`,
 `Secure` controlled by `SESSION_COOKIE_SECURE`. Cleanup runs every 15 minutes. Changing a password
 through password reset revokes all of that user's sessions using the Spring Session
-principal-name index.
+principal-name index keyed by immutable user ID. Migration V003 invalidates existing authenticated
+sessions indexed by email, so users must sign in again after upgrading.
 
 `curl` example (same flow as the integration tests and the SPA client):
 
@@ -533,12 +543,13 @@ tear containers down via Ryuk.
 | `PageResultTest`, `UserAccountTest`, `WorkspaceTest` | Domain invariants | 9 tests, pass |
 | `SecretMaskerTest`, `SecretTokensTest`, `ApplicationExceptionTest` | Application policies/utilities | 5 tests, pass |
 | `MigrationResourcesTest` | Flyway resource contract | 2 tests, pass |
+| `CapturingMailAdapterTest` | Local message persistence and write-failure handling | 2 tests, pass |
 | `ApiExceptionHandlerTest` | RFC 9457 mapping with standalone MockMvc | 2 tests, pass |
 | `ConcurrencyLimiterTest` | Worker concurrency bound | 2 tests, pass |
 | `ArchitectureTest` | Module dependency + cycle rules (6 rules) | 6 tests, pass |
 | `ApiStartupIT` (`@Tag integration`, `phase-1`) | Readiness with real DB/RabbitMQ, public system info + request-id echo, unauthenticated 401 problem+json, OpenAPI document, baseline tables | 5 tests, pass |
 | `WorkerRoleStartupIT` (`integration`, `phase-1`) | Same jar boots in non-web worker role against the DB | 1 test, pass |
-| `IdentityAndWorkspaceIT` (`integration`, `phase-2`) | DB-backed session + CSRF login/logout, invalid credentials, CSRF denial, registration disabled, workspace update/read-back, project CRUD + confirmation, cross-tenant 403s, member-role enforcement, last-admin conflict, password reset + single-use token + session revocation, profile/preferences persistence | 7 tests, pass |
+| `IdentityAndWorkspaceIT` (`integration`, `phase-2`) | Sessions, role and tenant isolation, reset/revocation, concurrent updates, bootstrap and migration | 14 tests, pass |
 
 ### What the Phase 2 integration suite asserts
 
@@ -546,12 +557,14 @@ tear containers down via Ryuk.
   subsequent requests; logout invalidates it.
 - Missing `X-XSRF-TOKEN` on unsafe requests is rejected before controller logic.
 - Workspace updates survive a read-back both through the API and via direct SQL inspection.
-- A user in workspace B cannot read, update, list members of, or create projects in workspace A
-  (`403 WORKSPACE_ACCESS_DENIED`), cannot read A's projects, and only sees workspace B in listings.
-- A `MEMBER` can read the workspace and create projects but gets `403 ADMIN_ROLE_REQUIRED` on
-  workspace update; demoting the only `ADMIN` returns `409 LAST_ADMIN_REQUIRED`.
+- A nonmember cannot read a workspace, a `MEMBER` cannot update it, and demoting its only
+  `ADMIN` returns `409 LAST_ADMIN_REQUIRED`.
+- Concurrent administrator demotions retain one administrator; concurrent login cannot restore an
+  outdated password; concurrent uses of a reset token allow exactly one success.
 - Password reset: the emailed token is single-use, the old password stops working, the new one
-  works, and the previously issued session cookie is rejected (`401`) after reset.
+  works, and a session issued before an email change is rejected (`401`) after reset.
+- Long email addresses can establish sessions, V003 invalidates legacy email-indexed sessions, and
+  concurrent bootstrap attempts create exactly one administrator and workspace.
 - Profile updates persist preferences JSON and reject an email already in use (`409`).
 
 ## Build, formatting and supply chain
@@ -616,11 +629,11 @@ error responses, so adapter and controller work can proceed contract-first.
 | `yippilo-db` restarts with `PGDATA`/incompatible data errors | PostgreSQL 18+ images expect the volume at `/var/lib/postgresql` (already set in `compose.yaml`). Restore that mount and remove the stale volume: `docker compose down -v`. |
 | `seaweedfs` stays `unhealthy` | The S3 gateway answers unauthenticated `GET /` with `403`; the healthcheck accepts any HTTP status. Recreate after config edits: `docker compose up -d --force-recreate seaweedfs`. |
 | `worker` container restarts | The worker has no web server and, in Phases 1–2, no listener threads; `WorkerProcessKeepAlive` (`worker & !test` profile) keeps it alive. Check `docker compose logs worker`. |
-| `No qualifying bean of type FindByIndexNameSessionRepository` | Fixed by optional resolution in `SpringSessionRevoker`; use current code. |
+| `Session repository is required to revoke user sessions` | Run password recovery through the API role with Spring Session JDBC configured and the database available. |
 | `Health contributor 'rabbit' ... does not exist` | Boot 4 uses `spring-boot-starter-rabbitmq` for RabbitMQ auto-configuration/health, not `spring-boot-starter-amqp`. |
 | Integration tests fail with container/port errors | Ensure Docker is running (`docker info`). Testcontainers pulls `postgres:19` and `rabbitmq:4.4.2` on first run. H2 is not a valid substitute for these gates. |
 | `401`/`403` on an unsafe request right after login | Re-fetch `GET /api/v1/auth/session` and echo the current `XSRF-TOKEN` cookie as `X-XSRF-TOKEN`. |
-| Forgot local admin password | Set `YIPPILO_BOOTSTRAP_ADMIN_PASSWORD` before the first boot, or use the password-reset endpoint and read the token from the captured mail adapter/capture directory (local development only). |
+| Forgot local admin password | Use the password-reset endpoint and read the token from the local capture volume/directory as described above. Bootstrap credentials apply only before the first user is created. |
 | Reset everything locally | `./scripts/local-down.sh --volumes`, then `./scripts/local-up.sh`. |
 
 ## License

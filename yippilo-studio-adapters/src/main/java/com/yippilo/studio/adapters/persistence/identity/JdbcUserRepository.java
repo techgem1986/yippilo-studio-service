@@ -37,8 +37,24 @@ public class JdbcUserRepository implements UserRepository {
   }
 
   @Override
+  public Optional<UserAccount> findByIdForUpdate(UUID id) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM users WHERE id = ? FOR UPDATE")
+        .param(id)
+        .query(this::map)
+        .optional();
+  }
+
+  @Override
   public Optional<UserAccount> findByEmail(String email) {
     return jdbc.sql("SELECT " + COLUMNS + " FROM users WHERE lower(email) = lower(?)")
+        .param(email)
+        .query(this::map)
+        .optional();
+  }
+
+  @Override
+  public Optional<UserAccount> findByEmailForUpdate(String email) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM users WHERE lower(email) = lower(?) FOR UPDATE")
         .param(email)
         .query(this::map)
         .optional();
@@ -101,6 +117,13 @@ public class JdbcUserRepository implements UserRepository {
   public long count() {
     Long value = jdbc.sql("SELECT count(*) FROM users").query(Long.class).single();
     return value == null ? 0 : value;
+  }
+
+  @Override
+  public void lockBootstrap() {
+    jdbc.sql("SELECT pg_advisory_xact_lock(7952483061201)")
+        .query((rs, rowNum) -> rs.getObject(1))
+        .single();
   }
 
   private UserAccount map(ResultSet rs, int rowNum) throws SQLException {

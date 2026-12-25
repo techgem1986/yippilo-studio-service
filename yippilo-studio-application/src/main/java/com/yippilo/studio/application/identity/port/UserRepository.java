@@ -8,8 +8,13 @@ public interface UserRepository {
 
   Optional<UserAccount> findById(UUID id);
 
+  /** Locks the user until the current transaction completes. */
+  Optional<UserAccount> findByIdForUpdate(UUID id);
+
   /** Case-insensitive lookup by email. */
   Optional<UserAccount> findByEmail(String email);
+
+  Optional<UserAccount> findByEmailForUpdate(String email);
 
   void insert(UserAccount user);
 
@@ -18,4 +23,7 @@ public interface UserRepository {
   boolean existsByEmail(String email);
 
   long count();
+
+  /** Serializes initial administrator creation across application processes. */
+  void lockBootstrap();
 }

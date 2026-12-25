@@ -73,11 +73,12 @@ public final class IdentityBootstrapService {
       throw new IllegalArgumentException(
           "Bootstrap requires an administrator email and password from configuration");
     }
-    if (userRepository.count() > 0) {
-      return false;
-    }
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
+      userRepository.lockBootstrap();
+      if (userRepository.count() > 0) {
+        return false;
+      }
       UserAccount admin =
           UserAccount.create(
               idGenerator.nextId(),

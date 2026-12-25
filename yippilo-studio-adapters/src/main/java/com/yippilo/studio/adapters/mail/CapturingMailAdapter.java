@@ -3,11 +3,11 @@ package com.yippilo.studio.adapters.mail;
 import com.yippilo.studio.application.shared.port.MailMessage;
 import com.yippilo.studio.application.shared.port.MailPort;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,8 +15,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * Local capture mail adapter. Messages are kept in memory for tests and optionally written to a
- * capture directory; message bodies (which carry one-time tokens) are never logged.
+ * Local capture mail adapter. Messages are written to a capture directory or retained in memory
+ * when explicitly configured for tests; message bodies are never logged.
  */
 @Component
 public class CapturingMailAdapter implements MailPort {
@@ -33,11 +33,10 @@ public class CapturingMailAdapter implements MailPort {
 
   @Override
   public void send(MailMessage message) {
-    captured.add(message);
     if (captureDir != null) {
       try {
         Files.createDirectories(captureDir);
-        Path file = captureDir.resolve("mail-" + UUID.randomUUID() + ".txt");
+        Path file = Files.createTempFile(captureDir, "mail-", ".txt");
         String body =
             "To: "
                 + message.to()
@@ -50,8 +49,10 @@ public class CapturingMailAdapter implements MailPort {
                 + System.lineSeparator();
         Files.writeString(file, body, StandardCharsets.UTF_8);
       } catch (IOException exception) {
-        log.warn("Could not persist captured mail message: {}", exception.getMessage());
+        throw new UncheckedIOException("Could not persist captured mail message", exception);
       }
+    } else {
+      captured.add(message);
     }
     log.info("Captured mail message for {} with subject '{}'", message.to(), message.subject());
   }

@@ -25,5 +25,6 @@ yippilo:
       workspace-name: Test Workspace
   mail:
     enabled: true
+    capture-dir: ""
   security:
     encryption-key: ${APP_ENCRYPTION_KEY:}

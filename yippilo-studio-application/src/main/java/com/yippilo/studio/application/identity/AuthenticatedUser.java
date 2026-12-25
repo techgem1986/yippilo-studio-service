@@ -22,6 +22,6 @@ public record AuthenticatedUser(UUID userId, String email, String displayName, U
 
   @Override
   public String getName() {
-    return email;
+    return userId.toString();
   }
 }

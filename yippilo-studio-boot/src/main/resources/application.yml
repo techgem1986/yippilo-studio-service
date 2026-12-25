@@ -103,7 +103,7 @@ yippilo:
   mail:
     enabled: ${MAIL_ENABLED:false}
     from: ${MAIL_FROM:no-reply@yippilo.local}
-    capture-dir: ${MAIL_CAPTURE_DIR:}
+    capture-dir: ${MAIL_CAPTURE_DIR:./capture/mail}
   storage:
     endpoint: ${STORAGE_ENDPOINT:http://localhost:8333}
     access-key: ${STORAGE_ACCESS_KEY:yippilo}

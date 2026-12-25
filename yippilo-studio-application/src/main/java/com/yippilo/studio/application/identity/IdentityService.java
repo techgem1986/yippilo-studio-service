@@ -27,6 +27,8 @@ public final class IdentityService {
 
   private static final int MIN_PASSWORD_LENGTH = 10;
 
+  private record AuthenticationResult(UserAccount user, ApplicationException error) {}
+
   private final UserRepository userRepository;
   private final EmailTokenRepository tokenRepository;
   private final PasswordHasher passwordHasher;
@@ -64,14 +66,23 @@ public final class IdentityService {
   public UserAccount authenticate(String email, String rawPassword) {
     Instant now = clock.instant();
     String normalized = UserAccount.normalizeEmail(email);
-    UserAccount user =
-        userRepository
-            .findByEmail(normalized)
-            .orElseThrow(() -> {
-              audit(null, null, "LOGIN_FAILED", "user", null, Map.of("reason", "unknown_account"));
-              return ApplicationException.unauthorized(
-                  "INVALID_CREDENTIALS", "Invalid email or password.");
-            });
+    AuthenticationResult result =
+        transactions.inTransaction(() -> authenticateLocked(normalized, rawPassword, now));
+    if (result.error() != null) {
+      throw result.error();
+    }
+    return result.user();
+  }
+
+  private AuthenticationResult authenticateLocked(
+      String normalized, String rawPassword, Instant now) {
+    UserAccount user = userRepository.findByEmailForUpdate(normalized).orElse(null);
+    if (user == null) {
+      audit(null, null, "LOGIN_FAILED", "user", null, Map.of("reason", "unknown_account"));
+      return new AuthenticationResult(
+          null,
+          ApplicationException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password."));
+    }
     if (!user.isActive()) {
       audit(
           null,
@@ -80,7 +91,8 @@ public final class IdentityService {
           "user",
           user.id().toString(),
           Map.of("reason", "disabled"));
-      throw ApplicationException.forbidden("ACCOUNT_DISABLED", "This account is disabled.");
+      return new AuthenticationResult(
+          null, ApplicationException.forbidden("ACCOUNT_DISABLED", "This account is disabled."));
     }
     if (user.isLocked(now)) {
       audit(
@@ -90,8 +102,10 @@ public final class IdentityService {
           "user",
           user.id().toString(),
           Map.of("reason", "locked"));
-      throw ApplicationException.rateLimited(
-          "ACCOUNT_LOCKED", "Too many failed sign-in attempts. Try again later.");
+      return new AuthenticationResult(
+          null,
+          ApplicationException.rateLimited(
+              "ACCOUNT_LOCKED", "Too many failed sign-in attempts. Try again later."));
     }
     if (!passwordHasher.matches(rawPassword, user.passwordHash())) {
       userRepository.update(
@@ -103,12 +117,14 @@ public final class IdentityService {
           "user",
           user.id().toString(),
           Map.of("reason", "bad_password"));
-      throw ApplicationException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password.");
+      return new AuthenticationResult(
+          null,
+          ApplicationException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password."));
     }
     UserAccount updated = user.registerSuccessfulLogin(now);
     userRepository.update(updated);
     audit(null, updated.id(), "LOGIN_SUCCEEDED", "user", updated.id().toString(), Map.of());
-    return updated;
+    return new AuthenticationResult(updated, null);
   }
 
   public UserAccount profile(UUID userId) {
@@ -121,7 +137,7 @@ public final class IdentityService {
       UUID userId, String displayName, String email, Map<String, Object> preferences) {
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      UserAccount user = profile(userId);
+      UserAccount user = lockedProfile(userId);
       String newEmail = email == null ? user.email() : UserAccount.normalizeEmail(email);
       if (!newEmail.equals(user.email()) && userRepository.existsByEmail(newEmail)) {
         throw ApplicationException.conflict(
@@ -172,9 +188,8 @@ public final class IdentityService {
     Instant now = clock.instant();
     transactions.inTransaction(() -> {
       EmailToken token = requireUsableToken(rawToken, EmailTokenPurpose.VERIFY_EMAIL, now);
-      UserAccount user = profile(token.userId());
+      UserAccount user = lockedProfile(token.userId());
       userRepository.update(user.verified(now));
-      tokenRepository.markConsumed(token.id(), now);
       audit(null, user.id(), "EMAIL_VERIFIED", "user", user.id().toString(), Map.of());
       return null;
     });
@@ -204,17 +219,14 @@ public final class IdentityService {
   public void confirmPasswordReset(String rawToken, String newPassword) {
     validatePassword(newPassword);
     Instant now = clock.instant();
-    String email =
-        transactions.inTransaction(() -> {
-          EmailToken token = requireUsableToken(rawToken, EmailTokenPurpose.PASSWORD_RESET, now);
-          UserAccount user = profile(token.userId());
-          userRepository.update(user.withPasswordHash(passwordHasher.hash(newPassword), now));
-          tokenRepository.markConsumed(token.id(), now);
-          audit(
-              null, user.id(), "PASSWORD_RESET_COMPLETED", "user", user.id().toString(), Map.of());
-          return user.email();
-        });
-    sessionRevoker.revokeAllForUser(email);
+    transactions.inTransaction(() -> {
+      EmailToken token = requireUsableToken(rawToken, EmailTokenPurpose.PASSWORD_RESET, now);
+      UserAccount user = lockedProfile(token.userId());
+      userRepository.update(user.withPasswordHash(passwordHasher.hash(newPassword), now));
+      audit(null, user.id(), "PASSWORD_RESET_COMPLETED", "user", user.id().toString(), Map.of());
+      sessionRevoker.revokeAllForUser(user.id());
+      return null;
+    });
   }
 
   private EmailToken requireUsableToken(String rawToken, EmailTokenPurpose purpose, Instant now) {
@@ -223,12 +235,16 @@ public final class IdentityService {
           "INVALID_TOKEN", "This token is invalid or has expired.");
     }
     return tokenRepository
-        .findByHash(SecretTokens.sha256Hex(rawToken.trim()))
-        .filter(candidate -> candidate.purpose() == purpose)
-        .filter(candidate -> candidate.isUsable(now))
+        .consume(SecretTokens.sha256Hex(rawToken.trim()), purpose, now)
         .orElseThrow(() ->
             ApplicationException.validation(
                 "INVALID_TOKEN", "This token is invalid or has expired."));
+  }
+
+  private UserAccount lockedProfile(UUID userId) {
+    return userRepository
+        .findByIdForUpdate(userId)
+        .orElseThrow(() -> ApplicationException.notFound("USER_NOT_FOUND", "User not found."));
   }
 
   private void issueToken(UserAccount user, EmailTokenPurpose purpose, Duration ttl, Instant now) {
