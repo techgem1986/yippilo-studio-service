@@ -1,0 +1,17 @@
+# Build context for the frontend image is the workspace root; keep it small and free of local
+# artifacts/secrets (Node modules, build output, test results, git metadata, env files).
+**/node_modules
+**/dist
+**/target
+**/coverage
+**/test-results
+**/playwright-report
+**/.screenshots
+**/.git
+**/.idea
+**/.vscode
+**/.env
+**/.env.*
+!**/.env.example
+docs
+README.md

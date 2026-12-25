@@ -6,7 +6,9 @@ Maven project described in the backend implementation plan: it provides the iden
 workspace foundation, the versioned `/api/v1` contract, and the infrastructure needed to run the
 service locally with PostgreSQL, RabbitMQ, SeaweedFS S3 and an FFmpeg-capable worker.
 
-> **Status:** Phases 1 and 2 of the implementation plan are implemented and tested (see
+> **Status:** Phases 1 and 2 of the implementation plan are implemented and tested — including the
+> Phase 2 UI identity/workspace slice over HTTP and the frontend toolchain upgrade (Node 26.15.1
+> LTS, pnpm 12.30.1, React 19.3.1, Vite 8.4.6, TypeScript 7.1.2, Tailwind CSS 4.3.5) (see
 > [Current status](#current-status)). Phases 3–10 (AI provider hub, content studio, media, video
 > rendering, social publishing, automation, billing/analytics, hardening) are planned and not yet
 > implemented; the reviewed OpenAPI contract already defines their `/api/v1` surface.
@@ -67,6 +69,11 @@ service locally with PostgreSQL, RabbitMQ, SeaweedFS S3 and an FFmpeg-capable wo
   (membership is always derived from the authenticated principal, never from a request field).
 - Integration suite proves sessions persist in PostgreSQL, CSRF and invalid-credential denials,
   role enforcement, cross-workspace denial and password-reset session revocation.
+- **UI identity/workspace slice (T015/T017):** the SPA's HTTP mode now covers login/session,
+  explicit expired-session handling, workspace selector/settings (ADMIN), members/projects,
+  workspace creation and profile/preferences; Playwright `@http-phase2` flows verify
+  login → workspace update → reload persistence → expired-session notice → cross-workspace denial
+  against this Compose stack.
 
 ### Not yet implemented (Phases 3–10)
 
@@ -163,6 +170,7 @@ The same jar runs in three local roles selected with `SPRING_PROFILES_ACTIVE`:
 | Messaging | RabbitMQ 4.4.2 (management image) | Boot 4 starter is `spring-boot-starter-rabbitmq`. |
 | Object storage | SeaweedFS 4.59 (Apache-2.0) S3 gateway | Replaces archived MinIO; application will depend on an S3-compatible port (Phase 5). |
 | Media | FFmpeg (installed in the worker image) | Render worker pipeline arrives in Phase 6. |
+| Frontend toolchain | Node.js 26.15.1 LTS (`.nvmrc`), pnpm 12.30.1, React 19.3.1, Vite 8.4.6, TypeScript 7.1.2, Tailwind CSS 4.3.5 | Frontend image builds with `node:26-alpine` + `pnpm@12.30.1` from the committed lockfile. |
 | API docs | Springdoc OpenAPI 3.3.1 | `/v3/api-docs`, `/swagger-ui.html`. |
 | Tests | JUnit 6.1.3, Mockito 5.x, Testcontainers 2.0.5, WireMock 3.13.3, ArchUnit 1.5.1 | Boot BOM aligned; phase tags. |
 | Quality | Spotless 3.12 (Google Java Format), CycloneDX 2.9.3 SBOM, Maven Enforcer 3.6.3 | Run during `verify`. |
@@ -341,7 +349,7 @@ host environment; they are never committed.
 | `YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME` | `Local Administrator` | Bootstrap display name. |
 | `YIPPILO_BOOTSTRAP_WORKSPACE_NAME` | `Local Workspace` | Bootstrap workspace name. |
 | `YIPPILO_BOOTSTRAP_TIMEZONE` / `YIPPILO_BOOTSTRAP_CURRENCY` | `UTC` / `USD` | Bootstrap workspace defaults. |
-| `YIPPILO_ALLOW_REGISTRATION` | `false` | Enables `POST /api/v1/auth/register` (self-registration). |
+| `YIPPILO_ALLOW_REGISTRATION` | `false` | Enables `POST /api/v1/auth/register` (self-registration). Local Playwright cross-workspace tests may opt in for a test stack. |
 | `LOGIN_RATE_LIMIT_PER_MINUTE` | `10` (reserved) | Reserved for edge throttling; account lockout is active now. |
 
 Policy values (from `application.yml`): `yippilo.identity.max-failed-logins: 5`,
@@ -593,7 +601,16 @@ transport explicitly:
 | `VITE_API_MODE` | Behaviour |
 |---|---|
 | `mock` (default) | In-memory prototype transport for all prototype screens. |
-| `http` | Calls this backend at `/api/v1` with cookie session + CSRF header. There is no silent fallback: operations not yet migrated raise an explicit error. Currently login, session restore and the HTTP-mode landing screen (`GET /api/v1/system/info`, `GET /api/v1/auth/session`, logout) are wired; feature screens migrate in their implementation phases. |
+| `http` | Calls this backend at `/api/v1` with cookie session + CSRF header. There is no silent fallback: operations not yet migrated raise an explicit error. Wired today: login/session/logout, expired-session return-to-login with a notice, workspace selector (persisted selection), workspace settings/members/projects, workspace creation, profile/preferences (`GET/PUT /api/v1/users/me`), and `GET /api/v1/system/info`. Feature screens migrate in their backend phases. |
+
+Playwright live-stack flows for the identity/workspace slice are documented in the UI repository:
+
+```bash
+# against this Compose stack (admin password from .env; set YIPPILO_ALLOW_REGISTRATION=true
+# on the stack to exercise the cross-workspace denial flow with a second registered user)
+E2E_BASE_URL=http://localhost:3000 E2E_ADMIN_PASSWORD='<bootstrap password>' \
+  pnpm test:e2e --grep '@http-phase2'
+```
 
 In Docker Compose the SPA is served by nginx on `http://localhost:3000` with `/api`, `/actuator`
 and Swagger proxied to the `api` container, keeping cookies first-party. For local UI development
