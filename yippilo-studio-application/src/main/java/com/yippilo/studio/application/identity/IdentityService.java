@@ -1,0 +1,280 @@
+package com.yippilo.studio.application.identity;
+
+import com.yippilo.studio.application.identity.port.AuthSessionRevoker;
+import com.yippilo.studio.application.identity.port.EmailTokenRepository;
+import com.yippilo.studio.application.identity.port.UserRepository;
+import com.yippilo.studio.application.shared.ApplicationException;
+import com.yippilo.studio.application.shared.SecretTokens;
+import com.yippilo.studio.application.shared.port.AuditEntry;
+import com.yippilo.studio.application.shared.port.AuditPort;
+import com.yippilo.studio.application.shared.port.IdGenerator;
+import com.yippilo.studio.application.shared.port.MailMessage;
+import com.yippilo.studio.application.shared.port.MailPort;
+import com.yippilo.studio.application.shared.port.PasswordHasher;
+import com.yippilo.studio.application.shared.port.TransactionRunner;
+import com.yippilo.studio.domain.identity.EmailToken;
+import com.yippilo.studio.domain.identity.EmailTokenPurpose;
+import com.yippilo.studio.domain.identity.UserAccount;
+import com.yippilo.studio.domain.identity.UserRole;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+
+/** Authentication, controlled registration, profile and email-token flows (FR-AUTH-001/002/004). */
+public final class IdentityService {
+
+  private static final int MIN_PASSWORD_LENGTH = 10;
+
+  private final UserRepository userRepository;
+  private final EmailTokenRepository tokenRepository;
+  private final PasswordHasher passwordHasher;
+  private final MailPort mailPort;
+  private final AuditPort auditPort;
+  private final AuthSessionRevoker sessionRevoker;
+  private final TransactionRunner transactions;
+  private final IdGenerator idGenerator;
+  private final Clock clock;
+  private final IdentityPolicy policy;
+
+  public IdentityService(
+      UserRepository userRepository,
+      EmailTokenRepository tokenRepository,
+      PasswordHasher passwordHasher,
+      MailPort mailPort,
+      AuditPort auditPort,
+      AuthSessionRevoker sessionRevoker,
+      TransactionRunner transactions,
+      IdGenerator idGenerator,
+      Clock clock,
+      IdentityPolicy policy) {
+    this.userRepository = userRepository;
+    this.tokenRepository = tokenRepository;
+    this.passwordHasher = passwordHasher;
+    this.mailPort = mailPort;
+    this.auditPort = auditPort;
+    this.sessionRevoker = sessionRevoker;
+    this.transactions = transactions;
+    this.idGenerator = idGenerator;
+    this.clock = clock;
+    this.policy = policy;
+  }
+
+  public UserAccount authenticate(String email, String rawPassword) {
+    Instant now = clock.instant();
+    String normalized = UserAccount.normalizeEmail(email);
+    UserAccount user =
+        userRepository
+            .findByEmail(normalized)
+            .orElseThrow(() -> {
+              audit(null, null, "LOGIN_FAILED", "user", null, Map.of("reason", "unknown_account"));
+              return ApplicationException.unauthorized(
+                  "INVALID_CREDENTIALS", "Invalid email or password.");
+            });
+    if (!user.isActive()) {
+      audit(
+          null,
+          user.id(),
+          "LOGIN_FAILED",
+          "user",
+          user.id().toString(),
+          Map.of("reason", "disabled"));
+      throw ApplicationException.forbidden("ACCOUNT_DISABLED", "This account is disabled.");
+    }
+    if (user.isLocked(now)) {
+      audit(
+          null,
+          user.id(),
+          "LOGIN_FAILED",
+          "user",
+          user.id().toString(),
+          Map.of("reason", "locked"));
+      throw ApplicationException.rateLimited(
+          "ACCOUNT_LOCKED", "Too many failed sign-in attempts. Try again later.");
+    }
+    if (!passwordHasher.matches(rawPassword, user.passwordHash())) {
+      userRepository.update(
+          user.registerFailedLogin(now, policy.maxFailedLogins(), policy.lockDuration()));
+      audit(
+          null,
+          user.id(),
+          "LOGIN_FAILED",
+          "user",
+          user.id().toString(),
+          Map.of("reason", "bad_password"));
+      throw ApplicationException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password.");
+    }
+    UserAccount updated = user.registerSuccessfulLogin(now);
+    userRepository.update(updated);
+    audit(null, updated.id(), "LOGIN_SUCCEEDED", "user", updated.id().toString(), Map.of());
+    return updated;
+  }
+
+  public UserAccount profile(UUID userId) {
+    return userRepository
+        .findById(userId)
+        .orElseThrow(() -> ApplicationException.notFound("USER_NOT_FOUND", "User not found."));
+  }
+
+  public UserAccount updateProfile(
+      UUID userId, String displayName, String email, Map<String, Object> preferences) {
+    Instant now = clock.instant();
+    return transactions.inTransaction(() -> {
+      UserAccount user = profile(userId);
+      String newEmail = email == null ? user.email() : UserAccount.normalizeEmail(email);
+      if (!newEmail.equals(user.email()) && userRepository.existsByEmail(newEmail)) {
+        throw ApplicationException.conflict(
+            "EMAIL_ALREADY_EXISTS", "That email address is already registered.");
+      }
+      UserAccount updated =
+          user.withProfile(displayName == null ? user.displayName() : displayName, newEmail, now);
+      if (preferences != null) {
+        updated = updated.withPreferences(preferences, now);
+      }
+      userRepository.update(updated);
+      audit(null, userId, "PROFILE_UPDATED", "user", userId.toString(), Map.of());
+      return updated;
+    });
+  }
+
+  public UserAccount register(String email, String rawPassword, String displayName) {
+    if (!policy.allowRegistration()) {
+      throw ApplicationException.forbidden(
+          "REGISTRATION_DISABLED",
+          "Self-registration is disabled. Ask a workspace administrator for an invitation.");
+    }
+    validatePassword(rawPassword);
+    Instant now = clock.instant();
+    String normalized = UserAccount.normalizeEmail(email);
+    if (userRepository.existsByEmail(normalized)) {
+      throw ApplicationException.conflict(
+          "EMAIL_ALREADY_EXISTS", "That email address is already registered.");
+    }
+    return transactions.inTransaction(() -> {
+      UserAccount user =
+          UserAccount.create(
+              idGenerator.nextId(),
+              normalized,
+              passwordHasher.hash(rawPassword),
+              displayName,
+              UserRole.MEMBER,
+              false,
+              now);
+      userRepository.insert(user);
+      issueToken(user, EmailTokenPurpose.VERIFY_EMAIL, policy.verificationTokenTtl(), now);
+      audit(null, user.id(), "USER_REGISTERED", "user", user.id().toString(), Map.of());
+      return user;
+    });
+  }
+
+  public void verifyEmail(String rawToken) {
+    Instant now = clock.instant();
+    transactions.inTransaction(() -> {
+      EmailToken token = requireUsableToken(rawToken, EmailTokenPurpose.VERIFY_EMAIL, now);
+      UserAccount user = profile(token.userId());
+      userRepository.update(user.verified(now));
+      tokenRepository.markConsumed(token.id(), now);
+      audit(null, user.id(), "EMAIL_VERIFIED", "user", user.id().toString(), Map.of());
+      return null;
+    });
+  }
+
+  /** Silent for unknown accounts to avoid account enumeration. */
+  public void requestPasswordReset(String email) {
+    Instant now = clock.instant();
+    userRepository
+        .findByEmail(UserAccount.normalizeEmail(email))
+        .filter(UserAccount::isActive)
+        .ifPresent(user ->
+            transactions.inTransaction(() -> {
+              issueToken(
+                  user, EmailTokenPurpose.PASSWORD_RESET, policy.passwordResetTokenTtl(), now);
+              audit(
+                  null,
+                  user.id(),
+                  "PASSWORD_RESET_REQUESTED",
+                  "user",
+                  user.id().toString(),
+                  Map.of());
+              return null;
+            }));
+  }
+
+  public void confirmPasswordReset(String rawToken, String newPassword) {
+    validatePassword(newPassword);
+    Instant now = clock.instant();
+    String email =
+        transactions.inTransaction(() -> {
+          EmailToken token = requireUsableToken(rawToken, EmailTokenPurpose.PASSWORD_RESET, now);
+          UserAccount user = profile(token.userId());
+          userRepository.update(user.withPasswordHash(passwordHasher.hash(newPassword), now));
+          tokenRepository.markConsumed(token.id(), now);
+          audit(
+              null, user.id(), "PASSWORD_RESET_COMPLETED", "user", user.id().toString(), Map.of());
+          return user.email();
+        });
+    sessionRevoker.revokeAllForUser(email);
+  }
+
+  private EmailToken requireUsableToken(String rawToken, EmailTokenPurpose purpose, Instant now) {
+    if (rawToken == null || rawToken.isBlank()) {
+      throw ApplicationException.validation(
+          "INVALID_TOKEN", "This token is invalid or has expired.");
+    }
+    return tokenRepository
+        .findByHash(SecretTokens.sha256Hex(rawToken.trim()))
+        .filter(candidate -> candidate.purpose() == purpose)
+        .filter(candidate -> candidate.isUsable(now))
+        .orElseThrow(() ->
+            ApplicationException.validation(
+                "INVALID_TOKEN", "This token is invalid or has expired."));
+  }
+
+  private void issueToken(UserAccount user, EmailTokenPurpose purpose, Duration ttl, Instant now) {
+    tokenRepository.deleteUsableFor(user.id(), purpose);
+    String rawToken = SecretTokens.generate();
+    EmailToken token =
+        new EmailToken(
+            idGenerator.nextId(),
+            user.id(),
+            purpose,
+            SecretTokens.sha256Hex(rawToken),
+            now.plus(ttl),
+            null,
+            now);
+    tokenRepository.insert(token);
+    String subject =
+        purpose == EmailTokenPurpose.VERIFY_EMAIL
+            ? "Verify your Yippilo Studio email"
+            : "Reset your Yippilo Studio password";
+    String label =
+        purpose == EmailTokenPurpose.VERIFY_EMAIL
+            ? "Verification token: "
+            : "Password reset token: ";
+    mailPort.send(
+        new MailMessage(
+            user.email(),
+            subject,
+            label + rawToken + "\nThis token expires in " + ttl.toMinutes() + " minutes."));
+  }
+
+  private static void validatePassword(String rawPassword) {
+    if (rawPassword == null || rawPassword.length() < MIN_PASSWORD_LENGTH) {
+      throw ApplicationException.validation(
+          "WEAK_PASSWORD", "Password must be at least " + MIN_PASSWORD_LENGTH + " characters.");
+    }
+  }
+
+  // ---CONTINUE---
+
+  private void audit(
+      UUID workspaceId,
+      UUID actorId,
+      String action,
+      String entityType,
+      String entityId,
+      Map<String, Object> detail) {
+    auditPort.record(new AuditEntry(workspaceId, actorId, action, entityType, entityId, detail));
+  }
+}

@@ -1,0 +1,4 @@
+# Single-process local development profile: API + worker in one JVM.
+yippilo:
+  runtime:
+    role: local

@@ -1,0 +1,206 @@
+# Yippilo Studio local stack. Copy .env.example to .env (scripts/local-up.sh does this) and never
+# commit .env. Core services: PostgreSQL, RabbitMQ, SeaweedFS S3, API, worker (FFmpeg), frontend.
+# Optional profiles: `--profile mail` (Mailpit capture), `--profile cache` (Valkey, opt-in only).
+
+name: yippilo-studio
+
+services:
+  postgres:
+    image: postgres:19
+    container_name: yippilo-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-yippilo}
+      POSTGRES_USER: ${POSTGRES_USER:-yippilo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-yippilo}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # PostgreSQL 18+ images store data in /var/lib/postgresql/<major>/docker.
+      - yippilo-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-yippilo} -d ${POSTGRES_DB:-yippilo}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4.4.2-management
+    container_name: yippilo-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-yippilo}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-yippilo}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - yippilo-rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+    restart: unless-stopped
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.59
+    container_name: yippilo-storage
+    command: >
+      server -dir=/data -ip=seaweedfs -ip.bind=0.0.0.0
+      -master.volumeSizeLimitMB=256
+      -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+      -filer -filer.maxMB=64
+    ports:
+      - "${STORAGE_PORT:-8333}:8333"
+    volumes:
+      - yippilo-seaweedfs:/data
+      - ./docker/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      # The S3 gateway answers unauthenticated requests with 403; any HTTP response proves readiness.
+      test: ["CMD-SHELL", "wget -S -O /dev/null -T 5 http://127.0.0.1:8333/ 2>&1 | grep -q 'HTTP/'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: api-runtime
+    container_name: yippilo-api
+    environment: &app-environment
+      SPRING_PROFILES_ACTIVE: api
+      DATABASE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-yippilo}
+      DATABASE_USERNAME: ${POSTGRES_USER:-yippilo}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-yippilo}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-yippilo}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-yippilo}
+      STORAGE_ENDPOINT: http://seaweedfs:8333
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-yippilo}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-yippilo-secret}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-yippilo-media}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?APP_ENCRYPTION_KEY must be set (run scripts/local-up.sh)}
+      APP_ENCRYPTION_KEY_VERSION: ${APP_ENCRYPTION_KEY_VERSION:-k1}
+      YIPPILO_BOOTSTRAP_ADMIN_EMAIL: ${YIPPILO_BOOTSTRAP_ADMIN_EMAIL:-admin@yippilo.local}
+      YIPPILO_BOOTSTRAP_ADMIN_PASSWORD: ${YIPPILO_BOOTSTRAP_ADMIN_PASSWORD:?set YIPPILO_BOOTSTRAP_ADMIN_PASSWORD (run scripts/local-up.sh)}
+      YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME: ${YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME:-Local Administrator}
+      YIPPILO_BOOTSTRAP_WORKSPACE_NAME: ${YIPPILO_BOOTSTRAP_WORKSPACE_NAME:-Local Workspace}
+      SERVER_PORT: 8080
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health/readiness || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: worker-runtime
+    container_name: yippilo-worker
+    environment:
+      <<: *app-environment
+      SPRING_PROFILES_ACTIVE: worker
+      RENDER_MAX_CONCURRENT: ${RENDER_MAX_CONCURRENT:-2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    healthcheck:
+      # The worker role has no HTTP server; verify the JVM process is alive.
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "4.0"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: yippilo-studio-service/docker/frontend.Dockerfile
+      args:
+        VITE_API_MODE: ${VITE_API_MODE:-http}
+    container_name: yippilo-web
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    container_name: yippilo-mail
+    profiles: ["mail"]
+    ports:
+      - "${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:9.2.2
+    container_name: yippilo-valkey
+    profiles: ["cache"]
+    command: ["valkey-server", "--appendonly", "yes"]
+    ports:
+      - "${VALKEY_PORT:-6379}:6379"
+    volumes:
+      - yippilo-valkey:/data
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    restart: unless-stopped
+
+volumes:
+  yippilo-postgres:
+  yippilo-rabbitmq:
+  yippilo-seaweedfs:
+  yippilo-valkey:

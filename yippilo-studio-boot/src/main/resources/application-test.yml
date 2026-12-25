@@ -1,0 +1,29 @@
+# Integration-test profile. Datasource and broker coordinates are supplied by Testcontainers.
+spring:
+  session:
+    timeout: 30m
+  rabbitmq:
+    listener:
+      simple:
+        auto-startup: false
+
+management:
+  endpoint:
+    health:
+      show-details: always
+
+yippilo:
+  runtime:
+    role: test
+  identity:
+    bootstrap:
+      enabled: true
+      admin-email: admin@yippilo.local
+      # Test-only fixture credential; never used outside the test profile.
+      admin-password: ${TEST_ADMIN_PASSWORD:yippilo-test-pass-123}
+      admin-display-name: Test Administrator
+      workspace-name: Test Workspace
+  mail:
+    enabled: true
+  security:
+    encryption-key: ${APP_ENCRYPTION_KEY:}

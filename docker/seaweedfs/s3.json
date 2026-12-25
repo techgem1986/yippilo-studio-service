@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "yippilo",
+      "credentials": [
+        {
+          "accessKey": "yippilo",
+          "secretKey": "yippilo-secret"
+        }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

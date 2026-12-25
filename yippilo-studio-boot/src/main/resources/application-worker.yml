@@ -1,0 +1,14 @@
+# Worker role: no HTTP server; RabbitMQ consumers and the scheduler run here.
+spring:
+  main:
+    web-application-type: none
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+yippilo:
+  runtime:
+    role: worker

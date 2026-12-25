@@ -1,0 +1,1666 @@
+openapi: 3.1.0
+info:
+  title: Yippilo Studio API (reviewed contract)
+  version: 1.0.0
+  description: |
+    Reviewed `/api/v1` contract covering every operation consumed by `yippilo-studio-ui/src/`
+    (SRS §7 plus UI-only reads/actions listed in the implementation plan item 1.3).
+
+    Conventions:
+    * Session authentication uses the database-backed `YIPPILO_SESSION` HttpOnly cookie.
+    * Unsafe methods (`POST`, `PUT`, `PATCH`, `DELETE`) require the `X-XSRF-TOKEN` header copied
+      from the `XSRF-TOKEN` cookie. `GET /api/v1/auth/session` forces token issuance.
+    * All errors use RFC 9457 `application/problem+json` with `code` and `requestId` properties.
+    * Workspace scope is derived from the authenticated session, never from a request field.
+    * Long-running operations return a `Job` and expose `GET /api/v1/jobs/{jobId}` plus SSE
+      progress on `GET /api/v1/jobs/{jobId}/events`.
+    * Secrets (provider API keys, OAuth tokens) are never returned; only `maskedSecret`.
+servers:
+  - url: http://localhost:8080
+    description: Local backend (proxied same-origin by the SPA at /api)
+tags:
+  - name: Auth
+  - name: Workspaces
+  - name: Providers
+  - name: Content
+  - name: Media
+  - name: Videos
+  - name: Social
+  - name: Publishing
+  - name: Automation
+  - name: Jobs
+  - name: Billing
+  - name: Analytics
+  - name: Settings
+  - name: System
+security:
+  - sessionCookie: []
+paths:
+  /api/v1/system/info:
+    get:
+      tags: [System]
+      summary: Public runtime diagnostics (service, role, profiles, build version)
+      security: []
+      responses:
+        '200':
+          description: Runtime information
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemInfo' }
+        '500': { $ref: '#/components/responses/Problem' }
+  /api/v1/auth/session:
+    get:
+      tags: [Auth]
+      summary: Current session, user and CSRF token (issues the XSRF-TOKEN cookie)
+      security: []
+      responses:
+        '200':
+          description: Session state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionResponse' }
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate with email and password (FR-AUTH-001)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Authenticated session
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionResponse' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Invalidate the current session
+      responses:
+        '204': { description: Logged out }
+        '401': { $ref: '#/components/responses/Problem' }
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Controlled registration (invitation or admin-enabled registrations)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Created user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /api/v1/auth/verify-email:
+    post:
+      tags: [Auth]
+      summary: Confirm an email verification token (FR-AUTH-002)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TokenRequest' }
+      responses:
+        '204': { description: Verified }
+        '400': { $ref: '#/components/responses/Problem' }
+  /api/v1/auth/password-reset/request:
+    post:
+      tags: [Auth]
+      summary: Request a password reset email (FR-AUTH-002)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmailRequest' }
+      responses:
+        '202': { description: Accepted (no account enumeration) }
+        '429': { $ref: '#/components/responses/Problem' }
+  /api/v1/auth/password-reset/confirm:
+    post:
+      tags: [Auth]
+      summary: Complete a password reset with a token (FR-AUTH-002)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PasswordResetConfirmRequest' }
+      responses:
+        '204': { description: Password updated; existing sessions revoked }
+        '400': { $ref: '#/components/responses/Problem' }
+  /api/v1/users/me:
+    get:
+      tags: [Auth]
+      summary: Current user profile (FR-AUTH-004)
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Problem' }
+    put:
+      tags: [Auth]
+      summary: Update display name, email or preferences (FR-AUTH-004)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateProfileRequest' }
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '400': { $ref: '#/components/responses/Problem' }
+
+  /api/v1/workspaces:
+    get:
+      tags: [Workspaces]
+      summary: List workspaces the current user belongs to (FR-WS-001)
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+      responses:
+        '200':
+          description: Page of workspaces
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkspacePage' }
+        '401': { $ref: '#/components/responses/Problem' }
+    post:
+      tags: [Workspaces]
+      summary: Create a workspace (FR-WS-001)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateWorkspaceRequest' }
+      responses:
+        '201':
+          description: Created workspace
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workspace' }
+        '400': { $ref: '#/components/responses/Problem' }
+  /api/v1/workspaces/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      tags: [Workspaces]
+      summary: Workspace details (workspace isolation enforced; FR-WS-004)
+      responses:
+        '200':
+          description: Workspace
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workspace' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    put:
+      tags: [Workspaces]
+      summary: Update workspace settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateWorkspaceRequest' }
+      responses:
+        '200':
+          description: Updated workspace
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Workspace' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [Workspaces]
+      summary: Permanently delete a workspace (requires confirmName; FR-WS-005)
+      parameters:
+        - name: confirmName
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted with storage/token/job cleanup }
+        '409': { $ref: '#/components/responses/Problem' }
+  /api/v1/workspaces/{id}/members:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      tags: [Workspaces]
+      summary: List workspace members and roles (FR-WS-003)
+      responses:
+        '200':
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/WorkspaceMember' }
+    post:
+      tags: [Workspaces]
+      summary: Add a member or change a role (ADMIN only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpsertMemberRequest' }
+      responses:
+        '200':
+          description: Member
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkspaceMember' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /api/v1/workspaces/{id}/projects:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      tags: [Workspaces]
+      summary: List projects in a workspace (FR-WS-002)
+      responses:
+        '200':
+          description: Projects
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Project' }
+    post:
+      tags: [Workspaces]
+      summary: Create a project (FR-WS-002)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateProjectRequest' }
+      responses:
+        '201':
+          description: Created project
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+  /api/v1/projects/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      tags: [Workspaces]
+      summary: Project details
+      responses:
+        '200':
+          description: Project
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '404': { $ref: '#/components/responses/Problem' }
+    put:
+      tags: [Workspaces]
+      summary: Rename a project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RenameRequest' }
+      responses:
+        '200':
+          description: Updated project
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+    delete:
+      tags: [Workspaces]
+      summary: Delete a project (requires confirmName)
+      parameters:
+        - { name: confirmName, in: query, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Deleted }
+  /api/v1/workspaces/{id}/export:
+    post:
+      tags: [Workspaces]
+      summary: Export workspace data as portable JSON (FR-WS-005)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+      responses:
+        '200':
+          description: Export document
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkspaceExport' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /api/v1/providers:
+    get:
+      tags: [Providers]
+      summary: List providers with health and capabilities (FR-AI-001, FR-AI-014)
+      responses:
+        '200':
+          description: Providers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Provider' }
+    post:
+      tags: [Providers]
+      summary: Register a provider, including custom OpenAI-compatible endpoints (FR-AI-001, FR-AI-015)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterProviderRequest' }
+      responses:
+        '201':
+          description: Registered provider
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Provider' }
+        '400': { $ref: '#/components/responses/Problem' }
+  /api/v1/providers/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    get:
+      tags: [Providers]
+      summary: Provider details
+      responses:
+        '200':
+          description: Provider
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Provider' }
+        '404': { $ref: '#/components/responses/Problem' }
+    patch:
+      tags: [Providers]
+      summary: Enable/disable a provider or edit its base URL (SSRF-validated)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateProviderRequest' }
+      responses:
+        '200':
+          description: Updated provider
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Provider' }
+        '400': { $ref: '#/components/responses/Problem' }
+  /api/v1/providers/{id}/models/discover:
+    post:
+      tags: [Providers]
+      summary: Discover models from the provider API or its static catalog (FR-AI-005)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+      responses:
+        '200':
+          description: Discovered models
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelDiscoveryResult' }
+        '502': { $ref: '#/components/responses/Problem' }
+  /api/v1/providers/{id}/health:
+    post:
+      tags: [Providers]
+      summary: Probe provider health (FR-AI-014)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+      responses:
+        '200':
+          description: Health snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProviderHealth' }
+  /api/v1/providers/credentials:
+    get:
+      tags: [Providers]
+      summary: List credentials with masked secrets only (FR-AI-002, FR-AI-003)
+      responses:
+        '200':
+          description: Credentials
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Credential' }
+    post:
+      tags: [Providers]
+      summary: Add an encrypted credential (BYOK or MANAGED; FR-BILL-001, FR-BILL-002)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddCredentialRequest' }
+      responses:
+        '201':
+          description: Created credential (masked)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Credential' }
+        '400': { $ref: '#/components/responses/Problem' }
+  /api/v1/providers/credentials/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/Id' }
+    delete:
+      tags: [Providers]
+      summary: Remove a credential
+      responses:
+        '204': { description: Deleted }
+  /api/v1/providers/credentials/{id}/validate:
+    post:
+      tags: [Providers]
+      summary: Validate a credential against the provider (FR-AI-004)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+      responses:
+        '200':
+          description: Validation result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Credential' }
+  /api/v1/providers/credentials/{id}/budget:
+    put:
+      tags: [Providers]
+      summary: Configure a per-credential monthly spending limit (FR-AI-012, FR-BILL-007)
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BudgetRequest' }
+      responses:
+        '200':
+          description: Updated credential
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Credential' }
+  /api/v1/models:
+    get:
+      tags: [Providers]
+      summary: List provider models and capabilities (FR-AI-005, FR-AI-006)
+      responses:
+        '200': { description: Models, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ProviderModel' } } } } }
+  /api/v1/models/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    patch:
+      tags: [Providers]
+      summary: Enable or disable a model
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ToggleRequest' } } } }
+      responses:
+        '200': { description: Updated model, content: { application/json: { schema: { $ref: '#/components/schemas/ProviderModel' } } } }
+  /api/v1/models/task-mapping:
+    get:
+      tags: [Providers]
+      summary: Task-to-model routing with explicit fallback, timeout and retry policies (FR-AI-007-FR-AI-009)
+      responses:
+        '200': { description: Mappings, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/TaskMapping' } } } } }
+    put:
+      tags: [Providers]
+      summary: Configure a task-specific default model and optional explicit fallback
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TaskMappingRequest' } } } }
+      responses:
+        '200': { description: Updated mapping, content: { application/json: { schema: { $ref: '#/components/schemas/TaskMapping' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+  /api/v1/niches:
+    get:
+      tags: [Content]
+      summary: List custom niches (FR-CONT-002)
+      responses:
+        '200': { description: Niches, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Niche' } } } } }
+    post:
+      tags: [Content]
+      summary: Create a custom niche
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/NicheRequest' } } } }
+      responses:
+        '201': { description: Created niche, content: { application/json: { schema: { $ref: '#/components/schemas/Niche' } } } }
+  /api/v1/series:
+    get:
+      tags: [Content]
+      summary: List content series in the active workspace (FR-CONT-001)
+      responses:
+        '200': { description: Series, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Series' } } } } }
+    post:
+      tags: [Content]
+      summary: Create a content series with niche, language, tone, duration, style and approval mode
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateSeriesRequest' } } } }
+      responses:
+        '201': { description: Created series, content: { application/json: { schema: { $ref: '#/components/schemas/Series' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+  /api/v1/series/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Content]
+      summary: Series details
+      responses:
+        '200': { description: Series, content: { application/json: { schema: { $ref: '#/components/schemas/Series' } } } }
+        '404': { $ref: '#/components/responses/Problem' }
+    put:
+      tags: [Content]
+      summary: Update series configuration
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateSeriesRequest' } } } }
+      responses:
+        '200': { description: Updated series, content: { application/json: { schema: { $ref: '#/components/schemas/Series' } } } }
+    delete:
+      tags: [Content]
+      summary: Delete a series
+      responses:
+        '204': { description: Deleted }
+  /api/v1/topics:
+    get:
+      tags: [Content]
+      summary: List topics for a series
+      parameters:
+        - { name: seriesId, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Topics, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Topic' } } } } }
+  /api/v1/topics/generate:
+    post:
+      tags: [Content]
+      summary: Queue topic generation with duplicate prevention (FR-CONT-006, FR-CONT-007)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/GenerateTopicsRequest' } } } }
+      responses:
+        '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '402': { $ref: '#/components/responses/Problem' }
+  /api/v1/topics/{id}/select:
+    post:
+      tags: [Content]
+      summary: Select the topic for a series
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Selected topic, content: { application/json: { schema: { $ref: '#/components/schemas/Topic' } } } }
+  /api/v1/scripts:
+    get:
+      tags: [Content]
+      summary: List scripts
+      parameters: [{ name: seriesId, in: query, required: false, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Scripts, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Script' } } } } }
+  /api/v1/scripts/generate:
+    post:
+      tags: [Content]
+      summary: Generate a structured script from a topic (FR-CONT-008)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/GenerateScriptRequest' } } } }
+      responses:
+        '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+  /api/v1/scripts/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Content]
+      summary: Script with scenes and version history (FR-CONT-009)
+      responses:
+        '200': { description: Script, content: { application/json: { schema: { $ref: '#/components/schemas/Script' } } } }
+    put:
+      tags: [Content]
+      summary: Edit script body and recompute scenes/word count
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateScriptRequest' } } } }
+      responses:
+        '200': { description: Updated script, content: { application/json: { schema: { $ref: '#/components/schemas/Script' } } } }
+  /api/v1/scripts/{id}/versions:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Content]
+      summary: Immutable script versions
+      responses:
+        '200': { description: Versions, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ScriptVersion' } } } } }
+    post:
+      tags: [Content]
+      summary: Snapshot the current script as a new immutable version
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SaveVersionRequest' } } } }
+      responses:
+        '201': { description: Created version, content: { application/json: { schema: { $ref: '#/components/schemas/ScriptVersion' } } } }
+  /api/v1/scripts/{id}/rewrite:
+    post:
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      tags: [Content]
+      summary: Rewrite the script with the configured text model
+      responses:
+        '200': { description: Updated script, content: { application/json: { schema: { $ref: '#/components/schemas/Script' } } } }
+  /api/v1/scripts/{id}/hook:
+    post:
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      tags: [Content]
+      summary: Generate an alternative hook
+      responses:
+        '200': { description: Hook, content: { application/json: { schema: { $ref: '#/components/schemas/HookResponse' } } } }
+  /api/v1/scripts/{id}/approve:
+    post:
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      tags: [Content]
+      summary: Approve a script (gates video project creation; FR-CONT-010)
+      responses:
+        '200': { description: Approved script, content: { application/json: { schema: { $ref: '#/components/schemas/Script' } } } }
+        '409': { $ref: '#/components/responses/Problem' }
+  /api/v1/scripts/{id}/reject:
+    post:
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      tags: [Content]
+      summary: Reject a script
+      responses:
+        '200': { description: Rejected script, content: { application/json: { schema: { $ref: '#/components/schemas/Script' } } } }
+  /api/v1/scripts/{id}/metadata:
+    post:
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      tags: [Content]
+      summary: Generate platform-specific publishing metadata (FR-CONT-012)
+      responses:
+        '200': { description: Metadata, content: { application/json: { schema: { $ref: '#/components/schemas/PlatformMetadata' } } } }
+  /api/v1/prompt-templates:
+    get:
+      tags: [Content]
+      summary: List prompt templates (FR-CONT-011)
+      responses:
+        '200': { description: Templates, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/PromptTemplate' } } } } }
+    post:
+      tags: [Content]
+      summary: Create a prompt template
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PromptTemplateRequest' } } } }
+      responses:
+        '201': { description: Created template, content: { application/json: { schema: { $ref: '#/components/schemas/PromptTemplate' } } } }
+  /api/v1/media:
+    get:
+      tags: [Media]
+      summary: Browse workspace media assets (FR-MEDIA-004)
+      parameters: [{ name: kind, in: query, schema: { type: string, enum: [IMAGE, VIDEO_CLIP, AUDIO, MUSIC] } }, { name: page, in: query, schema: { type: integer, default: 0 } }, { name: size, in: query, schema: { type: integer, default: 50, maximum: 200 } }]
+      responses: { '200': { description: Assets, content: { application/json: { schema: { $ref: '#/components/schemas/MediaAssetPage' } } } } }
+  /api/v1/media/upload:
+    post:
+      tags: [Media]
+      summary: Upload external media with MIME/size validation and provenance (FR-MEDIA-004, FR-MEDIA-011)
+      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, required: [file], properties: { file: { type: string, format: binary }, license: { type: string }, attribution: { type: string } } } } } }
+      responses: { '201': { description: Stored asset, content: { application/json: { schema: { $ref: '#/components/schemas/MediaAsset' } } } }, '400': { $ref: '#/components/responses/Problem' }, '413': { $ref: '#/components/responses/Problem' } }
+  /api/v1/media/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Media]
+      summary: Asset metadata with provenance and versions (FR-MEDIA-010, FR-MEDIA-011)
+      responses: { '200': { description: Asset, content: { application/json: { schema: { $ref: '#/components/schemas/MediaAsset' } } } }, '404': { $ref: '#/components/responses/Problem' } }
+    delete:
+      tags: [Media]
+      summary: Delete an asset and its objects
+      responses: { '204': { description: Deleted } }
+  /api/v1/media/{id}/download:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Media]
+      summary: Authorized asset content (short-lived signed URL redirect or authenticated stream)
+      responses: { '302': { description: Signed object-storage URL }, '403': { $ref: '#/components/responses/Problem' } }
+  /api/v1/media/{id}/versions:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Media]
+      summary: Immutable media version history (FR-MEDIA-010)
+      responses: { '200': { description: Versions, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/MediaVersion' } } } } } }
+  /api/v1/media/images/generate:
+    post:
+      tags: [Media]
+      summary: Generate an image through the routed image model (FR-MEDIA-002)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/GenerateMediaRequest' } } } }
+      responses: { '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '402': { $ref: '#/components/responses/Problem' } }
+  /api/v1/media/video-clips/generate:
+    post:
+      tags: [Media]
+      summary: Generate an AI video clip (FR-MEDIA-003)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/GenerateMediaRequest' } } } }
+      responses: { '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } } }
+  /api/v1/media/audio/generate:
+    post:
+      tags: [Media]
+      summary: Generate narration, music or subtitles (FR-MEDIA-005-FR-MEDIA-007)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/GenerateMediaRequest' } } } }
+      responses: { '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } } }
+  /api/v1/media/{id}/regenerate:
+    post:
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      tags: [Media]
+      summary: Regenerate an asset as a new version (FR-MEDIA-009)
+      responses: { '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } } }
+  /api/v1/videos:
+    get:
+      tags: [Videos]
+      summary: List video projects
+      responses: { '200': { description: Projects, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/VideoProject' } } } } } }
+    post:
+      tags: [Videos]
+      summary: Create a video project from an approved script (FR-VID-001)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateVideoRequest' } } } }
+      responses: { '201': { description: Created project, content: { application/json: { schema: { $ref: '#/components/schemas/VideoProject' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/videos/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Videos]
+      summary: Project with manifest, scenes and render history (FR-VID-015)
+      responses: { '200': { description: Project, content: { application/json: { schema: { $ref: '#/components/schemas/VideoProject' } } } }, '404': { $ref: '#/components/responses/Problem' } }
+    put:
+      tags: [Videos]
+      summary: Update project settings (aspect ratio, resolution, fps, watermark, audio)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateVideoRequest' } } } }
+      responses: { '200': { description: Updated project, content: { application/json: { schema: { $ref: '#/components/schemas/VideoProject' } } } } }
+    delete:
+      tags: [Videos]
+      summary: Delete a video project
+      responses: { '204': { description: Deleted } }
+  /api/v1/videos/{id}/manifest:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    put:
+      tags: [Videos]
+      summary: Replace the scene manifest (rendering source of truth; revision-checked)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SceneManifest' } } } }
+      responses: { '200': { description: Updated project, content: { application/json: { schema: { $ref: '#/components/schemas/VideoProject' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/videos/{id}/scenes:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Videos]
+      summary: Add a scene from an owned asset
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AddSceneRequest' } } } }
+      responses: { '201': { description: Updated project, content: { application/json: { schema: { $ref: '#/components/schemas/VideoProject' } } } } }
+  /api/v1/videos/{id}/scenes/reorder:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Videos]
+      summary: Reorder scenes (FR-VID-009)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReorderScenesRequest' } } } }
+      responses: { '200': { description: Updated project, content: { application/json: { schema: { $ref: '#/components/schemas/VideoProject' } } } } }
+  /api/v1/videos/{id}/scenes/{sceneId}:
+    parameters: [{ $ref: '#/components/parameters/Id' }, { name: sceneId, in: path, required: true, schema: { type: string, format: uuid } }]
+    patch:
+      tags: [Videos]
+      summary: Edit scene duration, motion, transition, subtitle, narration or asset (FR-VID-004-FR-VID-010)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UpdateSceneRequest' } } } }
+      responses: { '200': { description: Updated project, content: { application/json: { schema: { $ref: '#/components/schemas/VideoProject' } } } } }
+    delete:
+      tags: [Videos]
+      summary: Remove a scene (a timeline keeps at least one scene)
+      responses: { '200': { description: Updated project, content: { application/json: { schema: { $ref: '#/components/schemas/VideoProject' } } } } }
+  /api/v1/videos/{id}/render:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Videos]
+      summary: Queue an FFmpeg render (idempotent per manifest revision; FR-VID-011-FR-VID-016)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RenderRequest' } } } }
+      responses: { '202': { description: Render job, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/videos/{id}/renders/{renderId}/retry:
+    parameters: [{ $ref: '#/components/parameters/Id' }, { name: renderId, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [Videos]
+      summary: Retry a failed render without duplicating billing (FR-VID-016)
+      responses: { '202': { description: Render job, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/videos/{id}/preview:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Videos]
+      summary: Stream the latest successful render (workspace-protected; FR-VID-011)
+      responses: { '200': { description: MP4 stream, content: { video/mp4: {} } }, '404': { $ref: '#/components/responses/Problem' } }
+  /api/v1/videos/{id}/download:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Videos]
+      summary: Download the latest successful MP4 (FR-VID-012)
+      responses: { '200': { description: MP4 stream, content: { video/mp4: {} } }, '404': { $ref: '#/components/responses/Problem' } }
+  /api/v1/social/accounts:
+    get:
+      tags: [Social]
+      summary: List connected accounts with token status (FR-SOC-010, FR-SOC-011)
+      responses: { '200': { description: Accounts, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/SocialAccount' } } } } } }
+  /api/v1/social/{platform}/connect:
+    parameters: [{ name: platform, in: path, required: true, schema: { type: string, enum: [youtube, facebook, instagram] } }]
+    post:
+      tags: [Social]
+      summary: Start OAuth 2.0 redirect with state/PKCE (FR-SOC-001, FR-SOC-004, FR-SOC-007)
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/ConnectAccountRequest' } } } }
+      responses: { '200': { description: Authorization URL, content: { application/json: { schema: { $ref: '#/components/schemas/OAuthStartResponse' } } } } }
+  /api/v1/social/{platform}/callback:
+    parameters: [{ name: platform, in: path, required: true, schema: { type: string, enum: [youtube, facebook, instagram] } }]
+    get:
+      tags: [Social]
+      summary: OAuth callback (state validated, tokens encrypted, eligibility checked)
+      parameters: [{ name: code, in: query, schema: { type: string } }, { name: state, in: query, required: true, schema: { type: string } }]
+      responses: { '302': { description: Redirect back to the SPA }, '400': { $ref: '#/components/responses/Problem' } }
+  /api/v1/social/accounts/{id}/reconnect:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Social]
+      summary: Refresh an expired authorization (FR-SOC-010)
+      responses: { '200': { description: Account, content: { application/json: { schema: { $ref: '#/components/schemas/SocialAccount' } } } } }
+  /api/v1/social/accounts/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    delete:
+      tags: [Social]
+      summary: Disconnect an account and revoke stored tokens
+      responses: { '204': { description: Disconnected } }
+  /api/v1/social/media-delivery:
+    get:
+      tags: [Social]
+      summary: Current media-delivery configuration and readiness
+      responses: { '200': { description: Delivery mode, content: { application/json: { schema: { $ref: '#/components/schemas/MediaDeliveryConfig' } } } } }
+    put:
+      tags: [Social]
+      summary: Configure direct public HTTPS, temporary signed hosting or hosted relay
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MediaDeliveryConfig' } } } }
+      responses: { '200': { description: Updated mode, content: { application/json: { schema: { $ref: '#/components/schemas/MediaDeliveryConfig' } } } } }
+  /api/v1/publishing/jobs:
+    get:
+      tags: [Publishing]
+      summary: List publishing jobs for calendar/history (FR-SOC-013)
+      parameters: [{ name: status, in: query, schema: { type: string } }, { name: page, in: query, schema: { type: integer, default: 0 } }, { name: size, in: query, schema: { type: integer, default: 50, maximum: 200 } }]
+      responses: { '200': { description: Jobs, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJobPage' } } } } }
+    post:
+      tags: [Publishing]
+      summary: Schedule or draft a publish; duplicates rejected (FR-AUTO-010)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreatePublishingJobRequest' } } } }
+      responses: { '201': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJob' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/publishing/jobs/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Publishing]
+      summary: Job with attempts and external post ID (FR-SOC-012, FR-SOC-013)
+      responses: { '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJob' } } } }, '404': { $ref: '#/components/responses/Problem' } }
+  /api/v1/publishing/jobs/{id}/approve:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Publishing]
+      summary: Approve a pending publishing job
+      responses: { '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJob' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/publishing/jobs/{id}/reject:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Publishing]
+      summary: Reject a pending publishing job
+      responses: { '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJob' } } } } }
+  /api/v1/publishing/jobs/{id}/cancel:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Publishing]
+      summary: Cancel a scheduled job
+      responses: { '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJob' } } } } }
+  /api/v1/publishing/jobs/{id}/reschedule:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Publishing]
+      summary: Reschedule a job from the calendar (rejects conflicts)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RescheduleRequest' } } } }
+      responses: { '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJob' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/publishing/jobs/{id}/retry:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Publishing]
+      summary: Reconcile remote state then retry an eligible failure (FR-SOC-015)
+      responses: { '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJob' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/automation/configurations:
+    get:
+      tags: [Automation]
+      summary: List per-series automation configurations (FR-AUTO-001)
+      responses: { '200': { description: Configurations, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AutomationConfig' } } } } } }
+    post:
+      tags: [Automation]
+      summary: Create automation for a series (frequency, destinations, approvals, budget)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfigRequest' } } } }
+      responses: { '201': { description: Configuration, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfig' } } } } }
+  /api/v1/automation/configurations/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Automation]
+      summary: Automation configuration details
+      responses: { '200': { description: Configuration, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfig' } } } } }
+    put:
+      tags: [Automation]
+      summary: Update automation configuration (FR-AUTO-004-FR-AUTO-007)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfigRequest' } } } }
+      responses: { '200': { description: Configuration, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfig' } } } } }
+  /api/v1/automation/{id}/pause:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Automation]
+      summary: Pause automation for a series (FR-AUTO-008)
+      responses: { '200': { description: Configuration, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfig' } } } } }
+  /api/v1/automation/{id}/resume:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Automation]
+      summary: Resume automation for a series (FR-AUTO-008)
+      responses: { '200': { description: Configuration, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfig' } } } } }
+  /api/v1/automation/runs:
+    get:
+      tags: [Automation]
+      summary: Automation run history
+      parameters: [{ name: seriesId, in: query, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Runs, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AutomationRun' } } } } } }
+  /api/v1/jobs:
+    get:
+      tags: [Jobs]
+      summary: List background jobs with status/progress
+      parameters: [{ name: status, in: query, schema: { type: string } }, { name: type, in: query, schema: { type: string } }, { name: page, in: query, schema: { type: integer, default: 0 } }, { name: size, in: query, schema: { type: integer, default: 50, maximum: 200 } }]
+      responses: { '200': { description: Jobs, content: { application/json: { schema: { $ref: '#/components/schemas/JobPage' } } } } }
+  /api/v1/jobs/{jobId}:
+    parameters: [{ name: jobId, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      tags: [Jobs]
+      summary: Job status (SRS §7.5)
+      responses: { '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '404': { $ref: '#/components/responses/Problem' } }
+  /api/v1/jobs/{jobId}/events:
+    parameters: [{ name: jobId, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      tags: [Jobs]
+      summary: Server-sent job progress events (text/event-stream)
+      responses: { '200': { description: Event stream, content: { text/event-stream: {} } }, '404': { $ref: '#/components/responses/Problem' } }
+  /api/v1/queues:
+    get:
+      tags: [Jobs]
+      summary: Queue depth, consumers and configured concurrency (SRS §11.4)
+      responses: { '200': { description: Queues, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/QueueStat' } } } } } }
+  /api/v1/usage/summary:
+    get:
+      tags: [Billing]
+      summary: Usage summary with provider token/request counts (FR-AI-010)
+      parameters: [{ name: from, in: query, schema: { type: string, format: date } }, { name: to, in: query, schema: { type: string, format: date } }]
+      responses: { '200': { description: Summary, content: { application/json: { schema: { $ref: '#/components/schemas/UsageSummary' } } } } }
+  /api/v1/usage/transactions:
+    get:
+      tags: [Billing]
+      summary: Paginated usage records
+      parameters: [{ name: page, in: query, schema: { type: integer, default: 0 } }, { name: size, in: query, schema: { type: integer, default: 50, maximum: 200 } }]
+      responses: { '200': { description: Usage records, content: { application/json: { schema: { $ref: '#/components/schemas/UsageRecordPage' } } } } }
+  /api/v1/usage/export:
+    get:
+      tags: [Billing]
+      summary: Export usage records as CSV or JSON (FR-BILL-010)
+      parameters: [{ name: format, in: query, schema: { type: string, enum: [csv, json], default: csv } }]
+      responses: { '200': { description: Export file, content: { text/csv: {}, application/json: {} } } }
+  /api/v1/billing/accounts:
+    get:
+      tags: [Billing]
+      summary: Separate BYOK and managed billing accounts (FR-AI-013, FR-BILL-001, FR-BILL-002)
+      responses: { '200': { description: Accounts, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/BillingAccount' } } } } } }
+  /api/v1/billing/credits:
+    get:
+      tags: [Billing]
+      summary: Available managed credits per currency
+      responses: { '200': { description: Credits, content: { application/json: { schema: { $ref: '#/components/schemas/CreditBalance' } } } } }
+  /api/v1/billing/transactions:
+    get:
+      tags: [Billing]
+      summary: Immutable credit ledger entries (FR-BILL-003, FR-BILL-009)
+      parameters: [{ name: ledger, in: query, schema: { type: string, enum: [BYOK, MANAGED] } }, { name: page, in: query, schema: { type: integer, default: 0 } }, { name: size, in: query, schema: { type: integer, default: 50, maximum: 200 } }]
+      responses: { '200': { description: Transactions, content: { application/json: { schema: { $ref: '#/components/schemas/CreditTransactionPage' } } } } }
+  /api/v1/billing/budgets:
+    get:
+      tags: [Billing]
+      summary: Configured spending limits (FR-AI-012, FR-BILL-007)
+      responses: { '200': { description: Budgets, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Budget' } } } } } }
+    put:
+      tags: [Billing]
+      summary: Configure workspace/credential/series budgets in a currency (FR-BILL-011)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/BudgetRequest' } } } }
+      responses: { '200': { description: Budget, content: { application/json: { schema: { $ref: '#/components/schemas/Budget' } } } } }
+  /api/v1/billing/reconciliation:
+    get:
+      tags: [Billing]
+      summary: Billing reconciliation history, actual vs estimated cost (FR-BILL-005, FR-BILL-012)
+      responses: { '200': { description: Reconciliations, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ReconciliationEntry' } } } } } }
+  /api/v1/analytics/overview:
+    get:
+      tags: [Analytics]
+      summary: Analytics overview with provider-supported engagement metrics (FR-SOC-014)
+      responses: { '200': { description: Overview, content: { application/json: { schema: { $ref: '#/components/schemas/AnalyticsOverview' } } } } }
+  /api/v1/analytics/sync:
+    post:
+      tags: [Analytics]
+      summary: Queue an analytics sync for published posts
+      responses: { '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } } }
+  /api/v1/dashboard/summary:
+    get:
+      tags: [Analytics]
+      summary: Dashboard KPIs, provider health, automation status and recent activity
+      responses: { '200': { description: Summary, content: { application/json: { schema: { $ref: '#/components/schemas/DashboardSummary' } } } } }
+  /api/v1/notifications:
+    get:
+      tags: [System]
+      summary: List persisted notifications (FR-AUTO-012)
+      parameters: [{ name: unreadOnly, in: query, schema: { type: boolean, default: false } }]
+      responses: { '200': { description: Notifications, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Notification' } } } } } }
+  /api/v1/notifications/read-all:
+    post:
+      tags: [System]
+      summary: Mark all notifications read
+      responses: { '204': { description: Updated } }
+  /api/v1/activity:
+    get:
+      tags: [System]
+      summary: Recent workspace activity feed
+      responses: { '200': { description: Activity, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ActivityEvent' } } } } } }
+  /api/v1/settings:
+    get:
+      tags: [Settings]
+      summary: Runtime settings (renderer, billing mode, storage bucket, key version)
+      responses: { '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } } }
+    put:
+      tags: [Settings]
+      summary: Update runtime settings (no secrets)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+      responses: { '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } } }
+  /api/v1/settings/encryption/rotate:
+    post:
+      tags: [Settings]
+      summary: Transactionally re-encrypt credentials and tokens under a new key version (FR-AUTH-004)
+      responses: { '200': { description: New key version, content: { application/json: { schema: { $ref: '#/components/schemas/KeyRotationResponse' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/settings/reset:
+    post:
+      tags: [Settings]
+      summary: Reset seeded data (development/test profiles only; 404 in production profiles)
+      responses: { '204': { description: Reset }, '403': { $ref: '#/components/responses/Problem' } }
+components:
+  securitySchemes:
+    sessionCookie: { type: apiKey, in: cookie, name: YIPPILO_SESSION }
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    Page: { name: page, in: query, schema: { type: integer, default: 0, minimum: 0 } }
+    Size: { name: size, in: query, schema: { type: integer, default: 25, minimum: 1, maximum: 200 } }
+  responses:
+    Problem:
+      description: RFC 9457 problem detail with stable code and request id
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code, requestId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        code: { type: string }
+        requestId: { type: string }
+        errors: { type: array, items: { type: string } }
+    SystemInfo:
+      type: object
+      properties:
+        service: { type: string }
+        version: { type: string }
+        apiVersion: { type: string }
+        runtimeRole: { type: string, enum: [local, api, worker, test] }
+        activeProfiles: { type: array, items: { type: string } }
+        authenticated: { type: boolean }
+        serverTime: { type: string, format: date-time }
+    SessionResponse:
+      type: object
+      properties:
+        authenticated: { type: boolean }
+        user: { $ref: '#/components/schemas/User' }
+        activeWorkspaceId: { type: string, format: uuid, nullable: true }
+        csrfToken: { type: string }
+        sessionExpiresAt: { type: string, format: date-time, nullable: true }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8 }
+    RegisterRequest:
+      type: object
+      required: [email, password, displayName]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 10 }
+        displayName: { type: string, maxLength: 120 }
+        inviteToken: { type: string }
+    TokenRequest:
+      type: object
+      required: [token]
+      properties: { token: { type: string } }
+    EmailRequest:
+      type: object
+      required: [email]
+      properties: { email: { type: string, format: email } }
+    PasswordResetConfirmRequest:
+      type: object
+      required: [token, newPassword]
+      properties: { token: { type: string }, newPassword: { type: string, minLength: 10 } }
+    UpdateProfileRequest:
+      type: object
+      properties:
+        displayName: { type: string, maxLength: 120 }
+        email: { type: string, format: email }
+        preferences:
+          type: object
+          additionalProperties: true
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        displayName: { type: string }
+        role: { type: string, enum: [ADMIN, MEMBER] }
+        status: { type: string, enum: [ACTIVE, DISABLED, PENDING] }
+        emailVerified: { type: boolean }
+        preferences: { type: object, additionalProperties: true }
+        createdAt: { type: string, format: date-time }
+    Workspace:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        workspaceType: { type: string, enum: [LOCAL, TEAM] }
+        ownerId: { type: string, format: uuid }
+        timezone: { type: string }
+        currency: { type: string }
+        createdAt: { type: string, format: date-time }
+    WorkspacePage:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Workspace' } }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer, format: int64 }
+    CreateWorkspaceRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        workspaceType: { type: string, enum: [LOCAL, TEAM] }
+        timezone: { type: string }
+        currency: { type: string, minLength: 3, maxLength: 3 }
+    UpdateWorkspaceRequest:
+      type: object
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        timezone: { type: string }
+        currency: { type: string, minLength: 3, maxLength: 3 }
+    WorkspaceMember:
+      type: object
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: string, format: email }
+        displayName: { type: string }
+        role: { type: string, enum: [ADMIN, MEMBER] }
+        status: { type: string, enum: [ACTIVE, INVITED, DISABLED] }
+    UpsertMemberRequest:
+      type: object
+      required: [email, role]
+      properties: { email: { type: string, format: email }, role: { type: string, enum: [ADMIN, MEMBER] } }
+    Project:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        name: { type: string }
+        createdAt: { type: string, format: date-time }
+    CreateProjectRequest:
+      type: object
+      required: [name]
+      properties: { name: { type: string, minLength: 1, maxLength: 120 } }
+    RenameRequest:
+      type: object
+      required: [name]
+      properties: { name: { type: string, minLength: 1, maxLength: 120 } }
+    WorkspaceExport:
+      type: object
+      properties:
+        formatVersion: { type: string }
+        exportedAt: { type: string, format: date-time }
+        workspace: { $ref: '#/components/schemas/Workspace' }
+        collections: { type: object, additionalProperties: true }
+    KeyRotationResponse:
+      type: object
+      properties:
+        previousKeyVersion: { type: string }
+        activeKeyVersion: { type: string }
+        reencryptedCredentials: { type: integer }
+    Provider:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        providerCode: { type: string }
+        providerName: { type: string }
+        vendor: { type: string }
+        baseUrl: { type: string, format: uri }
+        authType: { type: string, enum: [API_KEY, OAUTH] }
+        enabled: { type: boolean }
+        customEndpoint: { type: boolean }
+        supportedCapabilities: { type: array, items: { type: string, enum: [TEXT, IMAGE, VIDEO, SPEECH, TRANSCRIBE, MUSIC] } }
+        health: { type: string, enum: [HEALTHY, DEGRADED, DOWN, UNKNOWN] }
+        healthLatencyMs: { type: integer, nullable: true }
+        healthCheckedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+    RegisterProviderRequest:
+      type: object
+      required: [providerCode, providerName, baseUrl]
+      properties:
+        providerCode: { type: string, pattern: '^[a-z0-9_]{2,64}$' }
+        providerName: { type: string, maxLength: 120 }
+        vendor: { type: string, maxLength: 120 }
+        baseUrl: { type: string, format: uri }
+        authType: { type: string, enum: [API_KEY, OAUTH], default: API_KEY }
+        capabilities: { type: array, items: { type: string, enum: [TEXT, IMAGE, VIDEO, SPEECH, TRANSCRIBE, MUSIC] } }
+    UpdateProviderRequest:
+      type: object
+      properties:
+        baseUrl: { type: string, format: uri }
+        enabled: { type: boolean }
+    ProviderHealth:
+      type: object
+      properties:
+        providerId: { type: string, format: uuid }
+        health: { type: string, enum: [HEALTHY, DEGRADED, DOWN, UNKNOWN] }
+        latencyMs: { type: integer, nullable: true }
+        checkedAt: { type: string, format: date-time }
+        detail: { type: string }
+    ModelDiscoveryResult:
+      type: object
+      properties:
+        providerId: { type: string, format: uuid }
+        source: { type: string, enum: [REMOTE_API, STATIC_CATALOG] }
+        discovered: { type: integer }
+        models: { type: array, items: { $ref: '#/components/schemas/ProviderModel' } }
+    ProviderModel:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        providerId: { type: string, format: uuid }
+        externalModelId: { type: string }
+        displayName: { type: string }
+        modelType: { type: string, enum: [TEXT, IMAGE, VIDEO, SPEECH, TRANSCRIBE, MUSIC] }
+        capabilities: { type: array, items: { type: string } }
+        capabilitiesSource: { type: string, enum: [CONFIGURED, STATIC_CATALOG, DISCOVERED] }
+        pricing: { type: object, additionalProperties: true }
+        enabled: { type: boolean }
+        latencyMs: { type: integer, nullable: true }
+    ToggleRequest:
+      type: object
+      required: [enabled]
+      properties: { enabled: { type: boolean } }
+    Credential:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        providerId: { type: string, format: uuid }
+        credentialName: { type: string }
+        billingMode: { type: string, enum: [BYOK, MANAGED] }
+        maskedSecret: { type: string, description: Never the full secret }
+        encryptionKeyVersion: { type: string }
+        validationStatus: { type: string, enum: [VALID, INVALID, UNVALIDATED] }
+        lastValidatedAt: { type: string, format: date-time, nullable: true }
+        enabled: { type: boolean }
+        monthlyBudgetUsd: { type: number }
+        spentUsd: { type: number }
+    AddCredentialRequest:
+      type: object
+      required: [providerId, credentialName, billingMode, apiKey]
+      properties:
+        providerId: { type: string, format: uuid }
+        credentialName: { type: string, maxLength: 120 }
+        billingMode: { type: string, enum: [BYOK, MANAGED] }
+        apiKey: { type: string, writeOnly: true }
+        monthlyBudgetUsd: { type: number, minimum: 0 }
+    BudgetRequest:
+      type: object
+      required: [amount, currency, scope]
+      properties:
+        scope: { type: string, enum: [WORKSPACE, CREDENTIAL, SERIES] }
+        targetId: { type: string, format: uuid, nullable: true }
+        period: { type: string, enum: [DAILY, MONTHLY], default: MONTHLY }
+        amount: { type: number, minimum: 0 }
+        currency: { type: string, minLength: 3, maxLength: 3 }
+    Budget:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        scope: { type: string, enum: [WORKSPACE, CREDENTIAL, SERIES] }
+        targetId: { type: string, format: uuid, nullable: true }
+        period: { type: string, enum: [DAILY, MONTHLY] }
+        amount: { type: number }
+        currency: { type: string }
+        spent: { type: number }
+    TaskMapping:
+      type: object
+      properties:
+        task: { type: string, enum: [TOPIC_IDEATION, SCRIPT_GENERATION, IMAGE_GENERATION, VIDEO_GENERATION, VOICE_GENERATION, SPEECH_TO_TEXT, MUSIC_GENERATION] }
+        providerId: { type: string, format: uuid, nullable: true }
+        modelId: { type: string, format: uuid, nullable: true }
+        fallbackModelId: { type: string, format: uuid, nullable: true }
+        timeoutSeconds: { type: integer, minimum: 1, maximum: 600 }
+        maxRetries: { type: integer, minimum: 0, maximum: 5 }
+    TaskMappingRequest:
+      type: object
+      required: [task]
+      properties:
+        task: { type: string }
+        modelId: { type: string, format: uuid, nullable: true, description: Null explicitly clears routing (no silent fallback) }
+        fallbackModelId: { type: string, format: uuid, nullable: true }
+        timeoutSeconds: { type: integer, minimum: 1, maximum: 600 }
+        maxRetries: { type: integer, minimum: 0, maximum: 5 }
+    Niche:
+      type: object
+      properties: { id: { type: string, format: uuid }, name: { type: string }, description: { type: string } }
+    NicheRequest:
+      type: object
+      required: [name]
+      properties: { name: { type: string, minLength: 1, maxLength: 120 }, description: { type: string, maxLength: 2000 } }
+    Series:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        name: { type: string }
+        nicheId: { type: string, format: uuid }
+        nicheName: { type: string }
+        language: { type: string }
+        tone: { type: string }
+        audience: { type: string }
+        targetDurationSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }
+        visualStyle: { type: string }
+        narrationVoice: { type: string }
+        automationEnabled: { type: boolean }
+        approvalMode: { type: string, enum: [FULLY_CONTROLLED, AI_WITH_REVIEW, REVIEW_BEFORE_PUBLISH, FULLY_AUTOMATED] }
+        schedule: { type: object, additionalProperties: true }
+        budget: { type: object, additionalProperties: true }
+        createdAt: { type: string, format: date-time }
+    CreateSeriesRequest:
+      type: object
+      required: [projectId, name, nicheName, language, tone, audience, targetDurationSeconds, aspectRatio, visualStyle, approvalMode]
+      properties:
+        projectId: { type: string, format: uuid }
+        name: { type: string, maxLength: 160 }
+        nicheName: { type: string, maxLength: 120 }
+        language: { type: string }
+        tone: { type: string }
+        audience: { type: string }
+        targetDurationSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }
+        visualStyle: { type: string }
+        narrationVoice: { type: string }
+        approvalMode: { type: string, enum: [FULLY_CONTROLLED, AI_WITH_REVIEW, REVIEW_BEFORE_PUBLISH, FULLY_AUTOMATED] }
+        schedule: { type: object, additionalProperties: true }
+        budget: { type: object, additionalProperties: true }
+    UpdateSeriesRequest:
+      type: object
+      properties:
+        name: { type: string }
+        language: { type: string }
+        tone: { type: string }
+        audience: { type: string }
+        targetDurationSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }
+        visualStyle: { type: string }
+        narrationVoice: { type: string }
+        automationEnabled: { type: boolean }
+        approvalMode: { type: string }
+        schedule: { type: object, additionalProperties: true }
+        budget: { type: object, additionalProperties: true }
+    Topic:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        seriesId: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        title: { type: string }
+        angle: { type: string }
+        score: { type: integer, minimum: 0, maximum: 100 }
+        status: { type: string, enum: [IDEA, SELECTED, USED] }
+        createdAt: { type: string, format: date-time }
+    GenerateTopicsRequest:
+      type: object
+      required: [seriesId]
+      properties:
+        seriesId: { type: string, format: uuid }
+        count: { type: integer, minimum: 1, maximum: 10, default: 3 }
+        idempotencyKey: { type: string, maxLength: 120 }
+    Script:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        seriesId: { type: string, format: uuid }
+        topicId: { type: string, format: uuid }
+        title: { type: string }
+        body: { type: string }
+        version: { type: integer }
+        status: { type: string, enum: [DRAFT, APPROVED, REJECTED] }
+        wordCount: { type: integer }
+        estimatedDurationSeconds: { type: integer }
+        scenes: { type: array, items: { $ref: '#/components/schemas/SceneBreakdown' } }
+        versions: { type: array, items: { $ref: '#/components/schemas/ScriptVersion' } }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    SceneBreakdown:
+      type: object
+      properties: { id: { type: string, format: uuid }, index: { type: integer }, narration: { type: string }, visualPrompt: { type: string }, durationSeconds: { type: integer } }
+    ScriptVersion:
+      type: object
+      properties: { id: { type: string, format: uuid }, version: { type: integer }, note: { type: string }, wordCount: { type: integer }, estimatedDurationSeconds: { type: integer }, body: { type: string }, createdAt: { type: string, format: date-time } }
+    GenerateScriptRequest:
+      type: object
+      required: [topicId]
+      properties: { topicId: { type: string, format: uuid }, idempotencyKey: { type: string } }
+    UpdateScriptRequest:
+      type: object
+      required: [body]
+      properties: { body: { type: string, minLength: 1, maxLength: 50000 } }
+    SaveVersionRequest:
+      type: object
+      required: [note]
+      properties: { note: { type: string, maxLength: 200 } }
+    HookResponse:
+      type: object
+      properties: { hook: { type: string } }
+    PlatformMetadata:
+      type: object
+      properties: { scriptId: { type: string, format: uuid }, youtube: { type: object, additionalProperties: true }, facebook: { type: object, additionalProperties: true }, instagram: { type: object, additionalProperties: true } }
+    PromptTemplate:
+      type: object
+      properties: { id: { type: string, format: uuid }, templateKey: { type: string }, kind: { type: string, enum: [TOPIC, SCRIPT, REWRITE, HOOK, METADATA] }, activeVersion: { type: integer }, content: { type: string }, versions: { type: array, items: { type: object, additionalProperties: true } } }
+    PromptTemplateRequest:
+      type: object
+      required: [templateKey, kind, content]
+      properties: { templateKey: { type: string }, kind: { type: string }, content: { type: string } }
+    MediaAsset:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        kind: { type: string, enum: [IMAGE, VIDEO_CLIP, AUDIO, MUSIC] }
+        label: { type: string }
+        prompt: { type: string }
+        providerId: { type: string, format: uuid, nullable: true }
+        modelId: { type: string, format: uuid, nullable: true }
+        source: { type: string, enum: [AI, UPLOAD, STOCK] }
+        licensing: { type: string, nullable: true }
+        attribution: { type: string, nullable: true }
+        provenance: { type: string }
+        contentType: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        durationSeconds: { type: number, nullable: true }
+        width: { type: integer, nullable: true }
+        height: { type: integer, nullable: true }
+        costUsd: { type: number }
+        costType: { type: string, enum: [ACTUAL, ESTIMATED] }
+        currentVersion: { type: integer }
+        createdAt: { type: string, format: date-time }
+    MediaAssetPage:
+      type: object
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/MediaAsset' } }, page: { type: integer }, size: { type: integer }, totalElements: { type: integer, format: int64 } }
+    MediaVersion:
+      type: object
+      properties: { id: { type: string, format: uuid }, assetId: { type: string, format: uuid }, version: { type: integer }, objectKey: { type: string }, sizeBytes: { type: integer, format: int64 }, provenance: { type: string }, createdAt: { type: string, format: date-time } }
+    GenerateMediaRequest:
+      type: object
+      properties:
+        seriesId: { type: string, format: uuid, nullable: true }
+        scriptId: { type: string, format: uuid, nullable: true }
+        sceneId: { type: string, format: uuid, nullable: true }
+        prompt: { type: string, maxLength: 4000 }
+        text: { type: string }
+        durationSeconds: { type: number, minimum: 1, maximum: 300 }
+        style: { type: string }
+        idempotencyKey: { type: string }
+    VideoProject:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        seriesId: { type: string, format: uuid, nullable: true }
+        scriptId: { type: string, format: uuid, nullable: true }
+        title: { type: string }
+        productionStatus: { type: string, enum: [DRAFT, GENERATING, RENDER_QUEUED, RENDERING, READY, FAILED] }
+        aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }
+        resolution: { type: string, enum: ['720p', '1080p'] }
+        fps: { type: integer, enum: [24, 30] }
+        manifestRevision: { type: integer }
+        scenes: { type: array, items: { $ref: '#/components/schemas/VideoScene' } }
+        renders: { type: array, items: { $ref: '#/components/schemas/RenderRecord' } }
+        musicTrackId: { type: string, format: uuid, nullable: true }
+        subtitleStyle: { type: string, enum: [CAPTION_BLOCK, WORD_BY_WORD] }
+        brandWatermark: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    VideoScene:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        sceneNumber: { type: integer }
+        durationSeconds: { type: number, minimum: 0.5, maximum: 600 }
+        visualType: { type: string, enum: [IMAGE, VIDEO] }
+        assetId: { type: string, format: uuid, nullable: true }
+        motionEffect: { type: string, enum: [NONE, SLOW_ZOOM_IN, SLOW_ZOOM_OUT, PAN_LEFT, PAN_RIGHT] }
+        transition: { type: string, enum: [CUT, FADE, WIPE] }
+        narration: { type: string }
+        subtitle: { type: string }
+    SceneManifest:
+      type: object
+      properties:
+        revision: { type: integer, description: Optimistic concurrency token }
+        aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }
+        resolution: { type: string, enum: ['720p', '1080p'] }
+        fps: { type: integer, enum: [24, 30] }
+        scenes: { type: array, items: { $ref: '#/components/schemas/VideoScene' } }
+    CreateVideoRequest:
+      type: object
+      required: [scriptId]
+      properties: { scriptId: { type: string, format: uuid }, title: { type: string } }
+    UpdateVideoRequest:
+      type: object
+      properties: { title: { type: string }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string, enum: ['720p', '1080p'] }, fps: { type: integer, enum: [24, 30] }, subtitleStyle: { type: string }, brandWatermark: { type: boolean }, musicTrackId: { type: string, format: uuid, nullable: true } }
+    AddSceneRequest:
+      type: object
+      required: [assetId]
+      properties: { assetId: { type: string, format: uuid }, durationSeconds: { type: number, default: 6 }, subtitle: { type: string } }
+    ReorderScenesRequest:
+      type: object
+      required: [sceneIds]
+      properties: { sceneIds: { type: array, items: { type: string, format: uuid } } }
+    UpdateSceneRequest:
+      type: object
+      properties: { durationSeconds: { type: number }, assetId: { type: string, format: uuid }, motionEffect: { type: string }, transition: { type: string }, narration: { type: string }, subtitle: { type: string } }
+    RenderRequest:
+      type: object
+      properties: { quality: { type: string, enum: [DRAFT, STANDARD, HIGH], default: STANDARD }, idempotencyKey: { type: string } }
+    RenderRecord:
+      type: object
+      properties: { id: { type: string, format: uuid }, version: { type: integer }, status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED] }, resolution: { type: string }, durationSeconds: { type: number }, sizeMb: { type: number }, format: { type: string }, quality: { type: string }, renderer: { type: string, enum: [FFMPEG] }, failedReason: { type: string, nullable: true }, createdAt: { type: string, format: date-time } }
+    SocialAccount:
+      type: object
+      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, externalAccountId: { type: string }, accountName: { type: string }, accountType: { type: string }, authorizationStatus: { type: string, enum: [CONNECTED, EXPIRED, PENDING, REVOKED] }, tokenExpiresAt: { type: string, format: date-time, nullable: true }, scopes: { type: array, items: { type: string } }, createdAt: { type: string, format: date-time } }
+    ConnectAccountRequest:
+      type: object
+      properties: { mode: { type: string, enum: [reconnect, new], default: reconnect }, accountName: { type: string } }
+    OAuthStartResponse:
+      type: object
+      properties: { platform: { type: string }, authorizationUrl: { type: string, format: uri }, stateExpiresAt: { type: string, format: date-time }, scopes: { type: array, items: { type: string } } }
+    MediaDeliveryConfig:
+      type: object
+      properties: { mode: { type: string, enum: [DIRECT_PUBLIC_HTTPS, TEMPORARY_SIGNED_HOSTING, HOSTED_RELAY] }, publicBaseUrl: { type: string, format: uri, nullable: true }, signedUrlTtlSeconds: { type: integer, minimum: 60, maximum: 86400 }, reachabilityVerifiedAt: { type: string, format: date-time, nullable: true } }
+    PublishingJob:
+      type: object
+      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, videoProjectId: { type: string, format: uuid }, socialAccountId: { type: string, format: uuid }, platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, scheduledAt: { type: string, format: date-time }, status: { type: string, enum: [DRAFT, SCHEDULED, APPROVAL_REQUIRED, PUBLISHING, PUBLISHED, FAILED, CANCELLED] }, approvalStatus: { type: string, enum: [PENDING, APPROVED, REJECTED, NOT_REQUIRED] }, externalPostId: { type: string, nullable: true }, retryCount: { type: integer }, lastError: { type: string, nullable: true }, caption: { type: string }, title: { type: string, nullable: true }, privacy: { type: string, nullable: true }, createdAt: { type: string, format: date-time } }
+    PublishingJobPage:
+      type: object
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/PublishingJob' } }, page: { type: integer }, size: { type: integer }, totalElements: { type: integer, format: int64 } }
+    CreatePublishingJobRequest:
+      type: object
+      required: [videoProjectId, socialAccountId, scheduledAt]
+      properties: { videoProjectId: { type: string, format: uuid }, socialAccountId: { type: string, format: uuid }, scheduledAt: { type: string, format: date-time }, caption: { type: string, maxLength: 2200 }, title: { type: string, maxLength: 100 }, privacy: { type: string, enum: [PRIVATE, UNLISTED, PUBLIC], default: PRIVATE }, requireApproval: { type: boolean, default: true }, idempotencyKey: { type: string } }
+    RescheduleRequest:
+      type: object
+      required: [scheduledAt]
+      properties: { scheduledAt: { type: string, format: date-time } }
+    AutomationConfig:
+      type: object
+      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, seriesId: { type: string, format: uuid }, enabled: { type: boolean }, paused: { type: boolean }, frequency: { type: string, enum: [DAILY, WEEKLY] }, timeOfDay: { type: string }, daysOfWeek: { type: array, items: { type: integer } }, timezone: { type: string }, destinations: { type: array, items: { type: string } }, autoPublish: { type: boolean }, scriptApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, videoApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, publishingApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, budget: { type: object, additionalProperties: true }, nextRunAt: { type: string, format: date-time, nullable: true } }
+    AutomationConfigRequest:
+      type: object
+      required: [seriesId, frequency, timeOfDay, timezone]
+      properties: { seriesId: { type: string, format: uuid }, enabled: { type: boolean, default: true }, frequency: { type: string, enum: [DAILY, WEEKLY] }, timeOfDay: { type: string, pattern: '^\\d{2}:\\d{2}$' }, daysOfWeek: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }, timezone: { type: string }, destinations: { type: array, items: { type: string } }, autoPublish: { type: boolean }, scriptApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, videoApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, publishingApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, budget: { type: object, additionalProperties: true } }
+    AutomationRun:
+      type: object
+      properties: { id: { type: string, format: uuid }, seriesId: { type: string, format: uuid }, startedAt: { type: string, format: date-time }, trigger: { type: string }, outcome: { type: string, enum: [RUNNING, SUCCEEDED, FAILED] }, producedVideoId: { type: string, format: uuid, nullable: true }, note: { type: string } }
+    Job:
+      type: object
+      properties: { id: { type: string, format: uuid }, jobType: { type: string }, status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED] }, progress: { type: integer, minimum: 0, maximum: 100 }, entityId: { type: string, format: uuid, nullable: true }, message: { type: string }, queue: { type: string }, error: { type: string, nullable: true }, attempts: { type: integer }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
+    JobPage:
+      type: object
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/Job' } }, page: { type: integer }, size: { type: integer }, totalElements: { type: integer, format: int64 } }
+    QueueStat:
+      type: object
+      properties: { name: { type: string }, pending: { type: integer }, consumers: { type: integer }, concurrency: { type: integer } }
+    UsageSummary:
+      type: object
+      properties: { from: { type: string, format: date }, to: { type: string, format: date }, requests: { type: integer }, inputTokens: { type: integer, format: int64 }, outputTokens: { type: integer, format: int64 }, estimatedCostUsd: { type: number }, actualCostUsd: { type: number, nullable: true }, byProvider: { type: array, items: { type: object, additionalProperties: true } } }
+    UsageRecordPage:
+      type: object
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/UsageRecord' } }, page: { type: integer }, size: { type: integer }, totalElements: { type: integer, format: int64 } }
+    UsageRecord:
+      type: object
+      properties: { id: { type: string, format: uuid }, providerId: { type: string, format: uuid }, modelId: { type: string, format: uuid }, task: { type: string }, billingMode: { type: string, enum: [BYOK, MANAGED] }, inputTokens: { type: integer, nullable: true }, outputTokens: { type: integer, nullable: true }, quantity: { type: number, nullable: true }, unit: { type: string, nullable: true }, estimatedCost: { type: number }, actualCost: { type: number, nullable: true }, costType: { type: string, enum: [ACTUAL, ESTIMATED] }, currency: { type: string }, createdAt: { type: string, format: date-time } }
+    BillingAccount:
+      type: object
+      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, ledger: { type: string, enum: [BYOK, MANAGED] }, currency: { type: string }, balance: { type: number }, createdAt: { type: string, format: date-time } }
+    CreditBalance:
+      type: object
+      properties: { managedCredits: { type: array, items: { type: object, properties: { currency: { type: string }, available: { type: number }, reserved: { type: number } } } }, gatewayConfigured: { type: boolean } }
+    CreditTransactionPage:
+      type: object
+      properties: { items: { type: array, items: { $ref: '#/components/schemas/CreditTransaction' } }, page: { type: integer }, size: { type: integer }, totalElements: { type: integer, format: int64 } }
+    CreditTransaction:
+      type: object
+      description: Immutable append-only ledger entry (FR-BILL-003)
+      properties: { id: { type: string, format: uuid }, billingAccountId: { type: string, format: uuid }, ledger: { type: string, enum: [BYOK, MANAGED] }, transactionType: { type: string, enum: [RESERVE, DEBIT, RELEASE, REFUND, TOPUP] }, amount: { type: number }, currency: { type: string }, referenceId: { type: string, format: uuid }, description: { type: string }, createdAt: { type: string, format: date-time } }
+    ReconciliationEntry:
+      type: object
+      properties: { id: { type: string, format: uuid }, reservationId: { type: string, format: uuid, nullable: true }, referenceId: { type: string, format: uuid }, estimatedAmount: { type: number }, actualAmount: { type: number, nullable: true }, releasedAmount: { type: number }, currency: { type: string }, outcome: { type: string, enum: [RECONCILED, RELEASED, REFUNDED, FAILED] }, createdAt: { type: string, format: date-time } }
+    AnalyticsOverview:
+      type: object
+      properties: { totalViews: { type: integer, format: int64 }, totalWatchTimeMinutes: { type: number }, publishSuccessRate: { type: number }, audienceGrowth: { type: array, items: { type: object, additionalProperties: true } }, publishedPosts: { type: array, items: { type: object, additionalProperties: true } }, metricsAvailability: { type: string, enum: [AVAILABLE, PARTIAL, UNAVAILABLE] } }
+    DashboardSummary:
+      type: object
+      properties: { totalVideos: { type: integer }, generatedVideos: { type: integer }, publishedVideos: { type: integer }, upcomingPublishing: { type: array, items: { $ref: '#/components/schemas/PublishingJob' } }, providerHealth: { type: array, items: { $ref: '#/components/schemas/Provider' } }, automationActive: { type: integer }, aiExpenditure: { type: object, additionalProperties: true }, recentActivity: { type: array, items: { $ref: '#/components/schemas/ActivityEvent' } } }
+    Notification:
+      type: object
+      properties: { id: { type: string, format: uuid }, title: { type: string }, body: { type: string }, level: { type: string, enum: [INFO, SUCCESS, WARNING, ERROR] }, read: { type: boolean }, createdAt: { type: string, format: date-time } }
+    ActivityEvent:
+      type: object
+      properties: { id: { type: string, format: uuid }, at: { type: string, format: date-time }, kind: { type: string }, message: { type: string } }
+    SystemSettings:
+      type: object
+      properties: { encryptionKeyVersion: { type: string }, renderWorkerConcurrency: { type: integer }, aiBillingMode: { type: string, enum: [HYBRID, BYOK_ONLY] }, videoRenderer: { type: string, enum: [FFMPEG] }, storageBucket: { type: string }, apiMode: { type: string, enum: [mock, http] } }
+    ReasonRequest:
+      type: object
+      properties: { reason: { type: string, maxLength: 500 } }
+
+

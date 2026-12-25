@@ -1,0 +1,4 @@
+# API role: HTTP surface only, worker consumers are excluded by profile.
+yippilo:
+  runtime:
+    role: api

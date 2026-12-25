@@ -1,0 +1,122 @@
+spring:
+  application:
+    name: yippilo-studio-service
+  profiles:
+    default: local
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/yippilo}
+    username: ${DATABASE_USERNAME:yippilo}
+    password: ${DATABASE_PASSWORD:yippilo}
+    hikari:
+      maximum-pool-size: ${DATABASE_POOL_MAX:10}
+      minimum-idle: 1
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+  session:
+    timeout: 8h
+    jdbc:
+      initialize-schema: never
+      cleanup-cron: "0 */15 * * * *"
+  servlet:
+    multipart:
+      max-file-size: ${MEDIA_MAX_UPLOAD_SIZE:512MB}
+      max-request-size: ${MEDIA_MAX_UPLOAD_SIZE:512MB}
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:yippilo}
+    password: ${RABBITMQ_PASSWORD:yippilo}
+    listener:
+      simple:
+        prefetch: ${RABBITMQ_PREFETCH:4}
+  main:
+    banner-mode: "off"
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-exception: false
+  servlet:
+    session:
+      cookie:
+        name: YIPPILO_SESSION
+        http-only: true
+        same-site: lax
+        secure: ${SESSION_COOKIE_SECURE:false}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+      group:
+        readiness:
+          include: readinessState,db,rabbit
+        liveness:
+          include: livenessState
+  health:
+    rabbit:
+      enabled: ${RABBIT_HEALTH_ENABLED:true}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+yippilo:
+  build:
+    version: 0.1.0-SNAPSHOT
+  runtime:
+    role: local
+  identity:
+    allow-registration: ${YIPPILO_ALLOW_REGISTRATION:false}
+    max-failed-logins: 5
+    lock-duration: 15m
+    verification-token-ttl: 24h
+    password-reset-token-ttl: 30m
+    bootstrap:
+      enabled: ${YIPPILO_BOOTSTRAP_ENABLED:true}
+      admin-email: ${YIPPILO_BOOTSTRAP_ADMIN_EMAIL:admin@yippilo.local}
+      admin-password: ${YIPPILO_BOOTSTRAP_ADMIN_PASSWORD:}
+      admin-display-name: ${YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME:Local Administrator}
+      workspace-name: ${YIPPILO_BOOTSTRAP_WORKSPACE_NAME:Local Workspace}
+      timezone: ${YIPPILO_BOOTSTRAP_TIMEZONE:UTC}
+      currency: ${YIPPILO_BOOTSTRAP_CURRENCY:USD}
+  security:
+    # Master key material for AES-256-GCM credential/token encryption (base64-encoded 32-byte keys).
+    # Supplied via environment; no secret is committed to source control.
+    encryption-key: ${APP_ENCRYPTION_KEY:}
+    encryption-key-version: ${APP_ENCRYPTION_KEY_VERSION:k1}
+    session:
+      login-rate-limit-per-minute: ${LOGIN_RATE_LIMIT_PER_MINUTE:10}
+  mail:
+    enabled: ${MAIL_ENABLED:false}
+    from: ${MAIL_FROM:no-reply@yippilo.local}
+    capture-dir: ${MAIL_CAPTURE_DIR:}
+  storage:
+    endpoint: ${STORAGE_ENDPOINT:http://localhost:8333}
+    access-key: ${STORAGE_ACCESS_KEY:yippilo}
+    secret-key: ${STORAGE_SECRET_KEY:yippilo-secret}
+    bucket: ${STORAGE_BUCKET:yippilo-media}
+    path-style-access: true
+  providers:
+    allow-loopback-endpoints: false
+  rendering:
+    ffmpeg-path: ${FFMPEG_PATH:ffmpeg}
+    ffprobe-path: ${FFPROBE_PATH:ffprobe}
+    max-concurrent: ${RENDER_MAX_CONCURRENT:2}
+
+logging:
+  pattern:
+    level: "%5p [%X{requestId:-}]"

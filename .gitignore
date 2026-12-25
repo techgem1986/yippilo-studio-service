@@ -1,0 +1,23 @@
+# Maven build output
+target/
+**/target/
+
+# Local secrets and environment overrides (never commit real values)
+.env
+.env.*
+!.env.example
+
+# Local mail capture / render scratch directories
+capture/
+work/
+data/
+
+# IDE and OS files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Logs and temporary files
+*.log
+*.tmp
