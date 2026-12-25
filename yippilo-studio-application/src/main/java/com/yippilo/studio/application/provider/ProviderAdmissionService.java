@@ -1,0 +1,383 @@
+package com.yippilo.studio.application.provider;
+
+import com.yippilo.studio.application.provider.port.BudgetRepository;
+import com.yippilo.studio.application.provider.port.CredentialRepository;
+import com.yippilo.studio.application.provider.port.ManagedBillingGateway;
+import com.yippilo.studio.application.provider.port.SpendReservationRepository;
+import com.yippilo.studio.application.provider.port.UsageRepository;
+import com.yippilo.studio.application.shared.ApplicationException;
+import com.yippilo.studio.application.shared.port.IdGenerator;
+import com.yippilo.studio.application.shared.port.TransactionRunner;
+import com.yippilo.studio.domain.provider.BillingMode;
+import com.yippilo.studio.domain.provider.BudgetLimit;
+import com.yippilo.studio.domain.provider.CostType;
+import com.yippilo.studio.domain.provider.GenerationUsage;
+import com.yippilo.studio.domain.provider.ProviderCredential;
+import com.yippilo.studio.domain.provider.ReservationState;
+import com.yippilo.studio.domain.provider.SpendReservation;
+import com.yippilo.studio.domain.provider.TaskType;
+import com.yippilo.studio.domain.provider.UsageSource;
+import com.yippilo.studio.domain.provider.UsageStatus;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
+/**
+ * Atomic spend admission and usage recording before/after every paid provider call (FR-AI-010/012,
+ * FR-BILL-004/006/007/008). Admission runs in one transaction: it locks the credential row to
+ * serialise concurrent admits, de-duplicates by idempotency key, enforces per-operation token
+ * ceilings, checks managed-gateway availability, evaluates every applicable spending limit and
+ * inserts a reservation. Settlement debits exactly once; release records a failed usage row.
+ */
+public final class ProviderAdmissionService {
+
+  /** Inputs required to admit a paid call. */
+  public record AdmissionRequest(
+      UUID workspaceId,
+      UUID credentialId,
+      UUID providerId,
+      UUID modelId,
+      UUID seriesId,
+      TaskType task,
+      BillingMode billingMode,
+      String currency,
+      long inputTokensEstimate,
+      int maxOutputTokens,
+      BigDecimal estimatedCost,
+      boolean costKnown,
+      String idempotencyKey) {}
+
+  /** Result of admission: the reservation id and its current state. */
+  public record AdmissionResult(
+      UUID reservationId, String idempotencyKey, ReservationState state) {}
+
+  /** Final usage to reconcile a reservation with. */
+  public record SettlementCommand(
+      UUID reservationId,
+      Integer inputTokens,
+      Integer outputTokens,
+      BigDecimal quantity,
+      String unit,
+      BigDecimal estimatedCost,
+      BigDecimal actualCost,
+      CostType costType,
+      UsageSource usageSource) {}
+
+  private final CredentialRepository credentialRepository;
+  private final SpendReservationRepository spendRepository;
+  private final UsageRepository usageRepository;
+  private final BudgetRepository budgetRepository;
+  private final ManagedBillingGateway managedBillingGateway;
+  private final ProviderLimits limits;
+  private final IdGenerator idGenerator;
+  private final Clock clock;
+  private final TransactionRunner transactions;
+
+  public ProviderAdmissionService(
+      CredentialRepository credentialRepository,
+      SpendReservationRepository spendRepository,
+      UsageRepository usageRepository,
+      BudgetRepository budgetRepository,
+      ManagedBillingGateway managedBillingGateway,
+      ProviderLimits limits,
+      IdGenerator idGenerator,
+      Clock clock,
+      TransactionRunner transactions) {
+    this.credentialRepository = credentialRepository;
+    this.spendRepository = spendRepository;
+    this.usageRepository = usageRepository;
+    this.budgetRepository = budgetRepository;
+    this.managedBillingGateway = managedBillingGateway;
+    this.limits = limits;
+    this.idGenerator = idGenerator;
+    this.clock = clock;
+    this.transactions = transactions;
+  }
+
+  public AdmissionResult admit(AdmissionRequest request) {
+    if (request.inputTokensEstimate() < 0
+        || request.inputTokensEstimate() > limits.maxInputTokens()) {
+      throw ApplicationException.validation(
+          "INPUT_TOKEN_CEILING_EXCEEDED",
+          "Estimated input tokens "
+              + request.inputTokensEstimate()
+              + " exceed the configured per-operation ceiling of "
+              + limits.maxInputTokens()
+              + ".");
+    }
+    if (request.maxOutputTokens() < 1 || request.maxOutputTokens() > limits.maxOutputTokens()) {
+      throw ApplicationException.validation(
+          "OUTPUT_TOKEN_CEILING_EXCEEDED",
+          "Requested output tokens must be between 1 and " + limits.maxOutputTokens() + ".");
+    }
+    String currency = normalizeCurrency(request.currency());
+    BigDecimal estimate =
+        request.estimatedCost() == null
+            ? BigDecimal.ZERO
+            : request.estimatedCost().setScale(6, RoundingMode.HALF_UP);
+    if (estimate.signum() < 0) {
+      throw ApplicationException.validation(
+          "INVALID_COST_ESTIMATE", "Estimated cost must be >= 0.");
+    }
+    String idempotencyKey =
+        request.idempotencyKey() == null || request.idempotencyKey().isBlank()
+            ? "auto-" + idGenerator.nextId()
+            : request.idempotencyKey().trim();
+    if (idempotencyKey.length() > 200) {
+      throw ApplicationException.validation(
+          "INVALID_IDEMPOTENCY_KEY", "Idempotency key must be at most 200 characters.");
+    }
+    Instant now = clock.instant();
+    return transactions.inTransaction(
+        () -> admitLocked(request, currency, estimate, idempotencyKey, now));
+  }
+
+  private AdmissionResult admitLocked(
+      AdmissionRequest request,
+      String currency,
+      BigDecimal estimate,
+      String idempotencyKey,
+      Instant now) {
+    var existing = spendRepository.findByIdempotencyKey(idempotencyKey);
+    if (existing.isPresent()) {
+      SpendReservation reservation = existing.get();
+      if (!reservation.credentialId().equals(request.credentialId())) {
+        throw ApplicationException.conflict(
+            "IDEMPOTENCY_KEY_REUSED",
+            "This idempotency key was already used for a different credential.");
+      }
+      return new AdmissionResult(reservation.id(), idempotencyKey, reservation.state());
+    }
+    ProviderCredential credential =
+        credentialRepository
+            .findByIdForUpdate(request.credentialId())
+            .orElseThrow(() ->
+                ApplicationException.notFound("CREDENTIAL_NOT_FOUND", "Credential not found."));
+    if (!credential.workspaceId().equals(request.workspaceId())) {
+      throw ApplicationException.forbidden(
+          "CREDENTIAL_WORKSPACE_MISMATCH", "Credential does not belong to the resolved workspace.");
+    }
+    if (!credential.providerId().equals(request.providerId())) {
+      throw ApplicationException.validation(
+          "CREDENTIAL_PROVIDER_MISMATCH", "Credential does not belong to the selected provider.");
+    }
+    if (!credential.enabled()) {
+      throw ApplicationException.conflict("CREDENTIAL_DISABLED", "The credential is disabled.");
+    }
+    if (request.billingMode() != null && credential.billingMode() != request.billingMode()) {
+      throw ApplicationException.validation(
+          "BILLING_MODE_MISMATCH", "Billing mode does not match the credential.");
+    }
+    BillingMode billingMode = credential.billingMode();
+    if (billingMode == BillingMode.MANAGED) {
+      if (!managedBillingGateway.configured()) {
+        throw ApplicationException.serviceUnavailable(
+            "MANAGED_BILLING_UNAVAILABLE",
+            "Managed billing is not configured. Hosted gateway details are required; use a BYOK credential instead.");
+      }
+      managedBillingGateway
+          .credits(request.workspaceId(), currency)
+          .ifPresent(credits -> {
+            if (credits.available() != null && credits.available().compareTo(estimate) < 0) {
+              throw ApplicationException.budgetExhausted(
+                  "MANAGED_CREDITS_EXHAUSTED",
+                  "Managed credits are insufficient for this operation.");
+            }
+          });
+    }
+    List<BudgetLimit> applicable =
+        budgetRepository.listByWorkspace(request.workspaceId()).stream()
+            .filter(budget -> appliesTo(budget, request))
+            .toList();
+    if (!applicable.isEmpty() && !request.costKnown()) {
+      throw ApplicationException.validation(
+          "COST_UNKNOWN_FOR_BUDGET",
+          "Model pricing metadata is required when a spending limit is configured.");
+    }
+    for (BudgetLimit budget : applicable) {
+      Instant since = BudgetService.periodStart(budget.period(), now);
+      BigDecimal spent = committedSpend(budget, since);
+      if (spent.add(estimate).compareTo(budget.amount()) > 0) {
+        throw ApplicationException.budgetExhausted(
+            "BUDGET_EXHAUSTED",
+            "The "
+                + budget.scope()
+                + " "
+                + budget.period().name().toLowerCase(Locale.ROOT)
+                + " spending limit of "
+                + budget.amount().toPlainString()
+                + " "
+                + budget.currency()
+                + " is exhausted.");
+      }
+    }
+    SpendReservation reservation =
+        new SpendReservation(
+            idGenerator.nextId(),
+            request.workspaceId(),
+            request.credentialId(),
+            request.providerId(),
+            request.modelId(),
+            request.seriesId(),
+            request.task(),
+            idempotencyKey,
+            currency,
+            estimate,
+            null,
+            ReservationState.RESERVED,
+            now,
+            now);
+    spendRepository.insert(reservation);
+    return new AdmissionResult(reservation.id(), idempotencyKey, ReservationState.RESERVED);
+  }
+
+  public void settle(SettlementCommand command) {
+    if (command.reservationId() == null) {
+      throw ApplicationException.validation("INVALID_RESERVATION", "Reservation id is required.");
+    }
+    Instant now = clock.instant();
+    transactions.inTransaction(() -> {
+      SpendReservation reservation =
+          spendRepository
+              .findByIdForUpdate(command.reservationId())
+              .orElseThrow(() ->
+                  ApplicationException.notFound(
+                      "RESERVATION_NOT_FOUND", "Spend reservation not found."));
+      if (reservation.state() != ReservationState.RESERVED) {
+        return; // already settled or released: idempotent, never double-charge
+      }
+      CostType costType =
+          command.costType() != null
+              ? command.costType()
+              : command.actualCost() != null ? CostType.ACTUAL : CostType.ESTIMATED;
+      BigDecimal estimated =
+          command.estimatedCost() == null ? reservation.reservedAmount() : command.estimatedCost();
+      BigDecimal finalAmount =
+          switch (costType) {
+            case ACTUAL -> command.actualCost() == null ? estimated : command.actualCost();
+            case ESTIMATED -> estimated;
+          };
+      spendRepository.update(reservation.settled(finalAmount, now));
+      if (!usageRepository.existsForReservation(reservation.id())) {
+        ProviderCredential credential =
+            credentialRepository
+                .findById(reservation.credentialId())
+                .orElseThrow(() ->
+                    ApplicationException.notFound(
+                        "CREDENTIAL_NOT_FOUND", "Credential not found for reservation."));
+        usageRepository.insert(
+            new GenerationUsage(
+                idGenerator.nextId(),
+                reservation.workspaceId(),
+                reservation.credentialId(),
+                reservation.providerId(),
+                reservation.modelId(),
+                reservation.task(),
+                credential.billingMode(),
+                UsageStatus.SUCCEEDED,
+                null,
+                command.inputTokens(),
+                command.outputTokens(),
+                command.quantity(),
+                command.unit(),
+                estimated,
+                command.actualCost(),
+                costType,
+                command.usageSource() == null ? UsageSource.ESTIMATED : command.usageSource(),
+                reservation.currency(),
+                reservation.idempotencyKey(),
+                reservation.id(),
+                null,
+                now));
+      }
+    });
+  }
+
+  public void release(UUID reservationId, String failureClass) {
+    if (reservationId == null) {
+      return;
+    }
+    Instant now = clock.instant();
+    transactions.inTransaction(() -> {
+      var locked = spendRepository.findByIdForUpdate(reservationId);
+      if (locked.isEmpty()) {
+        return;
+      }
+      SpendReservation reservation = locked.get();
+      if (reservation.state() == ReservationState.RESERVED) {
+        spendRepository.update(reservation.released(now));
+      }
+      if (!usageRepository.existsForReservation(reservation.id())) {
+        ProviderCredential credential =
+            credentialRepository.findById(reservation.credentialId()).orElse(null);
+        usageRepository.insert(
+            new GenerationUsage(
+                idGenerator.nextId(),
+                reservation.workspaceId(),
+                reservation.credentialId(),
+                reservation.providerId(),
+                reservation.modelId(),
+                reservation.task(),
+                credential == null ? BillingMode.BYOK : credential.billingMode(),
+                UsageStatus.FAILED,
+                truncate(failureClass, 32),
+                null,
+                null,
+                null,
+                null,
+                BigDecimal.ZERO.setScale(6, RoundingMode.HALF_UP),
+                null,
+                CostType.ESTIMATED,
+                UsageSource.ESTIMATED,
+                reservation.currency(),
+                reservation.idempotencyKey(),
+                reservation.id(),
+                null,
+                now));
+      }
+    });
+  }
+
+  private static boolean appliesTo(BudgetLimit budget, AdmissionRequest request) {
+    return switch (budget.scope()) {
+      case WORKSPACE ->
+          budget.targetId() == null || budget.targetId().equals(request.workspaceId());
+      case CREDENTIAL -> request.credentialId().equals(budget.targetId());
+      case SERIES -> request.seriesId() != null && request.seriesId().equals(budget.targetId());
+    };
+  }
+
+  private BigDecimal committedSpend(BudgetLimit budget, Instant since) {
+    BigDecimal spend =
+        switch (budget.scope()) {
+          case WORKSPACE -> spendRepository.sumByWorkspaceSince(budget.workspaceId(), since);
+          case CREDENTIAL -> spendRepository.sumByCredentialSince(budget.targetId(), since);
+          case SERIES -> spendRepository.sumBySeriesSince(budget.targetId(), since);
+        };
+    return spend == null ? BigDecimal.ZERO : spend;
+  }
+
+  private static String normalizeCurrency(String value) {
+    if (value == null || value.isBlank()) {
+      return "USD";
+    }
+    String upper = value.trim().toUpperCase(Locale.ROOT);
+    if (!upper.matches("[A-Z]{3}")) {
+      throw ApplicationException.validation(
+          "INVALID_CURRENCY", "Currency must be a 3-letter ISO code.");
+    }
+    return upper;
+  }
+
+  private static String truncate(String value, int max) {
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+    String upper = value.trim().toUpperCase(Locale.ROOT);
+    return upper.length() > max ? upper.substring(0, max) : upper;
+  }
+}

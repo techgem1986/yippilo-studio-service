@@ -1,0 +1,316 @@
+package com.yippilo.studio.application.provider;
+
+import com.yippilo.studio.application.provider.port.CredentialRepository;
+import com.yippilo.studio.application.provider.port.ModelRepository;
+import com.yippilo.studio.application.provider.port.ProviderRepository;
+import com.yippilo.studio.application.provider.port.TaskMappingRepository;
+import com.yippilo.studio.application.shared.ApplicationException;
+import com.yippilo.studio.application.shared.port.AuditEntry;
+import com.yippilo.studio.application.shared.port.AuditPort;
+import com.yippilo.studio.application.shared.port.TransactionRunner;
+import com.yippilo.studio.application.workspace.WorkspaceService;
+import com.yippilo.studio.domain.provider.Capability;
+import com.yippilo.studio.domain.provider.Provider;
+import com.yippilo.studio.domain.provider.ProviderModel;
+import com.yippilo.studio.domain.provider.TaskMapping;
+import com.yippilo.studio.domain.provider.TaskType;
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * Task-to-model routing and model enablement (FR-AI-006..009). Routing only accepts enabled models
+ * whose provider declares the task's capability and whose workspace credential has been validated:
+ * the user must test a key before it becomes a default (SRS §8.2). Fallbacks are explicit and are
+ * never applied silently.
+ */
+public final class ModelRoutingService {
+
+  /** A resolved model/provider pair for a task. */
+  public record RouteTarget(ProviderModel model, Provider provider) {}
+
+  /** Primary route plus an optional explicitly configured fallback. */
+  public record ResolvedRoute(
+      TaskType task, TaskMapping mapping, RouteTarget primary, RouteTarget fallback) {}
+
+  /** Command for updating a task mapping; null modelId clears routing explicitly. */
+  public record TaskMappingCommand(
+      String task,
+      UUID modelId,
+      UUID fallbackModelId,
+      Integer timeoutSeconds,
+      Integer maxRetries) {}
+
+  private final TaskMappingRepository taskMappingRepository;
+  private final ModelRepository modelRepository;
+  private final ProviderRepository providerRepository;
+  private final CredentialRepository credentialRepository;
+  private final WorkspaceService workspaceService;
+  private final AuditPort auditPort;
+  private final TransactionRunner transactions;
+  private final Clock clock;
+
+  public ModelRoutingService(
+      TaskMappingRepository taskMappingRepository,
+      ModelRepository modelRepository,
+      ProviderRepository providerRepository,
+      CredentialRepository credentialRepository,
+      WorkspaceService workspaceService,
+      AuditPort auditPort,
+      TransactionRunner transactions,
+      Clock clock) {
+    this.taskMappingRepository = taskMappingRepository;
+    this.modelRepository = modelRepository;
+    this.providerRepository = providerRepository;
+    this.credentialRepository = credentialRepository;
+    this.workspaceService = workspaceService;
+    this.auditPort = auditPort;
+    this.transactions = transactions;
+    this.clock = clock;
+  }
+
+  public List<ProviderModel> listModels() {
+    return modelRepository.listAll();
+  }
+
+  public ProviderModel setModelEnabled(
+      UUID actorUserId, UUID workspaceId, UUID modelId, boolean enabled) {
+    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
+    ProviderModel model =
+        modelRepository
+            .findById(modelId)
+            .orElseThrow(
+                () -> ApplicationException.notFound("MODEL_NOT_FOUND", "Model not found."));
+    transactions.inTransaction(() -> {
+      modelRepository.updateEnabled(modelId, enabled, clock.instant());
+      auditPort.record(
+          new AuditEntry(
+              workspaceId,
+              actorUserId,
+              "MODEL_ENABLED_CHANGED",
+              "provider_model",
+              modelId.toString(),
+              Map.of("enabled", enabled, "externalModelId", model.externalModelId())));
+    });
+    return model.withEnabled(enabled);
+  }
+
+  public List<TaskMapping> listMappings(UUID workspaceId) {
+    Map<String, TaskMapping> stored = new HashMap<>();
+    for (TaskMapping mapping : taskMappingRepository.listAll(workspaceId)) {
+      stored.put(mapping.task().name(), mapping);
+    }
+    List<UUID> modelIds =
+        stored.values().stream()
+            .flatMap(
+                mapping -> java.util.stream.Stream.of(mapping.modelId(), mapping.fallbackModelId()))
+            .filter(Objects::nonNull)
+            .toList();
+    Map<UUID, ProviderModel> models = new HashMap<>();
+    for (ProviderModel model : modelRepository.listByIds(modelIds)) {
+      models.put(model.id(), model);
+    }
+    List<TaskMapping> result = new ArrayList<>();
+    for (TaskType task : TaskType.values()) {
+      TaskMapping mapping = stored.get(task.name());
+      if (mapping == null) {
+        result.add(TaskMapping.unconfigured(task));
+        continue;
+      }
+      ProviderModel model = mapping.modelId() == null ? null : models.get(mapping.modelId());
+      result.add(
+          new TaskMapping(
+              task,
+              model == null ? null : model.providerId(),
+              mapping.modelId(),
+              mapping.fallbackModelId(),
+              mapping.timeoutSeconds(),
+              mapping.maxRetries()));
+    }
+    return result;
+  }
+
+  public TaskMapping updateMapping(UUID actorUserId, UUID workspaceId, TaskMappingCommand command) {
+    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
+    TaskType task =
+        TaskType.parse(command.task())
+            .orElseThrow(() ->
+                ApplicationException.validation(
+                    "INVALID_TASK", "Unknown generation task: " + command.task()));
+    TaskMapping existing =
+        taskMappingRepository
+            .findByTask(workspaceId, task.name())
+            .orElseGet(() -> TaskMapping.unconfigured(task));
+    int timeoutSeconds =
+        command.timeoutSeconds() == null ? existing.timeoutSeconds() : command.timeoutSeconds();
+    int maxRetries = command.maxRetries() == null ? existing.maxRetries() : command.maxRetries();
+
+    if (command.modelId() == null) {
+      if (command.fallbackModelId() != null) {
+        throw ApplicationException.validation(
+            "FALLBACK_REQUIRES_PRIMARY", "Configure a primary model before a fallback model.");
+      }
+      return persist(
+          actorUserId,
+          workspaceId,
+          TaskMapping.unconfigured(task),
+          timeoutSeconds,
+          maxRetries,
+          null);
+    }
+
+    ProviderModel primaryModel = requireModel(command.modelId());
+    Provider primaryProvider = validateRouteTarget(task, primaryModel, workspaceId);
+    ProviderModel fallbackModel = null;
+    if (command.fallbackModelId() != null) {
+      fallbackModel = requireModel(command.fallbackModelId());
+      validateRouteTarget(task, fallbackModel, workspaceId);
+    }
+    UUID fallbackId = fallbackModel == null ? null : fallbackModel.id();
+    TaskMapping mapping =
+        buildMapping(task, primaryProvider, primaryModel, fallbackId, timeoutSeconds, maxRetries);
+    return persist(actorUserId, workspaceId, mapping, timeoutSeconds, maxRetries, primaryModel);
+  }
+
+  private TaskMapping buildMapping(
+      TaskType task,
+      Provider provider,
+      ProviderModel model,
+      UUID fallbackId,
+      int timeoutSeconds,
+      int maxRetries) {
+    try {
+      return new TaskMapping(
+          task, provider.id(), model.id(), fallbackId, timeoutSeconds, maxRetries);
+    } catch (IllegalArgumentException exception) {
+      throw ApplicationException.validation("INVALID_TASK_MAPPING", exception.getMessage());
+    }
+  }
+
+  private TaskMapping persist(
+      UUID actorUserId,
+      UUID workspaceId,
+      TaskMapping mapping,
+      int timeoutSeconds,
+      int maxRetries,
+      ProviderModel primaryModel) {
+    TaskMapping stored;
+    try {
+      stored =
+          new TaskMapping(
+              mapping.task(),
+              mapping.providerId(),
+              mapping.modelId(),
+              mapping.fallbackModelId(),
+              timeoutSeconds,
+              maxRetries);
+    } catch (IllegalArgumentException exception) {
+      throw ApplicationException.validation("INVALID_TASK_MAPPING", exception.getMessage());
+    }
+    transactions.inTransaction(() -> {
+      taskMappingRepository.upsert(workspaceId, stored);
+      Map<String, Object> detail = new HashMap<>();
+      detail.put("task", stored.task().name());
+      detail.put("modelId", stored.modelId() == null ? "" : stored.modelId().toString());
+      detail.put(
+          "fallbackModelId",
+          stored.fallbackModelId() == null ? "" : stored.fallbackModelId().toString());
+      detail.put("timeoutSeconds", stored.timeoutSeconds());
+      detail.put("maxRetries", stored.maxRetries());
+      auditPort.record(
+          new AuditEntry(
+              workspaceId,
+              actorUserId,
+              "TASK_MAPPING_UPDATED",
+              "task_mapping",
+              stored.task().name(),
+              detail));
+    });
+    return stored;
+  }
+
+  private ProviderModel requireModel(UUID modelId) {
+    return modelRepository
+        .findById(modelId)
+        .orElseThrow(() -> ApplicationException.notFound("MODEL_NOT_FOUND", "Model not found."));
+  }
+
+  private Provider validateRouteTarget(TaskType task, ProviderModel model, UUID workspaceId) {
+    if (!model.enabled()) {
+      throw ApplicationException.validation(
+          "MODEL_DISABLED", "Model " + model.externalModelId() + " is disabled.");
+    }
+    Capability capability = task.requiredCapability();
+    if (!model.supports(capability)) {
+      throw ApplicationException.validation(
+          "MODEL_CAPABILITY_MISMATCH",
+          "Model " + model.externalModelId() + " does not support " + capability + ".");
+    }
+    Provider provider =
+        providerRepository
+            .findById(model.providerId())
+            .orElseThrow(
+                () -> ApplicationException.notFound("PROVIDER_NOT_FOUND", "Provider not found."));
+    if (!provider.enabled()) {
+      throw ApplicationException.validation(
+          "PROVIDER_DISABLED", "Provider " + provider.providerName() + " is disabled.");
+    }
+    if (!provider.supports(capability)) {
+      throw ApplicationException.validation(
+          "PROVIDER_CAPABILITY_UNSUPPORTED",
+          "Provider " + provider.providerName() + " does not support " + capability + ".");
+    }
+    boolean validated =
+        credentialRepository.listByWorkspaceAndProvider(workspaceId, provider.id()).stream()
+            .anyMatch(credential ->
+                credential.enabled()
+                    && credential.validationStatus()
+                        == com.yippilo.studio.domain.provider.ValidationStatus.VALID);
+    if (!validated) {
+      throw ApplicationException.conflict(
+          "CREDENTIAL_NOT_VALIDATED",
+          "Add and validate a credential for "
+              + provider.providerName()
+              + " before routing tasks to its models.");
+    }
+    return provider;
+  }
+
+  /** Resolves the configured primary/fallback models for a task at generation time. */
+  public ResolvedRoute resolve(UUID workspaceId, TaskType task) {
+    TaskMapping mapping =
+        taskMappingRepository
+            .findByTask(workspaceId, task.name())
+            .orElseGet(() -> TaskMapping.unconfigured(task));
+    if (!mapping.hasPrimary()) {
+      throw ApplicationException.conflict(
+          "TASK_MODEL_NOT_CONFIGURED",
+          "No default model is configured for "
+              + task
+              + ". Configure routing in the provider hub.");
+    }
+    RouteTarget primary = resolveTarget(mapping.modelId());
+    RouteTarget fallback = mapping.hasFallback() ? resolveTarget(mapping.fallbackModelId()) : null;
+    return new ResolvedRoute(task, mapping, primary, fallback);
+  }
+
+  private RouteTarget resolveTarget(UUID modelId) {
+    ProviderModel model =
+        modelRepository
+            .findById(modelId)
+            .orElseThrow(() ->
+                ApplicationException.conflict(
+                    "MODEL_NOT_FOUND", "Routed model no longer exists: " + modelId));
+    Provider provider =
+        providerRepository
+            .findById(model.providerId())
+            .orElseThrow(() ->
+                ApplicationException.conflict(
+                    "PROVIDER_NOT_FOUND", "Routed provider no longer exists."));
+    return new RouteTarget(model, provider);
+  }
+}

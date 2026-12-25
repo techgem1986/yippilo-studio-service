@@ -61,4 +61,8 @@ public class ApplicationException extends RuntimeException {
   public static ApplicationException providerUnavailable(String code, String message) {
     return new ApplicationException(code, ErrorCategory.PROVIDER_UNAVAILABLE, message);
   }
+
+  public static ApplicationException serviceUnavailable(String code, String message) {
+    return new ApplicationException(code, ErrorCategory.SERVICE_UNAVAILABLE, message);
+  }
 }

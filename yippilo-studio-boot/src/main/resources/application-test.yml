@@ -27,4 +27,8 @@ yippilo:
     enabled: true
     capture-dir: ""
   security:
-    encryption-key: ${APP_ENCRYPTION_KEY:}
+    encryption-key: ${APP_ENCRYPTION_KEY:k1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+    encryption-key-version: k1
+  providers:
+    allow-loopback-endpoints: true
+    retry-backoff: 0ms

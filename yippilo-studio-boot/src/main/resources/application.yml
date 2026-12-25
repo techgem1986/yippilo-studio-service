@@ -111,7 +111,13 @@ yippilo:
     bucket: ${STORAGE_BUCKET:yippilo-media}
     path-style-access: true
   providers:
-    allow-loopback-endpoints: false
+    # Loopback provider endpoints (e.g. Ollama or a local stub) are denied unless the
+    # development-only `local-models` profile or the test profile enables them (SRS §10.2).
+    allow-loopback-endpoints: ${YIPPILO_PROVIDERS_ALLOW_LOOPBACK_ENDPOINTS:false}
+    seed-catalog: ${YIPPILO_PROVIDERS_SEED_CATALOG:true}
+    max-input-tokens: ${YIPPILO_PROVIDERS_MAX_INPUT_TOKENS:8000}
+    max-output-tokens: ${YIPPILO_PROVIDERS_MAX_OUTPUT_TOKENS:2000}
+    retry-backoff: ${YIPPILO_PROVIDERS_RETRY_BACKOFF:200ms}
   rendering:
     ffmpeg-path: ${FFMPEG_PATH:ffmpeg}
     ffprobe-path: ${FFPROBE_PATH:ffprobe}

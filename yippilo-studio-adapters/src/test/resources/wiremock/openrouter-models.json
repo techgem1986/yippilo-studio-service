@@ -1,0 +1,1 @@
+{"data":[{"id":"openai/gpt-4o-mini","name":"GPT-4o Mini","architecture":{"modality":"text->text"},"pricing":{"prompt":"0.000001","completion":"0.000002"}},{"id":"black-forest-labs/flux-1.1-pro","name":"FLUX 1.1 Pro","architecture":{"modality":"text->image"},"pricing":{"image":"0.04"}}]}

@@ -1,0 +1,6 @@
+# Development-only profile for local OpenAI-compatible models (e.g. Ollama on localhost).
+# It is the only non-test profile that permits loopback provider endpoints (SRS §10.2).
+# Run with: SPRING_PROFILES_ACTIVE=local,local-models
+yippilo:
+  providers:
+    allow-loopback-endpoints: true

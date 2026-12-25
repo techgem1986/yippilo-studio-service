@@ -101,6 +101,8 @@ services:
       YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME: ${YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME:-Local Administrator}
       YIPPILO_BOOTSTRAP_WORKSPACE_NAME: ${YIPPILO_BOOTSTRAP_WORKSPACE_NAME:-Local Workspace}
       YIPPILO_ALLOW_REGISTRATION: ${YIPPILO_ALLOW_REGISTRATION:-false}
+      # Loopback provider endpoints stay disabled by default; enable only for local-model/dev stacks.
+      YIPPILO_PROVIDERS_ALLOW_LOOPBACK_ENDPOINTS: ${YIPPILO_PROVIDERS_ALLOW_LOOPBACK_ENDPOINTS:-false}
       MAIL_CAPTURE_DIR: /var/lib/yippilo/mail
       SERVER_PORT: 8080
     volumes:

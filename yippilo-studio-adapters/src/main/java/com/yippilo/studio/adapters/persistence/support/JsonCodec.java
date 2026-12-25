@@ -3,6 +3,7 @@ package com.yippilo.studio.adapters.persistence.support;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
@@ -11,6 +12,7 @@ import tools.jackson.databind.json.JsonMapper;
 public final class JsonCodec {
 
   private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+  private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
 
   private final JsonMapper mapper = JsonMapper.builder().build();
 
@@ -23,6 +25,13 @@ public final class JsonCodec {
       return Map.of();
     }
     return mapper.readValue(json, MAP_TYPE);
+  }
+
+  public List<String> readStringList(String json) {
+    if (json == null || json.isBlank()) {
+      return List.of();
+    }
+    return mapper.readValue(json, STRING_LIST_TYPE);
   }
 
   public <T> T read(String json, Class<T> type) {
