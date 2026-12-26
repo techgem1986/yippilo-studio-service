@@ -29,4 +29,10 @@ public interface BackgroundJobRepository {
 
   PageResult<BackgroundJob> listByWorkspace(
       UUID workspaceId, String status, String jobType, int page, int size);
+
+  /**
+   * Marks RUNNING jobs that have not been updated since {@code olderThan} as FAILED so they can be
+   * reclaimed (recoverable state after a worker/API crash). Returns the number of recovered jobs.
+   */
+  int failStaleRunning(Instant olderThan, String errorDetail, Instant now);
 }

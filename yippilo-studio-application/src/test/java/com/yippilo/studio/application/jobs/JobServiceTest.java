@@ -165,4 +165,18 @@ class JobServiceTest {
         .extracting(exception -> ((ApplicationException) exception).code())
         .isEqualTo("INVALID_IDEMPOTENCY_KEY");
   }
+
+  @Test
+  void recoverStaleRunningDelegatesWithThresholdAndCode() {
+    when(repository.failStaleRunning(any(), anyString(), any())).thenReturn(2);
+
+    int recovered = service.recoverStaleRunning(NOW.minusSeconds(3600), null);
+
+    assertThat(recovered).isEqualTo(2);
+    verify(repository).failStaleRunning(NOW.minusSeconds(3600), "JOB_ABANDONED", NOW);
+    assertThatThrownBy(() -> service.recoverStaleRunning(null, "JOB_ABANDONED"))
+        .isInstanceOf(ApplicationException.class)
+        .extracting(exception -> ((ApplicationException) exception).code())
+        .isEqualTo("INVALID_JOB_THRESHOLD");
+  }
 }

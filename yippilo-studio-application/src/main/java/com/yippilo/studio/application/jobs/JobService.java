@@ -159,6 +159,19 @@ public final class JobService {
         workspaceId, normalizedStatus, normalizedType, Math.max(0, page), Math.max(1, size));
   }
 
+  /**
+   * Recovers jobs left RUNNING by a crashed process: anything not updated since {@code olderThan}
+   * is marked FAILED with {@code failureCode} so the next claim can retry it (FR-AUTO-011).
+   */
+  public int recoverStaleRunning(Instant olderThan, String failureCode) {
+    if (olderThan == null) {
+      throw ApplicationException.validation(
+          "INVALID_JOB_THRESHOLD", "A stale-job threshold instant is required.");
+    }
+    String code = failureCode == null || failureCode.isBlank() ? "JOB_ABANDONED" : failureCode;
+    return jobRepository.failStaleRunning(olderThan, code, clock.instant());
+  }
+
   private BackgroundJob reload(UUID jobId) {
     return jobRepository
         .findById(jobId)

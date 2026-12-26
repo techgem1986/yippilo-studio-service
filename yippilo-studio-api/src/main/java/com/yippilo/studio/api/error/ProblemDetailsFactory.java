@@ -36,6 +36,7 @@ public final class ProblemDetailsFactory {
       case BUDGET_EXHAUSTED -> HttpStatus.PAYMENT_REQUIRED.value();
       case PROVIDER_UNAVAILABLE -> HttpStatus.BAD_GATEWAY.value();
       case SERVICE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE.value();
+      case PAYLOAD_TOO_LARGE -> HttpStatus.CONTENT_TOO_LARGE.value();
       case INTERNAL -> HttpStatus.INTERNAL_SERVER_ERROR.value();
     };
   }
@@ -51,6 +52,7 @@ public final class ProblemDetailsFactory {
       case BUDGET_EXHAUSTED -> "Budget exhausted";
       case PROVIDER_UNAVAILABLE -> "Upstream provider unavailable";
       case SERVICE_UNAVAILABLE -> "Service unavailable";
+      case PAYLOAD_TOO_LARGE -> "Payload too large";
       case INTERNAL -> "Internal server error";
     };
   }

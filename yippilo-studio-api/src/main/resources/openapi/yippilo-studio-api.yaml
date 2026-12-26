@@ -689,14 +689,14 @@ paths:
   /api/v1/media:
     get:
       tags: [Media]
-      summary: Browse workspace media assets (FR-MEDIA-004)
-      parameters: [{ name: kind, in: query, schema: { type: string, enum: [IMAGE, VIDEO_CLIP, AUDIO, MUSIC] } }, { name: page, in: query, schema: { type: integer, default: 0 } }, { name: size, in: query, schema: { type: integer, default: 50, maximum: 200 } }]
+      summary: Browse workspace media assets (FR-MEDIA-004, FR-MEDIA-010)
+      parameters: [{ name: kind, in: query, schema: { type: string, enum: [IMAGE, VIDEO_CLIP, AUDIO, MUSIC, SUBTITLE] } }, { name: seriesId, in: query, schema: { type: string, format: uuid } }, { name: scriptId, in: query, schema: { type: string, format: uuid } }, { name: q, in: query, schema: { type: string } }, { name: page, in: query, schema: { type: integer, default: 0 } }, { name: size, in: query, schema: { type: integer, default: 50, maximum: 200 } }]
       responses: { '200': { description: Assets, content: { application/json: { schema: { $ref: '#/components/schemas/MediaAssetPage' } } } } }
   /api/v1/media/upload:
     post:
       tags: [Media]
       summary: Upload external media with MIME/size validation and provenance (FR-MEDIA-004, FR-MEDIA-011)
-      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, required: [file], properties: { file: { type: string, format: binary }, license: { type: string }, attribution: { type: string } } } } } }
+      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, required: [file], properties: { file: { type: string, format: binary }, label: { type: string }, license: { type: string }, attribution: { type: string }, kind: { type: string, enum: [IMAGE, VIDEO_CLIP, AUDIO, MUSIC, SUBTITLE] } } } } } }
       responses: { '201': { description: Stored asset, content: { application/json: { schema: { $ref: '#/components/schemas/MediaAsset' } } } }, '400': { $ref: '#/components/responses/Problem' }, '413': { $ref: '#/components/responses/Problem' } }
   /api/v1/media/{id}:
     parameters: [{ $ref: '#/components/parameters/Id' }]
@@ -706,8 +706,8 @@ paths:
       responses: { '200': { description: Asset, content: { application/json: { schema: { $ref: '#/components/schemas/MediaAsset' } } } }, '404': { $ref: '#/components/responses/Problem' } }
     delete:
       tags: [Media]
-      summary: Delete an asset and its objects
-      responses: { '204': { description: Deleted } }
+      summary: Delete an asset and its objects (workspace ADMIN)
+      responses: { '204': { description: Deleted }, '403': { $ref: '#/components/responses/Problem' }, '404': { $ref: '#/components/responses/Problem' } }
   /api/v1/media/{id}/download:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     get:
@@ -742,8 +742,9 @@ paths:
     post:
       parameters: [{ $ref: '#/components/parameters/Id' }]
       tags: [Media]
-      summary: Regenerate an asset as a new version (FR-MEDIA-009)
-      responses: { '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } } }
+      summary: Regenerate an AI asset as a new version (FR-MEDIA-009)
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/RegenerateMediaRequest' } } } }
+      responses: { '202': { description: Accepted, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '409': { $ref: '#/components/responses/Problem' } }
   /api/v1/videos:
     get:
       tags: [Videos]
@@ -1498,7 +1499,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         workspaceId: { type: string, format: uuid }
-        kind: { type: string, enum: [IMAGE, VIDEO_CLIP, AUDIO, MUSIC] }
+        kind: { type: string, enum: [IMAGE, VIDEO_CLIP, AUDIO, MUSIC, SUBTITLE] }
         label: { type: string }
         prompt: { type: string }
         providerId: { type: string, format: uuid, nullable: true }
@@ -1515,13 +1516,17 @@ components:
         costUsd: { type: number }
         costType: { type: string, enum: [ACTUAL, ESTIMATED] }
         currentVersion: { type: integer }
+        seriesId: { type: string, format: uuid, nullable: true }
+        scriptId: { type: string, format: uuid, nullable: true }
+        sceneId: { type: string, format: uuid, nullable: true }
         createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     MediaAssetPage:
       type: object
       properties: { items: { type: array, items: { $ref: '#/components/schemas/MediaAsset' } }, page: { type: integer }, size: { type: integer }, totalElements: { type: integer, format: int64 } }
     MediaVersion:
       type: object
-      properties: { id: { type: string, format: uuid }, assetId: { type: string, format: uuid }, version: { type: integer }, objectKey: { type: string }, sizeBytes: { type: integer, format: int64 }, provenance: { type: string }, createdAt: { type: string, format: date-time } }
+      properties: { id: { type: string, format: uuid }, assetId: { type: string, format: uuid }, version: { type: integer }, objectKey: { type: string }, contentType: { type: string }, sizeBytes: { type: integer, format: int64 }, checksumSha256: { type: string }, provenance: { type: string }, licensing: { type: string, nullable: true }, attribution: { type: string, nullable: true }, metadata: { type: object, additionalProperties: true }, createdAt: { type: string, format: date-time } }
     GenerateMediaRequest:
       type: object
       properties:
@@ -1529,9 +1534,19 @@ components:
         scriptId: { type: string, format: uuid, nullable: true }
         sceneId: { type: string, format: uuid, nullable: true }
         prompt: { type: string, maxLength: 4000 }
-        text: { type: string }
+        text: { type: string, maxLength: 20000 }
+        kind: { type: string, enum: [AUDIO, MUSIC, SUBTITLE], description: Required for /media/audio/generate (narration, background music or subtitles) }
         durationSeconds: { type: number, minimum: 1, maximum: 300 }
         style: { type: string }
+        width: { type: integer, minimum: 64, maximum: 4096 }
+        height: { type: integer, minimum: 64, maximum: 4096 }
+        voice: { type: string }
+        language: { type: string }
+        assetId: { type: string, format: uuid, nullable: true, description: Source audio/video asset for subtitle transcription }
+        idempotencyKey: { type: string }
+    RegenerateMediaRequest:
+      type: object
+      properties:
         idempotencyKey: { type: string }
     VideoProject:
       type: object

@@ -65,4 +65,8 @@ public class ApplicationException extends RuntimeException {
   public static ApplicationException serviceUnavailable(String code, String message) {
     return new ApplicationException(code, ErrorCategory.SERVICE_UNAVAILABLE, message);
   }
+
+  public static ApplicationException payloadTooLarge(String code, String message) {
+    return new ApplicationException(code, ErrorCategory.PAYLOAD_TOO_LARGE, message);
+  }
 }

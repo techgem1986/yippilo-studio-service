@@ -155,6 +155,20 @@ public class JdbcBackgroundJobRepository implements BackgroundJobRepository {
     return new PageResult<>(items, page, size, total == null ? 0 : total);
   }
 
+  @Override
+  public int failStaleRunning(Instant olderThan, String errorDetail, Instant now) {
+    String truncated =
+        errorDetail == null
+            ? null
+            : errorDetail.length() > 1000 ? errorDetail.substring(0, 1000) : errorDetail;
+    return jdbc.sql(
+            "UPDATE background_jobs SET status = 'FAILED', error_detail = ?,"
+                + " updated_at = ?::timestamptz"
+                + " WHERE status = 'RUNNING' AND updated_at < ?::timestamptz")
+        .params(truncated, JsonCodec.toDb(now), JsonCodec.toDb(olderThan))
+        .update();
+  }
+
   private BackgroundJob map(ResultSet rs, int rowNum) throws SQLException {
     return new BackgroundJob(
         rs.getObject("id", UUID.class),

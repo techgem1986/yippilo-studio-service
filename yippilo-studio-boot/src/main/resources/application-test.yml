@@ -32,3 +32,7 @@ yippilo:
   providers:
     allow-loopback-endpoints: true
     retry-backoff: 0ms
+  media:
+    # Integration tests exercise the upload ceiling with a 1 MB limit.
+    max-upload-bytes: 1048576
+    signed-url-ttl: 2m

@@ -106,10 +106,18 @@ yippilo:
     capture-dir: ${MAIL_CAPTURE_DIR:./capture/mail}
   storage:
     endpoint: ${STORAGE_ENDPOINT:http://localhost:8333}
+    # Endpoint used inside presigned download URLs. Leave empty to reuse STORAGE_ENDPOINT;
+    # set it when the browser reaches the object store at a different host (e.g. Compose).
+    public-endpoint: ${STORAGE_PUBLIC_ENDPOINT:}
+    region: ${STORAGE_REGION:us-east-1}
     access-key: ${STORAGE_ACCESS_KEY:yippilo}
     secret-key: ${STORAGE_SECRET_KEY:yippilo-secret}
     bucket: ${STORAGE_BUCKET:yippilo-media}
     path-style-access: true
+  media:
+    max-upload-bytes: ${MEDIA_MAX_UPLOAD_BYTES:536870912}
+    signed-url-ttl: ${MEDIA_SIGNED_URL_TTL:5m}
+    stale-job-threshold: ${MEDIA_STALE_JOB_THRESHOLD:1h}
   providers:
     # Loopback provider endpoints (e.g. Ollama or a local stub) are denied unless the
     # development-only `local-models` profile or the test profile enables them (SRS §10.2).
