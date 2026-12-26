@@ -1,0 +1,43 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "meta-llama/Llama-3.1-8B-Instruct",
+      "object": "model",
+      "architecture": { "input_modalities": ["text"], "output_modalities": ["text"] },
+      "providers": [
+        {
+          "provider": "down-provider",
+          "status": "down",
+          "provider_name": "Down Provider",
+          "pricing": { "input": 0.1, "output": 0.2 }
+        },
+        {
+          "provider": "deepinfra",
+          "status": "live",
+          "provider_name": "DeepInfra",
+          "pricing": { "input": 0.3, "output": 1.2, "input_cache_read": 0.04 }
+        }
+      ]
+    },
+    {
+      "id": "image-only/model",
+      "object": "model",
+      "architecture": { "input_modalities": ["text"], "output_modalities": ["image"] },
+      "providers": [
+        {
+          "provider": "fal-ai",
+          "status": "live",
+          "provider_name": "fal",
+          "pricing": { "input": 0, "output": 0 }
+        }
+      ]
+    },
+    {
+      "id": "no-pricing/model",
+      "object": "model",
+      "architecture": { "output_modalities": ["text"] },
+      "providers": [{ "provider": "some-provider", "status": "live" }]
+    }
+  ]
+}

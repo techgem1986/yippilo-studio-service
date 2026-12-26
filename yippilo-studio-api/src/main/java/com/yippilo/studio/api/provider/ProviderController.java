@@ -9,7 +9,8 @@ import static com.yippilo.studio.api.provider.ProviderDtos.ProviderResponse;
 import static com.yippilo.studio.api.provider.ProviderDtos.RegisterProviderRequest;
 import static com.yippilo.studio.api.provider.ProviderDtos.UpdateProviderRequest;
 
-import com.yippilo.studio.api.provider.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.WorkspaceContextResolver;
+import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
 import com.yippilo.studio.application.provider.ProviderHubService;
 import com.yippilo.studio.application.provider.ProviderHubService.AddCredentialCommand;
 import com.yippilo.studio.application.provider.ProviderHubService.RegisterProviderCommand;
@@ -55,8 +56,11 @@ public class ProviderController {
 
   @GetMapping
   @Operation(summary = "List providers with health and capabilities")
-  public List<ProviderResponse> list() {
-    return hubService.listProviders().stream().map(ProviderResponse::from).toList();
+  public List<ProviderResponse> list(Authentication authentication, HttpServletRequest request) {
+    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    return hubService.listProviders(context.workspaceId()).stream()
+        .map(ProviderResponse::from)
+        .toList();
   }
 
   @PostMapping
@@ -98,6 +102,15 @@ public class ProviderController {
     return ProviderResponse.from(
         hubService.updateProvider(
             context.userId(), context.workspaceId(), id, body.baseUrl(), body.enabled()));
+  }
+
+  @DeleteMapping("/{id}")
+  @Operation(summary = "Deregister/delete a provider and its workspace credentials/models (ADMIN)")
+  public ResponseEntity<Void> delete(
+      @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
+    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    hubService.deleteProvider(context.userId(), context.workspaceId(), id);
+    return ResponseEntity.noContent().build();
   }
 
   @PostMapping("/{id}/models/discover")

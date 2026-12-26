@@ -1,0 +1,37 @@
+{
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "result": [
+    {
+      "id": "@cf/meta/llama-3.1-8b-instruct",
+      "name": "Llama 3.1 8B Instruct",
+      "task": { "name": "Text Generation" }
+    },
+    {
+      "id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "name": "Llama 3.3 70B Instruct FP8 Fast",
+      "task": { "name": "Text Generation" }
+    },
+    {
+      "id": "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+      "name": "Stable Diffusion XL Base 1.0",
+      "task": { "name": "Text-to-Image" }
+    },
+    {
+      "id": "@cf/baai/bge-large-en-v1.5",
+      "name": "BGE Large EN v1.5",
+      "task": { "name": "Text Embeddings" }
+    },
+    {
+      "id": "@cf/openai/whisper",
+      "name": "Whisper",
+      "task": { "name": "Automatic Speech Recognition" }
+    },
+    {
+      "id": "@cf/deepgram/aura-1-tts",
+      "name": "Deepgram Aura 1 TTS",
+      "task": { "name": "Text-to-Speech" }
+    }
+  ]
+}

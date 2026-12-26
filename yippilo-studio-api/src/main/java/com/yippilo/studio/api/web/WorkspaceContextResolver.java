@@ -1,4 +1,4 @@
-package com.yippilo.studio.api.provider;
+package com.yippilo.studio.api.web;
 
 import com.yippilo.studio.api.identity.AuthController;
 import com.yippilo.studio.api.identity.CurrentUser;

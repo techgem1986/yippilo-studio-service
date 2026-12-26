@@ -24,6 +24,7 @@ import com.yippilo.studio.application.provider.UsageQueryService;
 import com.yippilo.studio.application.provider.port.ProviderRepository;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.ErrorCategory;
+import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.boot.support.AbstractIntegrationTest;
 import com.yippilo.studio.domain.provider.BillingMode;
 import com.yippilo.studio.domain.provider.BudgetPeriod;
@@ -72,6 +73,7 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
   @Autowired private BudgetService budgetService;
   @Autowired private UsageQueryService usageQueryService;
   @Autowired private ProviderRepository providerRepository;
+  @Autowired private WorkspaceService workspaceService;
   @Autowired private JdbcClient jdbc;
 
   private UUID adminUserId;
@@ -438,11 +440,22 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
 
   @Test
   void managedCredentialsAreBlockedWhileTheGatewayIsNotConfigured() throws Throwable {
+    // Use a dedicated workspace so the earlier BYOK credential of the shared workspace cannot be
+    // selected for the same provider (BYOK is preferred over MANAGED when both exist).
+    UUID managedWorkspaceId =
+        workspaceService
+            .create(
+                adminUserId,
+                "Managed " + UUID.randomUUID(),
+                com.yippilo.studio.domain.workspace.WorkspaceType.LOCAL,
+                "UTC",
+                "USD")
+            .id();
     UUID managedCredentialId =
         hubService
             .addCredential(
                 adminUserId,
-                workspaceId,
+                managedWorkspaceId,
                 new AddCredentialCommand(
                     providerId,
                     "managed-" + UUID.randomUUID(),
@@ -451,8 +464,8 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
                     null))
             .credential()
             .id();
-    hubService.validateCredential(adminUserId, workspaceId, managedCredentialId);
-    var discovery = hubService.discoverModels(adminUserId, workspaceId, providerId);
+    hubService.validateCredential(adminUserId, managedWorkspaceId, managedCredentialId);
+    var discovery = hubService.discoverModels(adminUserId, managedWorkspaceId, providerId);
     UUID textModelId =
         discovery.models().stream()
             .filter(model -> "gpt-4o-mini".equals(model.externalModelId()))
@@ -466,13 +479,24 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
         .update();
     routingService.updateMapping(
         adminUserId,
-        workspaceId,
+        managedWorkspaceId,
         new TaskMappingCommand("TOPIC_IDEATION", textModelId, null, 10, 0));
     stubChatOk();
     String key = "managed-" + UUID.randomUUID();
     ApplicationException blocked =
         expectError(
-            () -> invocationService.generateText(command(key, 100, "Say hello")),
+            () ->
+                invocationService.generateText(
+                    new TextGenerationCommand(
+                        managedWorkspaceId,
+                        adminUserId,
+                        com.yippilo.studio.domain.provider.TaskType.TOPIC_IDEATION,
+                        null,
+                        "Say hello",
+                        100,
+                        key,
+                        null,
+                        "req-" + key)),
             "MANAGED_BILLING_UNAVAILABLE");
     assertThat(blocked.category()).isEqualTo(ErrorCategory.SERVICE_UNAVAILABLE);
     assertThat(wireMock.findAll(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))))
@@ -503,5 +527,36 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
     assertThat(missing.category()).isEqualTo(ErrorCategory.CONFLICT);
     assertThat(wireMock.findAll(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))))
         .isEmpty();
+  }
+
+  @Test
+  void validatedByokCredentialIsPreferredOverManagedWhenBothExist() throws Throwable {
+    // A MANAGED credential (needs the hosted gateway) and a BYOK credential on the same provider:
+    // selection must pick BYOK so generation succeeds without the managed gateway.
+    hubService.addCredential(
+        adminUserId,
+        workspaceId,
+        new AddCredentialCommand(
+            providerId,
+            "managed-mixed-" + UUID.randomUUID(),
+            BillingMode.MANAGED,
+            RAW_API_KEY,
+            null));
+    RouteSetup setup = prepareRoute(false, 0);
+    stubChatOk();
+    String key = "mixed-" + UUID.randomUUID();
+    TextInvocationOutcome outcome = invocationService.generateText(command(key, 100, "Say hello"));
+    assertThat(outcome.result().text()).isEqualTo("Hello from the stub");
+    assertThat(outcome.reservationId()).isNotNull();
+    var mode =
+        jdbc.sql(
+                "SELECT c.billing_mode FROM spend_reservations r"
+                    + " JOIN provider_credentials c ON c.id = r.credential_id"
+                    + " WHERE r.id = ?")
+            .param(outcome.reservationId())
+            .query(String.class)
+            .single();
+    assertThat(mode).isEqualTo("BYOK");
+    assertThat(setup.credentialId()).isNotNull();
   }
 }

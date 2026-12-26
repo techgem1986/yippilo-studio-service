@@ -196,7 +196,9 @@ public final class ProviderAdmissionService {
     if (!applicable.isEmpty() && !request.costKnown()) {
       throw ApplicationException.validation(
           "COST_UNKNOWN_FOR_BUDGET",
-          "Model pricing metadata is required when a spending limit is configured.");
+          "Model pricing metadata is required when a spending limit is configured. The routed"
+              + " model has no pricing snapshot — re-run Discover on its provider (or pick a model"
+              + " with listed pricing) so the budget check can estimate this call.");
     }
     for (BudgetLimit budget : applicable) {
       Instant since = BudgetService.periodStart(budget.period(), now);

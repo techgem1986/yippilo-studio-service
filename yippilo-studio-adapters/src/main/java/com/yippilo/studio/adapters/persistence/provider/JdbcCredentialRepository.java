@@ -132,6 +132,25 @@ public class JdbcCredentialRepository implements CredentialRepository {
     return jdbc.sql("DELETE FROM provider_credentials WHERE id = ?").param(id).update() > 0;
   }
 
+  @Override
+  public int deleteByWorkspaceAndProvider(UUID workspaceId, UUID providerId) {
+    return jdbc.sql(
+            "DELETE FROM provider_credentials" + " WHERE workspace_id = ? AND provider_id = ?")
+        .params(workspaceId, providerId)
+        .update();
+  }
+
+  @Override
+  public boolean existsForProviderOutsideWorkspace(UUID providerId, UUID workspaceId) {
+    return Boolean.TRUE.equals(
+        jdbc.sql(
+                "SELECT EXISTS (SELECT 1 FROM provider_credentials"
+                    + " WHERE provider_id = ? AND workspace_id <> ?)")
+            .params(providerId, workspaceId)
+            .query(Boolean.class)
+            .single());
+  }
+
   private ProviderCredential map(ResultSet rs, int rowNum) throws SQLException {
     return new ProviderCredential(
         rs.getObject("id", UUID.class),

@@ -136,6 +136,29 @@ public class GoogleGeminiProviderAdapter
             null));
   }
 
+  /**
+   * Snapshot pricing for a Gemini text model when Google's model listing (which carries no prices)
+   * does not match a static catalog entry. Family-based approximations are labelled as such; an
+   * unknown family yields an empty map so the estimate stays explicitly unknown (never invented).
+   */
+  private static Map<String, Object> discoveredPricing(String externalId) {
+    String id = externalId == null ? "" : externalId.toLowerCase(java.util.Locale.ROOT);
+    String note =
+        "approximate Gemini pricing snapshot 2026-12 for "
+            + externalId
+            + "; verify current pricing";
+    if (id.contains("flash-lite")) {
+      return Map.of("inputPer1k", 0.0001, "outputPer1k", 0.0004, "currency", "USD", "note", note);
+    }
+    if (id.contains("flash")) {
+      return Map.of("inputPer1k", 0.0003, "outputPer1k", 0.0025, "currency", "USD", "note", note);
+    }
+    if (id.contains("pro")) {
+      return Map.of("inputPer1k", 0.00125, "outputPer1k", 0.01, "currency", "USD", "note", note);
+    }
+    return Map.of();
+  }
+
   private static Map<String, String> apiKeyHeaders(String apiKey) {
     return Map.of("Accept", "application/json", "x-goog-api-key", apiKey);
   }
@@ -179,9 +202,11 @@ public class GoogleGeminiProviderAdapter
           }
           String externalId =
               name.startsWith("models/") ? name.substring("models/".length()) : name;
+          Capability capability = capabilityForGeminiModel(item, externalId);
+          List<Capability> capabilities = List.of(capability);
           Optional<DiscoveredModel> catalog = staticEntry(externalId);
           String displayName = ProviderJson.text(item, "displayName");
-          if (catalog.isPresent()) {
+          if (catalog.isPresent() && catalog.get().modelType() == capability) {
             DiscoveredModel entry = catalog.get();
             models.add(
                 new DiscoveredModel(
@@ -196,17 +221,14 @@ public class GoogleGeminiProviderAdapter
                     null));
             continue;
           }
-          Capability capability = capabilityForName(externalId);
-          if (!supportedCapabilities().contains(capability)) {
-            capability = Capability.TEXT;
-          }
           models.add(
-              model(
+              new DiscoveredModel(
                   externalId,
-                  displayName == null ? externalId : displayName,
+                  displayName == null || displayName.isBlank() ? externalId : displayName,
                   capability,
+                  capabilities,
                   CapabilitiesSource.DISCOVERED,
-                  Map.of(),
+                  capability == Capability.TEXT ? discoveredPricing(externalId) : Map.of(),
                   null));
         }
       }
@@ -225,6 +247,38 @@ public class GoogleGeminiProviderAdapter
     return staticCatalogModels().stream()
         .filter(entry -> entry.externalModelId().equals(externalModelId))
         .findFirst();
+  }
+
+  /**
+   * Maps a Gemini model entry to the capability this adapter actually implements. The Gemini
+   * listing is authoritative: text models carry {@code supportedGenerationMethods}, Veo models are
+   * named {@code veo-*} and Imagen models {@code imagen-*} in Google's model catalogue.
+   */
+  private static Capability capabilityForGeminiModel(JsonNode item, String externalId) {
+    String id = externalId == null ? "" : externalId.toLowerCase(java.util.Locale.ROOT);
+    if (id.startsWith("veo") || id.contains("veo-")) {
+      return Capability.VIDEO;
+    }
+    if (id.startsWith("imagen") || id.contains("imagen-")) {
+      return Capability.IMAGE;
+    }
+    JsonNode methods = ProviderJson.node(item, "supportedGenerationMethods");
+    if (methods != null && methods.isArray()) {
+      for (JsonNode method : methods) {
+        if ("generateContent".equalsIgnoreCase(method.asText())) {
+          return Capability.TEXT;
+        }
+      }
+    }
+    Capability guessed = capabilityForName(id);
+    return supportedCapabilityOrText(guessed);
+  }
+
+  private static Capability supportedCapabilityOrText(Capability capability) {
+    if (capability == Capability.IMAGE || capability == Capability.VIDEO) {
+      return capability;
+    }
+    return Capability.TEXT;
   }
 
   @Override

@@ -100,23 +100,50 @@ public class ElevenLabsProviderAdapter
 
   @Override
   public CredentialValidationResult validate(CredentialContext context) {
-    ProviderHttpTransport.Response response =
+    ProviderHttpTransport.Response userResponse =
         transport.get(
             resolve(context, "/user"),
             authHeaders(context.apiKey(), "application/json"),
             timeout(context));
-    if (response.success()) {
-      return CredentialValidationResult.valid("User endpoint reachable.");
+    if (userResponse.success()) {
+      return CredentialValidationResult.valid("ElevenLabs user endpoint reachable.");
     }
-    if (response.status() == 401 || response.status() == 403) {
+    if (userResponse.status() == 429 || userResponse.status() >= 500) {
+      requireSuccess(userResponse, "credential validation");
+    }
+    // Scoped ElevenLabs API keys may lack the user_read scope (or the account may not expose
+    // /user); /models is an independent read-only check that still proves the key is accepted.
+    ProviderHttpTransport.Response modelsResponse =
+        transport.get(
+            resolve(context, "/models"),
+            authHeaders(context.apiKey(), "application/json"),
+            timeout(context));
+    if (modelsResponse.success()) {
+      return CredentialValidationResult.valid(
+          "ElevenLabs models endpoint reachable (key accepted; /user returned HTTP "
+              + userResponse.status()
+              + " — grant the user_read scope for profile/balance data).");
+    }
+    if (modelsResponse.status() == 429 || modelsResponse.status() >= 500) {
+      requireSuccess(modelsResponse, "credential validation");
+    }
+    if (userResponse.status() == 401
+        || userResponse.status() == 403
+        || modelsResponse.status() == 401
+        || modelsResponse.status() == 403) {
       return CredentialValidationResult.invalid(
-          "ElevenLabs rejected the credential (HTTP " + response.status() + ").");
-    }
-    if (response.status() == 429 || response.status() >= 500) {
-      requireSuccess(response, "credential validation");
+          "ElevenLabs rejected the credential (HTTP "
+              + userResponse.status()
+              + " on /user, HTTP "
+              + modelsResponse.status()
+              + " on /models). Check the key and its scopes (user_read / models_read).");
     }
     return CredentialValidationResult.invalid(
-        "ElevenLabs returned HTTP " + response.status() + " during validation.");
+        "ElevenLabs returned HTTP "
+            + userResponse.status()
+            + " on /user and HTTP "
+            + modelsResponse.status()
+            + " on /models during validation.");
   }
 
   @Override
@@ -174,25 +201,54 @@ public class ElevenLabsProviderAdapter
 
   @Override
   public HealthCheckResult health(CredentialContext context) {
-    ProviderHttpTransport.Response response =
+    ProviderHttpTransport.Response userResponse =
         transport.get(
             resolve(context, "/user"),
             authHeaders(context.apiKey(), "application/json"),
             timeout(context));
-    int latency = (int) response.latencyMs();
-    if (response.success()) {
-      return HealthCheckResult.of(HealthStatus.HEALTHY, latency, "User endpoint reachable.");
+    if (userResponse.success()) {
+      return HealthCheckResult.of(
+          HealthStatus.HEALTHY, (int) userResponse.latencyMs(), "User endpoint reachable.");
     }
-    if (response.status() == 401 || response.status() == 403) {
+    if (userResponse.status() == 429 || userResponse.status() >= 500) {
+      return HealthCheckResult.of(
+          userResponse.status() >= 500 ? HealthStatus.DOWN : HealthStatus.DEGRADED,
+          (int) userResponse.latencyMs(),
+          "ElevenLabs returned HTTP " + userResponse.status() + ".");
+    }
+    ProviderHttpTransport.Response modelsResponse =
+        transport.get(
+            resolve(context, "/models"),
+            authHeaders(context.apiKey(), "application/json"),
+            timeout(context));
+    int latency = (int) modelsResponse.latencyMs();
+    if (modelsResponse.success()) {
+      return HealthCheckResult.of(
+          HealthStatus.HEALTHY,
+          latency,
+          "Models endpoint reachable (user profile needs the user_read scope).");
+    }
+    if (userResponse.status() == 401
+        || userResponse.status() == 403
+        || modelsResponse.status() == 401
+        || modelsResponse.status() == 403) {
       return HealthCheckResult.of(
           HealthStatus.DOWN,
           latency,
-          "ElevenLabs rejected the credential (HTTP " + response.status() + ").");
+          "ElevenLabs rejected the credential (HTTP "
+              + userResponse.status()
+              + " on /user, HTTP "
+              + modelsResponse.status()
+              + " on /models).");
     }
     return HealthCheckResult.of(
-        response.status() >= 500 ? HealthStatus.DOWN : HealthStatus.DEGRADED,
+        HealthStatus.DEGRADED,
         latency,
-        "ElevenLabs returned HTTP " + response.status() + ".");
+        "ElevenLabs returned HTTP "
+            + userResponse.status()
+            + " on /user and HTTP "
+            + modelsResponse.status()
+            + " on /models.");
   }
 
   @Override

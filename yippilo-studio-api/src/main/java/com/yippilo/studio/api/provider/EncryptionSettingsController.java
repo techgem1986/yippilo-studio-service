@@ -2,7 +2,8 @@ package com.yippilo.studio.api.provider;
 
 import static com.yippilo.studio.api.provider.ProviderDtos.KeyRotationResponse;
 
-import com.yippilo.studio.api.provider.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.WorkspaceContextResolver;
+import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
 import com.yippilo.studio.application.provider.EncryptionRotationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;

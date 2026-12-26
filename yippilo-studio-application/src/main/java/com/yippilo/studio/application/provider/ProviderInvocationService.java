@@ -398,8 +398,18 @@ public final class ProviderInvocationService {
         credentialRepository.listByWorkspaceAndProvider(workspaceId, providerId).stream()
             .filter(ProviderCredential::enabled)
             .toList();
+    if (enabled.isEmpty()) {
+      throw ApplicationException.validation(
+          "CREDENTIAL_REQUIRED", "Add and validate an enabled credential for this provider first.");
+    }
+    // A validated BYOK credential is preferred over a MANAGED one: managed credentials need the
+    // hosted billing gateway (not configured in the local build) and would otherwise block every
+    // generation with MANAGED_BILLING_UNAVAILABLE even when a usable BYOK key exists.
+    List<ProviderCredential> byok =
+        enabled.stream().filter(c -> c.billingMode() == BillingMode.BYOK).toList();
+    List<ProviderCredential> preferred = byok.isEmpty() ? enabled : byok;
     Optional<ProviderCredential> valid =
-        enabled.stream()
+        preferred.stream()
             .filter(credential -> credential.validationStatus() == ValidationStatus.VALID)
             .max(
                 Comparator.comparing(
@@ -408,17 +418,13 @@ public final class ProviderInvocationService {
     if (valid.isPresent()) {
       return valid.get();
     }
-    return enabled.stream()
+    return preferred.stream()
         .filter(credential -> credential.validationStatus() == ValidationStatus.UNVALIDATED)
         .findFirst()
         .orElseThrow(() ->
-            enabled.isEmpty()
-                ? ApplicationException.validation(
-                    "CREDENTIAL_REQUIRED",
-                    "Add and validate an enabled credential for this provider first.")
-                : ApplicationException.conflict(
-                    "CREDENTIAL_INVALID",
-                    "No valid credential is available for this provider; validate or replace it."));
+            ApplicationException.conflict(
+                "CREDENTIAL_INVALID",
+                "No valid credential is available for this provider; validate or replace it."));
   }
 
   private String decrypt(Provider provider, ProviderCredential credential) {

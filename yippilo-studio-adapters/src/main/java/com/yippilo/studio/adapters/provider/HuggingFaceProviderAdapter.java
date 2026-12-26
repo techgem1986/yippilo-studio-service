@@ -19,6 +19,8 @@ import com.yippilo.studio.application.provider.ai.TokenUsage;
 import com.yippilo.studio.domain.provider.CapabilitiesSource;
 import com.yippilo.studio.domain.provider.Capability;
 import com.yippilo.studio.domain.provider.HealthStatus;
+import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,14 +29,18 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Hugging Face inference adapter (SRS §4.2 "configured inference models"). Models are a configured
- * static catalog; TEXT and IMAGE are the modalities actually implemented. The inference host has no
- * guaranteed lightweight validation endpoint, so validation reports UNVALIDATED with an explicit
- * message when the endpoint does not respond with a verdict.
+ * Hugging Face Inference Providers adapter (SRS §4.2 "configured inference models"). Uses the
+ * serverless router at {@code https://router.huggingface.co}: OpenAI-compatible chat completions
+ * under {@code /v1/chat/completions}, model listing under {@code /v1/models} (with per-provider
+ * pricing) and text-to-image via the {@code hf-inference} route {@code
+ * /hf-inference/models/{model}}. TEXT and IMAGE are the modalities actually implemented; the legacy
+ * api-inference host was retired by Hugging Face.
  */
 @Component
 public class HuggingFaceProviderAdapter
     implements ProviderAdapter, TextGenerationProvider, ImageGenerationProvider {
+
+  private static final String VALIDATION_PROBE_MODEL = "__yippilo_validation_probe__";
 
   private final ProviderHttpTransport transport;
 
@@ -59,7 +65,7 @@ public class HuggingFaceProviderAdapter
 
   @Override
   public String defaultBaseUrl() {
-    return "https://api-inference.huggingface.co";
+    return "https://router.huggingface.co";
   }
 
   @Override
@@ -96,110 +102,232 @@ public class HuggingFaceProviderAdapter
             Capability.IMAGE,
             CapabilitiesSource.STATIC_CATALOG,
             Map.of(
-                "perImage", 0.005,
-                "currency", "USD",
-                "note", "static catalog snapshot; verify current pricing"),
+                "perImage",
+                0.005,
+                "currency",
+                "USD",
+                "note",
+                "static catalog snapshot; verify current pricing"),
             null));
+  }
+
+  /**
+   * Sends an intentionally non-existent model probe to verify the token without generating text.
+   */
+  private ProviderHttpTransport.Response probe(CredentialContext context) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("model", VALIDATION_PROBE_MODEL);
+    payload.put("messages", List.of(Map.of("role", "user", "content", "ping")));
+    payload.put("max_tokens", 1);
+    return transport.postJson(
+        resolve(context, "/v1/chat/completions"),
+        ProviderJson.bearer(context.apiKey()),
+        ProviderJson.write(payload),
+        timeout(context));
   }
 
   @Override
   public CredentialValidationResult validate(CredentialContext context) {
-    ProviderHttpTransport.Response response =
-        transport.get(
-            resolve(context, "/models?limit=1"),
-            ProviderJson.bearer(context.apiKey()),
-            timeout(context));
-    if (response.success()) {
-      return CredentialValidationResult.valid("Models endpoint reachable.");
-    }
+    ProviderHttpTransport.Response response = probe(context);
     if (response.status() == 401 || response.status() == 403) {
       return CredentialValidationResult.invalid(
-          "Hugging Face rejected the credential (HTTP " + response.status() + ").");
+          "Hugging Face rejected the credential (HTTP "
+              + response.status()
+              + "). Use a fine-grained token with the 'Make calls to Inference Providers'"
+              + " permission.");
     }
-    if (response.status() == 404 || response.status() == 405) {
-      return CredentialValidationResult.unvalidated(
-          "Hugging Face does not expose a lightweight validation endpoint; the key is verified on first generation.");
+    if (response.status() == 429 || response.status() >= 500) {
+      requireSuccess(response, "credential validation");
     }
-    requireSuccess(response, "credential validation");
+    // Authentication is enforced before model resolution: a non-auth rejection of the probe model
+    // (400/404/422) proves the token was accepted without triggering any billable generation.
+    if (response.success()
+        || response.status() == 400
+        || response.status() == 404
+        || response.status() == 405
+        || response.status() == 422) {
+      return CredentialValidationResult.valid(
+          "Hugging Face inference router accepted the token (probe without generation returned"
+              + " HTTP "
+              + response.status()
+              + ").");
+    }
     return CredentialValidationResult.invalid(
-        "Hugging Face returned HTTP " + response.status() + ".");
+        "Hugging Face inference router returned HTTP " + response.status() + " during validation.");
   }
 
   @Override
   public ModelDiscovery discoverModels(CredentialContext context) {
-    return ModelDiscovery.staticCatalog(staticCatalogModels());
+    try {
+      ProviderHttpTransport.Response response =
+          transport.get(
+              resolve(context, "/v1/models"),
+              ProviderJson.bearer(context.apiKey()),
+              timeout(context));
+      if (!response.success()) {
+        return ModelDiscovery.staticCatalog(staticCatalogModels());
+      }
+      JsonNode root = ProviderJson.parse(response.text());
+      JsonNode data = ProviderJson.node(root, "data");
+      List<DiscoveredModel> models = new ArrayList<>();
+      if (data != null && data.isArray()) {
+        for (JsonNode item : data) {
+          String id = ProviderJson.text(item, "id");
+          if (id == null || id.isBlank() || id.length() > 200 || !supportsTextOutput(item)) {
+            continue;
+          }
+          models.add(
+              new DiscoveredModel(
+                  id,
+                  id,
+                  Capability.TEXT,
+                  List.of(Capability.TEXT),
+                  CapabilitiesSource.DISCOVERED,
+                  pricingFrom(item),
+                  null));
+        }
+      }
+      return models.isEmpty()
+          ? ModelDiscovery.staticCatalog(staticCatalogModels())
+          : ModelDiscovery.remote(models);
+    } catch (ProviderCallException exception) {
+      return ModelDiscovery.staticCatalog(staticCatalogModels());
+    }
+  }
+
+  private static boolean supportsTextOutput(JsonNode item) {
+    JsonNode architecture = ProviderJson.node(item, "architecture");
+    JsonNode outputs = ProviderJson.node(architecture, "output_modalities");
+    if (outputs == null || !outputs.isArray()) {
+      return true; // no modality metadata: the router list is chat/text models
+    }
+    for (JsonNode modality : outputs) {
+      if ("text".equalsIgnoreCase(modality.asText())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static Map<String, Object> pricingFrom(JsonNode item) {
+    JsonNode providers = ProviderJson.node(item, "providers");
+    if (providers != null && providers.isArray()) {
+      for (JsonNode provider : providers) {
+        String status = ProviderJson.text(provider, "status");
+        if (status != null && !status.isBlank() && !"live".equalsIgnoreCase(status)) {
+          continue;
+        }
+        JsonNode pricing = ProviderJson.node(provider, "pricing");
+        BigDecimal input = ProviderJson.decimal(pricing, "input");
+        BigDecimal output = ProviderJson.decimal(pricing, "output");
+        if (input == null || output == null || input.signum() < 0 || output.signum() < 0) {
+          continue;
+        }
+        String providerName = ProviderJson.text(provider, "provider_name");
+        if (providerName == null || providerName.isBlank()) {
+          providerName = ProviderJson.text(provider, "provider");
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("inputPer1k", input.movePointLeft(3));
+        result.put("outputPer1k", output.movePointLeft(3));
+        result.put("currency", "USD");
+        result.put(
+            "note",
+            "Hugging Face router pricing"
+                + (providerName == null || providerName.isBlank() ? "" : " via " + providerName)
+                + " (listed per 1M tokens, converted to per 1K); verify current pricing");
+        return result;
+      }
+    }
+    return Map.of(
+        "note",
+        "Hugging Face router did not publish pricing for this model; verify current pricing");
   }
 
   @Override
   public HealthCheckResult health(CredentialContext context) {
-    ProviderHttpTransport.Response response =
-        transport.get(
-            resolve(context, "/models?limit=1"),
-            ProviderJson.bearer(context.apiKey()),
-            timeout(context));
+    ProviderHttpTransport.Response response = probe(context);
     int latency = (int) response.latencyMs();
-    if (response.success()) {
-      return HealthCheckResult.of(HealthStatus.HEALTHY, latency, "Models endpoint reachable.");
-    }
     if (response.status() == 401 || response.status() == 403) {
       return HealthCheckResult.of(
           HealthStatus.DOWN,
           latency,
           "Hugging Face rejected the credential (HTTP " + response.status() + ").");
     }
-    if (response.status() == 404 || response.status() == 405) {
+    if (response.status() == 429) {
       return HealthCheckResult.of(
-          HealthStatus.DEGRADED,
-          latency,
-          "Hugging Face is reachable but model listing is not available (HTTP "
-              + response.status()
-              + ").");
+          HealthStatus.DEGRADED, latency, "Hugging Face rate-limited the probe (HTTP 429).");
+    }
+    if (response.status() >= 500) {
+      return HealthCheckResult.of(
+          HealthStatus.DOWN, latency, "Hugging Face returned HTTP " + response.status() + ".");
+    }
+    if (response.success()
+        || response.status() == 400
+        || response.status() == 404
+        || response.status() == 405
+        || response.status() == 422) {
+      return HealthCheckResult.of(
+          HealthStatus.HEALTHY, latency, "Inference router reachable and token accepted.");
     }
     return HealthCheckResult.of(
-        response.status() >= 500 ? HealthStatus.DOWN : HealthStatus.DEGRADED,
-        latency,
-        "Hugging Face returned HTTP " + response.status() + ".");
+        HealthStatus.DEGRADED, latency, "Hugging Face returned HTTP " + response.status() + ".");
   }
 
   @Override
   public TextGenerationResult generate(TextGenerationRequest request) {
     CredentialContext context = request.context();
-    String prompt =
-        (request.systemPrompt() == null || request.systemPrompt().isBlank()
-                ? ""
-                : request.systemPrompt() + "\n\n")
-            + request.prompt();
-    Map<String, Object> parameters = new LinkedHashMap<>();
-    parameters.put("max_new_tokens", request.maxOutputTokens());
-    parameters.put("return_full_text", false);
-    Map<String, Object> payload = new LinkedHashMap<>();
-    payload.put("inputs", prompt);
-    payload.put("parameters", parameters);
+    String modelId = safeModelId(request.externalModelId(), false);
+    List<Map<String, Object>> messages = new ArrayList<>();
+    if (request.systemPrompt() != null && !request.systemPrompt().isBlank()) {
+      messages.add(Map.of("role", "system", "content", request.systemPrompt()));
+    }
+    messages.add(Map.of("role", "user", "content", request.prompt()));
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("model", modelId);
+    body.put("messages", messages);
+    body.put("max_tokens", request.maxOutputTokens());
     ProviderHttpTransport.Response response =
         transport.postJson(
-            resolve(context, "/models/" + request.externalModelId()),
+            resolve(context, "/v1/chat/completions"),
             ProviderJson.bearer(context.apiKey()),
-            ProviderJson.write(payload),
+            ProviderJson.write(body),
             timeout(context));
     requireSuccess(response, "text generation");
     JsonNode root = ProviderJson.parse(response.text());
-    JsonNode first = root.isArray() ? ProviderJson.first(root) : root;
-    String text = first == null ? null : ProviderJson.text(first, "generated_text");
+    JsonNode choice = ProviderJson.first(ProviderJson.node(root, "choices"));
+    String text =
+        choice == null ? null : ProviderJson.text(ProviderJson.node(choice, "message"), "content");
     if (text == null || text.isBlank()) {
       throw new ProviderCallException(
           ProviderFailureType.INVALID_REQUEST, "Hugging Face returned no text content.");
     }
-    return new TextGenerationResult(text, TokenUsage.none(), null, null, response.latencyMs());
+    JsonNode usageNode = ProviderJson.node(root, "usage");
+    Integer promptTokens = ProviderJson.integer(usageNode, "prompt_tokens");
+    Integer completionTokens = ProviderJson.integer(usageNode, "completion_tokens");
+    TokenUsage usage =
+        promptTokens != null && completionTokens != null
+            ? TokenUsage.reported(promptTokens, completionTokens)
+            : TokenUsage.none();
+    return new TextGenerationResult(
+        text, usage, null, ProviderJson.text(root, "id"), response.latencyMs());
   }
 
   @Override
   public ImageGenerationResult generate(ImageGenerationRequest request) {
     CredentialContext context = request.context();
+    String modelId = safeModelId(request.externalModelId(), true);
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("inputs", request.prompt());
+    if (request.width() > 0 && request.height() > 0) {
+      Map<String, Object> parameters = new LinkedHashMap<>();
+      parameters.put("width", request.width());
+      parameters.put("height", request.height());
+      payload.put("parameters", parameters);
+    }
     ProviderHttpTransport.Response response =
         transport.postJson(
-            resolve(context, "/models/" + request.externalModelId()),
+            resolve(context, "/hf-inference/models/" + modelId),
             ProviderJson.bearer(context.apiKey()),
             ProviderJson.write(payload),
             timeout(context));
@@ -216,10 +344,29 @@ public class HuggingFaceProviderAdapter
     return new ImageGenerationResult(
         response.body(),
         mimeType.isBlank() ? "image/png" : mimeType,
-        request.width(),
-        request.height(),
+        request.width() > 0 ? request.width() : null,
+        request.height() > 0 ? request.height() : null,
         TokenUsage.none(),
         null,
         response.latencyMs());
+  }
+
+  private static String safeModelId(String modelId, boolean requireOrgRepo) {
+    if (modelId == null
+        || modelId.isBlank()
+        || modelId.startsWith("/")
+        || modelId.contains("..")
+        || modelId.contains("?")
+        || modelId.contains("#")
+        || modelId.contains(" ")) {
+      throw new ProviderCallException(
+          ProviderFailureType.INVALID_REQUEST, "Invalid Hugging Face model id.");
+    }
+    if (requireOrgRepo
+        && !modelId.matches("^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")) {
+      throw new ProviderCallException(
+          ProviderFailureType.INVALID_REQUEST, "Invalid Hugging Face model id.");
+    }
+    return modelId;
   }
 }

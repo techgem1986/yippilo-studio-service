@@ -13,6 +13,7 @@ import com.yippilo.studio.domain.provider.TaskMapping;
 import com.yippilo.studio.domain.shared.PageResult;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -129,6 +130,8 @@ public final class ProviderDtos {
 
   public record ToggleRequest(@NotNull Boolean enabled) {}
 
+  public record CapabilitiesRequest(@NotEmpty List<String> capabilities) {}
+
   public record CredentialResponse(
       UUID id,
       UUID workspaceId,
@@ -138,6 +141,7 @@ public final class ProviderDtos {
       String maskedSecret,
       String encryptionKeyVersion,
       String validationStatus,
+      String validationDetail,
       Instant lastValidatedAt,
       boolean enabled,
       BigDecimal monthlyBudgetUsd,
@@ -154,6 +158,7 @@ public final class ProviderDtos {
           credential.maskedSecret(),
           credential.encryptionKeyVersion(),
           credential.validationStatus().name(),
+          view.validationDetail(),
           credential.lastValidatedAt(),
           credential.enabled(),
           view.monthlyBudgetUsd(),

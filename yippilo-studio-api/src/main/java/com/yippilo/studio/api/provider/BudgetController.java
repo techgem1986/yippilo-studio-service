@@ -3,7 +3,8 @@ package com.yippilo.studio.api.provider;
 import static com.yippilo.studio.api.provider.ProviderDtos.BudgetRequest;
 import static com.yippilo.studio.api.provider.ProviderDtos.BudgetResponse;
 
-import com.yippilo.studio.api.provider.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.WorkspaceContextResolver;
+import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
 import com.yippilo.studio.application.provider.BudgetService;
 import com.yippilo.studio.application.provider.BudgetService.BudgetCommand;
 import com.yippilo.studio.application.shared.ApplicationException;

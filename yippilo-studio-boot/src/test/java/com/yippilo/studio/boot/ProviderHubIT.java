@@ -302,7 +302,7 @@ class ProviderHubIT extends AbstractIntegrationTest {
             .andExpect(status().isOk())
             .andReturn();
     assertThat(fieldValues(body(list), "providerCode"))
-        .contains("google_gemini", "openrouter", "elevenlabs");
+        .contains("google_gemini", "openrouter", "elevenlabs", "cloudflare_workers_ai");
 
     mockMvc
         .perform(
@@ -580,6 +580,38 @@ class ProviderHubIT extends AbstractIntegrationTest {
     }
     assertThat(textModelId).isNotNull();
     assertThat(imageModelId).isNotNull();
+
+    // Operator capability override: dall-e-3 can be tagged also TEXT for the text route and
+    // the change is persisted (FR-AI-006). A capability the adapter does not implement is rejected.
+    MvcResult retagged =
+        mockMvc
+            .perform(
+                authed(put("/api/v1/models/" + imageModelId + "/capabilities"), admin, true)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"capabilities\":[\"TEXT\",\"IMAGE\"]}"))
+            .andExpect(status().isOk())
+            .andReturn();
+    JsonNode retaggedBody = body(retagged);
+    assertThat(retaggedBody.get("capabilitiesSource").asText()).isEqualTo("CONFIGURED");
+    assertThat(retaggedBody.get("capabilities").toString()).contains("TEXT").contains("IMAGE");
+    mockMvc
+        .perform(
+            authed(put("/api/v1/models/" + imageModelId + "/capabilities"), admin, true)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"capabilities\":[\"MUSIC\"]}"))
+        .andExpect(status().isBadRequest());
+    mockMvc
+        .perform(
+            authed(put("/api/v1/models/" + imageModelId + "/capabilities"), admin, true)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"capabilities\":[\"IMAGE\"]}"))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            authed(put("/api/v1/models/" + imageModelId + "/capabilities"), admin, true)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"capabilities\":[]}"))
+        .andExpect(status().isBadRequest());
 
     MvcResult disabled =
         mockMvc

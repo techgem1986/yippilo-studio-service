@@ -35,4 +35,9 @@ public interface CredentialRepository {
   void updateEnabled(UUID id, boolean enabled, java.time.Instant now);
 
   boolean deleteById(UUID id);
+
+  int deleteByWorkspaceAndProvider(UUID workspaceId, UUID providerId);
+
+  /** True when any workspace other than the given one still holds credentials for the provider. */
+  boolean existsForProviderOutsideWorkspace(UUID providerId, UUID workspaceId);
 }

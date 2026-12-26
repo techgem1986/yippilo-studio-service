@@ -26,6 +26,15 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
   private static final String MDC_KEY = "requestId";
   private static final Pattern ACCEPTED = Pattern.compile("[A-Za-z0-9._-]{1,80}");
 
+  /** Returns the correlation id assigned to the current request, or null outside a request. */
+  public static String from(HttpServletRequest request) {
+    if (request == null) {
+      return null;
+    }
+    Object value = request.getAttribute(ATTRIBUTE);
+    return value == null ? null : value.toString();
+  }
+
   @Override
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)

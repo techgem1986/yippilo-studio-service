@@ -112,6 +112,20 @@ public class JdbcModelRepository implements ModelRepository {
         .update();
   }
 
+  @Override
+  public void updateCapabilities(
+      UUID id, Capability modelType, List<Capability> capabilities, Instant now) {
+    jdbc.sql(
+            "UPDATE provider_models SET model_type = ?, capabilities = ?::jsonb,"
+                + " capabilities_source = 'CONFIGURED', updated_at = ?::timestamptz WHERE id = ?")
+        .params(
+            modelType.name(),
+            json.write(capabilities.stream().map(Enum::name).toList()),
+            JsonCodec.toDb(now),
+            id)
+        .update();
+  }
+
   private String capabilitiesJson(ProviderModel model) {
     return json.write(model.capabilities().stream().map(Enum::name).toList());
   }

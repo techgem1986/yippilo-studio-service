@@ -1,6 +1,7 @@
 package com.yippilo.studio.adapters.provider;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -19,6 +20,7 @@ import com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider;
 import com.yippilo.studio.application.provider.ai.TextGenerationProvider;
 import com.yippilo.studio.domain.provider.Capability;
 import com.yippilo.studio.domain.provider.DiscoverySource;
+import com.yippilo.studio.domain.provider.HealthStatus;
 import com.yippilo.studio.domain.provider.ValidationStatus;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -159,10 +161,18 @@ class ProviderAdaptersWireMockTest {
 
     ModelDiscovery discovery = adapter.discoverModels(ctx);
     assertThat(discovery.source()).isEqualTo(DiscoverySource.REMOTE_API);
-    assertThat(discovery.models()).hasSize(2);
+    assertThat(discovery.models()).hasSize(4);
     DiscoveredModel flash = discovery.models().get(0);
     assertThat(flash.externalModelId()).isEqualTo("gemini-2.5-flash");
     assertThat(flash.pricing()).containsKey("inputPer1k");
+    DiscoveredModel flashLite = discovery.models().get(2);
+    assertThat(flashLite.externalModelId()).isEqualTo("gemini-3.5-flash-lite");
+    assertThat(flashLite.capabilities()).containsExactly(Capability.TEXT);
+    assertThat(flashLite.pricing()).containsKey("inputPer1k");
+    assertThat(flashLite.pricing().get("note").toString()).contains("approximate");
+    DiscoveredModel veo = discovery.models().get(3);
+    assertThat(veo.capabilities()).containsExactly(Capability.VIDEO);
+    assertThat(veo.pricing()).doesNotContainKey("inputPer1k");
 
     TextGenerationProvider.TextGenerationResult text =
         adapter.generate(
@@ -321,7 +331,7 @@ class ProviderAdaptersWireMockTest {
   }
 
   @Test
-  void pollinationsAndHuggingFaceAdaptersImplementTheirDeclaredCapabilities() {
+  void pollinationsAdapterImplementsDeclaredImageCapability() {
     server.stubFor(
         get(urlPathMatching("/prompt/.*"))
             .willReturn(
@@ -329,13 +339,6 @@ class ProviderAdaptersWireMockTest {
                     .withStatus(200)
                     .withHeader("Content-Type", "image/jpeg")
                     .withBody(new byte[] {9, 9})));
-    server.stubFor(
-        post(urlPathMatching("/models/.*"))
-            .willReturn(
-                aResponse()
-                    .withStatus(200)
-                    .withHeader("Content-Type", "application/json")
-                    .withBody(fixture("huggingface-text.json"))));
 
     PollinationsProviderAdapter pollinations = new PollinationsProviderAdapter(TRANSPORT);
     CredentialContext pollinationsCtx = context("");
@@ -347,15 +350,249 @@ class ProviderAdaptersWireMockTest {
                 pollinationsCtx, "flux", "a cat", 512, 512, "req-1"));
     assertThat(image.imageBytes()).containsExactly(9, 9);
     assertThat(image.mimeType()).isEqualTo("image/jpeg");
+  }
 
-    HuggingFaceProviderAdapter huggingFace = new HuggingFaceProviderAdapter(TRANSPORT);
-    CredentialContext hfCtx = context("");
-    assertThat(huggingFace.discoverModels(hfCtx).source())
-        .isEqualTo(DiscoverySource.STATIC_CATALOG);
+  @Test
+  void huggingFaceRouterAdapterValidatesDiscoversAndGenerates() {
+    server.stubFor(
+        post(urlPathEqualTo("/hf/v1/chat/completions"))
+            .withHeader("Authorization", equalTo("Bearer test-key-12345678"))
+            .withRequestBody(containing("__yippilo_validation_probe__"))
+            .atPriority(1)
+            .willReturn(
+                aResponse()
+                    .withStatus(404)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"error\":\"model_not_found\"}")));
+    server.stubFor(
+        post(urlPathEqualTo("/hf/v1/chat/completions"))
+            .withRequestBody(containing("meta-llama/Llama-3.1-8B-Instruct"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(fixture("huggingface-chat-completion.json"))));
+    server.stubFor(
+        get(urlPathEqualTo("/hf/v1/models"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(fixture("huggingface-router-models.json"))));
+    server.stubFor(
+        post(urlPathEqualTo("/hf/hf-inference/models/black-forest-labs/FLUX.1-schnell"))
+            .withRequestBody(containing("\"inputs\":\"a cat\""))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "image/png")
+                    .withBody(new byte[] {5, 6})));
+
+    HuggingFaceProviderAdapter adapter = new HuggingFaceProviderAdapter(TRANSPORT);
+    CredentialContext ctx = context("/hf");
+    assertThat(adapter.defaultBaseUrl()).isEqualTo("https://router.huggingface.co");
+    var validation = adapter.validate(ctx);
+    assertThat(validation.status()).isEqualTo(ValidationStatus.VALID);
+    assertThat(validation.detail()).contains("accepted the token").contains("404");
+    assertThat(adapter.health(ctx).status()).isEqualTo(HealthStatus.HEALTHY);
+
+    ModelDiscovery discovery = adapter.discoverModels(ctx);
+    assertThat(discovery.source()).isEqualTo(DiscoverySource.REMOTE_API);
+    assertThat(discovery.models())
+        .extracting(DiscoveredModel::externalModelId)
+        .containsExactly("meta-llama/Llama-3.1-8B-Instruct", "no-pricing/model");
+    assertThat(discovery.models().get(0).capabilities()).containsExactly(Capability.TEXT);
+    assertThat((BigDecimal) discovery.models().get(0).pricing().get("inputPer1k"))
+        .isEqualByComparingTo("0.0003");
+    assertThat((BigDecimal) discovery.models().get(0).pricing().get("outputPer1k"))
+        .isEqualByComparingTo("0.0012");
+    assertThat(discovery.models().get(0).pricing().get("note").toString()).contains("DeepInfra");
+    assertThat(discovery.models().get(1).pricing()).containsKey("note");
+
     TextGenerationProvider.TextGenerationResult text =
-        huggingFace.generate(
+        adapter.generate(
             new TextGenerationProvider.TextGenerationRequest(
-                hfCtx, "meta-llama/Llama-3.1-8B-Instruct", null, "Hello", 64, "req-2"));
-    assertThat(text.text()).isEqualTo("HF says hi");
+                ctx, "meta-llama/Llama-3.1-8B-Instruct", "Be brief", "Hello", 64, "req-1"));
+    assertThat(text.text()).isEqualTo("Hello from the HF router");
+    assertThat(text.usage().inputTokens()).isEqualTo(9);
+    assertThat(text.usage().outputTokens()).isEqualTo(4);
+    assertThat(text.providerRequestId()).isEqualTo("chatcmpl-hf-router");
+
+    ImageGenerationProvider.ImageGenerationResult image =
+        adapter.generate(
+            new ImageGenerationProvider.ImageGenerationRequest(
+                ctx, "black-forest-labs/FLUX.1-schnell", "a cat", 256, 256, "req-2"));
+    assertThat(image.imageBytes()).containsExactly(5, 6);
+    assertThat(image.mimeType()).isEqualTo("image/png");
+
+    server.resetAll();
+    server.stubFor(
+        post(urlPathEqualTo("/hf/v1/chat/completions"))
+            .willReturn(
+                aResponse()
+                    .withStatus(401)
+                    .withBody("{\"error\":\"Invalid username or password.\"}")));
+    var rejected = adapter.validate(ctx);
+    assertThat(rejected.status()).isEqualTo(ValidationStatus.INVALID);
+    assertThat(rejected.detail()).contains("Inference Providers");
+    assertThat(adapter.health(ctx).status()).isEqualTo(HealthStatus.DOWN);
+  }
+
+  @Test
+  void cloudflareWorkersAiAdapterDiscoversModelsRunsTextImagesAndGuardsPlaceholder() {
+    server.stubFor(
+        get(urlPathEqualTo("/client/v4/accounts/test-account/ai/models/search"))
+            .withHeader("Authorization", equalTo("Bearer test-key-12345678"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(fixture("cloudflare-models-search.json"))));
+    server.stubFor(
+        post(urlPathEqualTo(
+                "/client/v4/accounts/test-account/ai/run/@cf/meta/llama-3.1-8b-instruct"))
+            .withHeader("Authorization", equalTo("Bearer test-key-12345678"))
+            .withRequestBody(containing("\"max_tokens\":64"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(fixture("cloudflare-text-run.json"))));
+    server.stubFor(
+        post(urlPathEqualTo(
+                "/client/v4/accounts/test-account/ai/run/"
+                    + "@cf/stabilityai/stable-diffusion-xl-base-1.0"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "image/png")
+                    .withBody("PNGDATA")));
+    server.stubFor(
+        post(urlPathEqualTo(
+                "/client/v4/accounts/test-account/ai/run/"
+                    + "@cf/black-forest-labs/flux-1-schnell"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(fixture("cloudflare-image-base64.json"))));
+
+    CloudflareWorkersAiProviderAdapter adapter = new CloudflareWorkersAiProviderAdapter(TRANSPORT);
+    CredentialContext ctx = context("/client/v4/accounts/test-account/ai");
+    assertThat(adapter.providerCode()).isEqualTo("cloudflare_workers_ai");
+    assertThat(adapter.customEndpoint()).isFalse();
+    assertThat(adapter.defaultBaseUrl())
+        .contains(CloudflareWorkersAiProviderAdapter.ACCOUNT_PLACEHOLDER);
+    assertThat(adapter.validate(ctx).status()).isEqualTo(ValidationStatus.VALID);
+    assertThat(adapter.health(ctx).status()).isEqualTo(HealthStatus.HEALTHY);
+
+    ModelDiscovery discovery = adapter.discoverModels(ctx);
+    assertThat(discovery.source()).isEqualTo(DiscoverySource.REMOTE_API);
+    assertThat(discovery.models())
+        .extracting(DiscoveredModel::externalModelId)
+        .containsExactly(
+            "@cf/meta/llama-3.1-8b-instruct",
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+            "@cf/openai/whisper",
+            "@cf/deepgram/aura-1-tts");
+    assertThat(discovery.models().get(0).capabilities()).containsExactly(Capability.TEXT);
+    assertThat(discovery.models().get(0).pricing()).containsKey("inputPer1k");
+    assertThat(discovery.models().get(2).capabilities()).containsExactly(Capability.IMAGE);
+    assertThat(discovery.models().get(3).capabilities()).containsExactly(Capability.TRANSCRIBE);
+    assertThat(discovery.models().get(4).capabilities()).containsExactly(Capability.SPEECH);
+
+    server.stubFor(
+        post(urlPathEqualTo("/client/v4/accounts/test-account/ai/run/@cf/openai/whisper"))
+            .withRequestBody(containing("\"audio\":"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"success\":true,\"result\":{\"text\":\"hello whisper\"}}")));
+    server.stubFor(
+        post(urlPathEqualTo("/client/v4/accounts/test-account/ai/run/@cf/deepgram/aura-1-tts"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "audio/mpeg")
+                    .withBody(new byte[] {3, 4})));
+    var transcription =
+        adapter.transcribe(
+            new com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider
+                .TranscriptionRequest(
+                ctx, "@cf/openai/whisper", new byte[] {1, 2}, "audio/wav", null, "r"));
+    assertThat(transcription.transcript()).isEqualTo("hello whisper");
+    var speech =
+        adapter.generate(
+            new com.yippilo.studio.application.provider.ai.SpeechGenerationProvider
+                .SpeechGenerationRequest(ctx, "@cf/deepgram/aura-1-tts", "Hello", null, "r"));
+    assertThat(speech.audioBytes()).containsExactly(3, 4);
+    assertThat(speech.mimeType()).isEqualTo("audio/mpeg");
+
+    TextGenerationProvider.TextGenerationResult text =
+        adapter.generate(
+            new TextGenerationProvider.TextGenerationRequest(
+                ctx, "@cf/meta/llama-3.1-8b-instruct", "Be brief", "Say hello", 64, "req-1"));
+    assertThat(text.text()).isEqualTo("Hello from Cloudflare Workers AI");
+    assertThat(text.usage().inputTokens()).isEqualTo(14);
+    assertThat(text.usage().outputTokens()).isEqualTo(5);
+
+    ImageGenerationProvider.ImageGenerationResult png =
+        adapter.generate(
+            new ImageGenerationProvider.ImageGenerationRequest(
+                ctx, "@cf/stabilityai/stable-diffusion-xl-base-1.0", "a cat", 512, 512, "req-2"));
+    assertThat(new String(png.imageBytes(), StandardCharsets.UTF_8)).isEqualTo("PNGDATA");
+    assertThat(png.mimeType()).isEqualTo("image/png");
+
+    ImageGenerationProvider.ImageGenerationResult flux =
+        adapter.generate(
+            new ImageGenerationProvider.ImageGenerationRequest(
+                ctx, "@cf/black-forest-labs/flux-1-schnell", "a dog", 0, 0, "req-3"));
+    assertThat(new String(flux.imageBytes(), StandardCharsets.UTF_8)).isEqualTo("hello");
+    assertThat(flux.mimeType()).isEqualTo("image/png");
+
+    CredentialContext placeholder =
+        new CredentialContext(
+            URI.create("https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai"),
+            "test-key-12345678",
+            5);
+    assertThat(adapter.validate(placeholder).status()).isEqualTo(ValidationStatus.INVALID);
+    assertThat(adapter.validate(placeholder).detail()).contains("account id");
+    assertThat(adapter.health(placeholder).status()).isEqualTo(HealthStatus.DOWN);
+  }
+
+  @Test
+  void elevenLabsValidationFallsBackToModelsForScopedKeys() {
+    server.stubFor(
+        get(urlPathEqualTo("/el/v1/user"))
+            .withHeader("xi-api-key", equalTo("test-key-12345678"))
+            .willReturn(
+                aResponse()
+                    .withStatus(401)
+                    .withBody("{\"detail\":{\"status\":\"missing_permissions\"}}")));
+    server.stubFor(
+        get(urlPathEqualTo("/el/v1/models"))
+            .withHeader("xi-api-key", equalTo("test-key-12345678"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(fixture("elevenlabs-models.json"))));
+
+    ElevenLabsProviderAdapter adapter = new ElevenLabsProviderAdapter(TRANSPORT);
+    CredentialContext ctx = context("/el/v1");
+    var scoped = adapter.validate(ctx);
+    assertThat(scoped.status()).isEqualTo(ValidationStatus.VALID);
+    assertThat(scoped.detail()).contains("models endpoint").contains("user_read");
+    assertThat(adapter.health(ctx).status()).isEqualTo(HealthStatus.HEALTHY);
+
+    server.resetAll();
+    server.stubFor(get(urlPathEqualTo("/el/v1/user")).willReturn(aResponse().withStatus(401)));
+    server.stubFor(get(urlPathEqualTo("/el/v1/models")).willReturn(aResponse().withStatus(401)));
+    var rejected = adapter.validate(ctx);
+    assertThat(rejected.status()).isEqualTo(ValidationStatus.INVALID);
+    assertThat(rejected.detail()).contains("/user").contains("/models").contains("scopes");
+    assertThat(adapter.health(ctx).status()).isEqualTo(HealthStatus.DOWN);
   }
 }

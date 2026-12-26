@@ -8,6 +8,7 @@ import com.yippilo.studio.domain.provider.HealthStatus;
 import com.yippilo.studio.domain.provider.Provider;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -33,6 +34,21 @@ public class JdbcProviderRepository implements ProviderRepository {
   @Override
   public List<Provider> findAll() {
     return jdbc.sql("SELECT " + COLUMNS + " FROM ai_providers ORDER BY provider_name, id")
+        .query(this::map)
+        .list();
+  }
+
+  @Override
+  public List<Provider> findAllForWorkspace(UUID workspaceId) {
+    return jdbc.sql(
+            "SELECT p."
+                + COLUMNS.replace(", ", ", p.")
+                + " FROM ai_providers p"
+                + " WHERE NOT EXISTS ("
+                + " SELECT 1 FROM provider_catalog_removals r"
+                + " WHERE r.workspace_id = ? AND r.provider_code = p.provider_code"
+                + ") ORDER BY p.provider_name, p.id")
+        .param(workspaceId)
         .query(this::map)
         .list();
   }
@@ -109,6 +125,42 @@ public class JdbcProviderRepository implements ProviderRepository {
             JsonCodec.toDb(provider.healthCheckedAt()),
             provider.healthDetail(),
             provider.id())
+        .update();
+  }
+
+  @Override
+  public boolean deleteById(UUID id) {
+    return jdbc.sql("DELETE FROM ai_providers WHERE id = ?").param(id).update() > 0;
+  }
+
+  @Override
+  public boolean existsRemoval(UUID workspaceId, String providerCode) {
+    return Boolean.TRUE.equals(
+        jdbc.sql(
+                "SELECT EXISTS (SELECT 1 FROM provider_catalog_removals"
+                    + " WHERE workspace_id = ? AND provider_code = ?)")
+            .params(workspaceId, providerCode)
+            .query(Boolean.class)
+            .single());
+  }
+
+  @Override
+  public void recordRemoval(UUID workspaceId, String providerCode, Instant now) {
+    jdbc.sql(
+            "INSERT INTO provider_catalog_removals (workspace_id, provider_code, removed_at)"
+                + " VALUES (?, ?, ?::timestamptz)"
+                + " ON CONFLICT (workspace_id, provider_code)"
+                + " DO UPDATE SET removed_at = EXCLUDED.removed_at")
+        .params(workspaceId, providerCode, JsonCodec.toDb(now))
+        .update();
+  }
+
+  @Override
+  public void clearRemoval(UUID workspaceId, String providerCode) {
+    jdbc.sql(
+            "DELETE FROM provider_catalog_removals"
+                + " WHERE workspace_id = ? AND provider_code = ?")
+        .params(workspaceId, providerCode)
         .update();
   }
 

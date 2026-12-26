@@ -1,5 +1,7 @@
 package com.yippilo.studio.application.provider;
 
+import com.yippilo.studio.application.provider.ai.ProviderAdapter;
+import com.yippilo.studio.application.provider.ai.ProviderAdapterRegistry;
 import com.yippilo.studio.application.provider.port.CredentialRepository;
 import com.yippilo.studio.application.provider.port.ModelRepository;
 import com.yippilo.studio.application.provider.port.ProviderRepository;
@@ -9,6 +11,7 @@ import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.workspace.WorkspaceService;
+import com.yippilo.studio.domain.provider.CapabilitiesSource;
 import com.yippilo.studio.domain.provider.Capability;
 import com.yippilo.studio.domain.provider.Provider;
 import com.yippilo.studio.domain.provider.ProviderModel;
@@ -49,6 +52,7 @@ public final class ModelRoutingService {
   private final ModelRepository modelRepository;
   private final ProviderRepository providerRepository;
   private final CredentialRepository credentialRepository;
+  private final ProviderAdapterRegistry adapterRegistry;
   private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
@@ -59,6 +63,7 @@ public final class ModelRoutingService {
       ModelRepository modelRepository,
       ProviderRepository providerRepository,
       CredentialRepository credentialRepository,
+      ProviderAdapterRegistry adapterRegistry,
       WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
@@ -67,10 +72,20 @@ public final class ModelRoutingService {
     this.modelRepository = modelRepository;
     this.providerRepository = providerRepository;
     this.credentialRepository = credentialRepository;
+    this.adapterRegistry = adapterRegistry;
     this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.clock = clock;
+  }
+
+  private ProviderAdapter requireAdapter(Provider provider) {
+    return adapterRegistry
+        .find(provider.providerCode())
+        .orElseThrow(() ->
+            ApplicationException.providerUnavailable(
+                "PROVIDER_ADAPTER_NOT_FOUND",
+                "No adapter is registered for provider code " + provider.providerCode() + "."));
   }
 
   public List<ProviderModel> listModels() {
@@ -97,6 +112,68 @@ public final class ModelRoutingService {
               Map.of("enabled", enabled, "externalModelId", model.externalModelId())));
     });
     return model.withEnabled(enabled);
+  }
+
+  /**
+   * Operator override of a model's capabilities (FR-AI-006). The provider adapter's discovery
+   * heuristic only claims what the provider listing states; an admin may explicitly tag a model
+   * (for example a vision-capable Gemini model that can also generate images). The capability must
+   * be one the owning provider adapter actually implements.
+   */
+  public ProviderModel setModelCapabilities(
+      UUID actorUserId, UUID workspaceId, UUID modelId, List<Capability> requested) {
+    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
+    ProviderModel model =
+        modelRepository
+            .findById(modelId)
+            .orElseThrow(
+                () -> ApplicationException.notFound("MODEL_NOT_FOUND", "Model not found."));
+    Provider provider =
+        providerRepository
+            .findById(model.providerId())
+            .orElseThrow(
+                () -> ApplicationException.notFound("PROVIDER_NOT_FOUND", "Provider not found."));
+    ProviderAdapter adapter = requireAdapter(provider);
+    if (requested == null || requested.isEmpty()) {
+      throw ApplicationException.validation(
+          "INVALID_CAPABILITIES", "At least one capability is required.");
+    }
+    List<Capability> distinct = requested.stream().distinct().toList();
+    List<Capability> unsupported =
+        distinct.stream()
+            .filter(capability -> !adapter.supportedCapabilities().contains(capability))
+            .toList();
+    if (!unsupported.isEmpty()) {
+      throw ApplicationException.validation(
+          "UNSUPPORTED_CAPABILITY",
+          "Provider " + provider.providerCode() + " does not support: " + unsupported);
+    }
+    Capability primary = distinct.contains(model.modelType()) ? model.modelType() : distinct.get(0);
+    transactions.inTransaction(() -> {
+      modelRepository.updateCapabilities(modelId, primary, distinct, clock.instant());
+      auditPort.record(
+          new AuditEntry(
+              workspaceId,
+              actorUserId,
+              "MODEL_CAPABILITIES_UPDATED",
+              "provider_model",
+              modelId.toString(),
+              Map.of(
+                  "externalModelId", model.externalModelId(),
+                  "capabilities", distinct.stream().map(Enum::name).toList())));
+    });
+    return new ProviderModel(
+        model.id(),
+        model.providerId(),
+        model.externalModelId(),
+        model.displayName(),
+        primary,
+        distinct,
+        CapabilitiesSource.CONFIGURED,
+        model.pricing(),
+        model.enabled(),
+        model.latencyMs(),
+        model.discoveredAt());
   }
 
   public List<TaskMapping> listMappings(UUID workspaceId) {

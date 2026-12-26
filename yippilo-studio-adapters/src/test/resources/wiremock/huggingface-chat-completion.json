@@ -1,0 +1,12 @@
+{
+  "id": "chatcmpl-hf-router",
+  "object": "chat.completion",
+  "choices": [
+    {
+      "index": 0,
+      "message": { "role": "assistant", "content": "Hello from the HF router" },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": { "prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13 }
+}

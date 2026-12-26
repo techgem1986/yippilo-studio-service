@@ -398,6 +398,14 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Provider' }
         '400': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [Providers]
+      summary: Deregister/delete a provider; removes its catalog entry, models and the active workspace's credentials/routes (ADMIN)
+      responses:
+        '204': { description: Deleted }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
   /api/v1/providers/{id}/models/discover:
     post:
       tags: [Providers]
@@ -501,6 +509,15 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ToggleRequest' } } } }
       responses:
         '200': { description: Updated model, content: { application/json: { schema: { $ref: '#/components/schemas/ProviderModel' } } } }
+  /api/v1/models/{id}/capabilities:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    put:
+      tags: [Providers]
+      summary: Override a model's capabilities (must be supported by the owning provider adapter)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CapabilitiesRequest' } } } }
+      responses:
+        '200': { description: Updated model, content: { application/json: { schema: { $ref: '#/components/schemas/ProviderModel' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
   /api/v1/models/task-mapping:
     get:
       tags: [Providers]
@@ -1283,6 +1300,11 @@ components:
       type: object
       required: [enabled]
       properties: { enabled: { type: boolean } }
+    CapabilitiesRequest:
+      type: object
+      required: [capabilities]
+      properties:
+        capabilities: { type: array, minItems: 1, items: { type: string, enum: [TEXT, IMAGE, VIDEO, SPEECH, TRANSCRIBE, MUSIC] } }
     Credential:
       type: object
       properties:
@@ -1294,6 +1316,7 @@ components:
         maskedSecret: { type: string, description: Never the full secret }
         encryptionKeyVersion: { type: string }
         validationStatus: { type: string, enum: [VALID, INVALID, UNVALIDATED] }
+        validationDetail: { type: string, nullable: true, description: Transient detail of the last validation attempt; never contains secrets }
         lastValidatedAt: { type: string, format: date-time, nullable: true }
         enabled: { type: boolean }
         monthlyBudgetUsd: { type: number }

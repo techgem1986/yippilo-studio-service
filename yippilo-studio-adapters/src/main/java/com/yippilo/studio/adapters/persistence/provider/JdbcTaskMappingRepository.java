@@ -60,6 +60,35 @@ public class JdbcTaskMappingRepository implements TaskMappingRepository {
         .update();
   }
 
+  @Override
+  public boolean existsOutsideWorkspaceForProvider(UUID providerId, UUID workspaceId) {
+    return Boolean.TRUE.equals(
+        jdbc.sql(
+                "SELECT EXISTS (SELECT 1 FROM task_model_mappings m"
+                    + " LEFT JOIN provider_models primary_model ON primary_model.id = m.model_id"
+                    + " LEFT JOIN provider_models fallback_model ON fallback_model.id = m.fallback_model_id"
+                    + " WHERE m.workspace_id <> ?"
+                    + " AND (primary_model.provider_id = ? OR fallback_model.provider_id = ?))")
+            .params(workspaceId, providerId, providerId)
+            .query(Boolean.class)
+            .single());
+  }
+
+  @Override
+  public int clearForWorkspaceAndProvider(UUID workspaceId, UUID providerId) {
+    return jdbc.sql(
+            "UPDATE task_model_mappings m"
+                + " SET model_id = NULL, fallback_model_id = NULL, updated_at = now()"
+                + " WHERE m.workspace_id = ?"
+                + " AND EXISTS ("
+                + " SELECT 1 FROM provider_models pm"
+                + " WHERE pm.provider_id = ?"
+                + " AND (pm.id = m.model_id OR pm.id = m.fallback_model_id)"
+                + ")")
+        .params(workspaceId, providerId)
+        .update();
+  }
+
   private TaskMapping map(ResultSet rs, int rowNum) throws SQLException {
     UUID modelId = rs.getObject("model_id", UUID.class);
     UUID fallbackId = rs.getObject("fallback_model_id", UUID.class);

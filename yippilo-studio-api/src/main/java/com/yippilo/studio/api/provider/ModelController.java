@@ -1,11 +1,13 @@
 package com.yippilo.studio.api.provider;
 
+import static com.yippilo.studio.api.provider.ProviderDtos.CapabilitiesRequest;
 import static com.yippilo.studio.api.provider.ProviderDtos.ProviderModelResponse;
 import static com.yippilo.studio.api.provider.ProviderDtos.TaskMappingRequest;
 import static com.yippilo.studio.api.provider.ProviderDtos.TaskMappingResponse;
 import static com.yippilo.studio.api.provider.ProviderDtos.ToggleRequest;
 
-import com.yippilo.studio.api.provider.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.WorkspaceContextResolver;
+import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
 import com.yippilo.studio.application.provider.ModelRoutingService;
 import com.yippilo.studio.application.provider.ModelRoutingService.TaskMappingCommand;
 import io.swagger.v3.oas.annotations.Operation;
@@ -55,6 +57,32 @@ public class ModelController {
     return ProviderModelResponse.from(
         routingService.setModelEnabled(
             context.userId(), context.workspaceId(), id, body.enabled()));
+  }
+
+  @PutMapping("/{id}/capabilities")
+  @Operation(
+      summary = "Override a model's capabilities (must be supported by the provider adapter)")
+  public ProviderModelResponse setCapabilities(
+      @PathVariable UUID id,
+      @Valid @RequestBody CapabilitiesRequest body,
+      Authentication authentication,
+      HttpServletRequest request) {
+    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    java.util.List<com.yippilo.studio.domain.provider.Capability> capabilities =
+        new java.util.ArrayList<>();
+    for (String raw : body.capabilities()) {
+      try {
+        capabilities.add(
+            com.yippilo.studio.domain.provider.Capability.valueOf(
+                raw.trim().toUpperCase(java.util.Locale.ROOT)));
+      } catch (RuntimeException exception) {
+        throw com.yippilo.studio.application.shared.ApplicationException.validation(
+            "INVALID_CAPABILITY", "Unknown capability: " + raw);
+      }
+    }
+    return ProviderModelResponse.from(
+        routingService.setModelCapabilities(
+            context.userId(), context.workspaceId(), id, capabilities));
   }
 
   @GetMapping("/task-mapping")

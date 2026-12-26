@@ -20,4 +20,11 @@ public interface ModelRepository {
   void upsertDiscovered(UUID providerId, List<ProviderModel> models);
 
   void updateEnabled(UUID id, boolean enabled, java.time.Instant now);
+
+  /** Replaces a model's capabilities and primary type (operator capability override). */
+  void updateCapabilities(
+      UUID id,
+      com.yippilo.studio.domain.provider.Capability modelType,
+      List<com.yippilo.studio.domain.provider.Capability> capabilities,
+      java.time.Instant now);
 }

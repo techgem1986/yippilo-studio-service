@@ -103,6 +103,24 @@ public record Provider(
         createdAt);
   }
 
+  public Provider withProviderName(String newProviderName) {
+    return new Provider(
+        id,
+        providerCode,
+        newProviderName,
+        vendor,
+        baseUrl,
+        authType,
+        enabled,
+        customEndpoint,
+        supportedCapabilities,
+        health,
+        healthLatencyMs,
+        healthCheckedAt,
+        healthDetail,
+        createdAt);
+  }
+
   public Provider withEnabled(boolean newEnabled) {
     return new Provider(
         id,

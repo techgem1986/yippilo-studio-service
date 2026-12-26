@@ -15,6 +15,7 @@ import com.yippilo.studio.application.provider.port.ModelRepository;
 import com.yippilo.studio.application.provider.port.ProviderRepository;
 import com.yippilo.studio.application.provider.port.SecretCipher;
 import com.yippilo.studio.application.provider.port.SecretCipherUnavailableException;
+import com.yippilo.studio.application.provider.port.TaskMappingRepository;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.ErrorCategory;
 import com.yippilo.studio.application.shared.SecretMasker;
@@ -83,6 +84,7 @@ public final class ProviderHubService {
   private final ProviderRepository providerRepository;
   private final CredentialRepository credentialRepository;
   private final ModelRepository modelRepository;
+  private final TaskMappingRepository taskMappingRepository;
   private final BalanceSnapshotRepository balanceSnapshotRepository;
   private final BudgetRepository budgetRepository;
   private final BudgetService budgetService;
@@ -99,6 +101,7 @@ public final class ProviderHubService {
       ProviderRepository providerRepository,
       CredentialRepository credentialRepository,
       ModelRepository modelRepository,
+      TaskMappingRepository taskMappingRepository,
       BalanceSnapshotRepository balanceSnapshotRepository,
       BudgetRepository budgetRepository,
       BudgetService budgetService,
@@ -113,6 +116,7 @@ public final class ProviderHubService {
     this.providerRepository = providerRepository;
     this.credentialRepository = credentialRepository;
     this.modelRepository = modelRepository;
+    this.taskMappingRepository = taskMappingRepository;
     this.balanceSnapshotRepository = balanceSnapshotRepository;
     this.budgetRepository = budgetRepository;
     this.budgetService = budgetService;
@@ -171,8 +175,8 @@ public final class ProviderHubService {
     return inserted;
   }
 
-  public List<Provider> listProviders() {
-    return providerRepository.findAll();
+  public List<Provider> listProviders(UUID workspaceId) {
+    return providerRepository.findAllForWorkspace(workspaceId);
   }
 
   public Provider getProvider(UUID providerId) {
@@ -233,12 +237,35 @@ public final class ProviderHubService {
       throw ApplicationException.validation("INVALID_PROVIDER", exception.getMessage());
     }
     endpointGuard.validateRegistration(toUri(provider.baseUrl()));
-    if (providerRepository.existsByCode(code)) {
+    Optional<Provider> existing = providerRepository.findByCode(code);
+    if (existing.isPresent()) {
+      Provider current = existing.get();
+      if (!current.customEndpoint()
+          && !adapter.customEndpoint()
+          && providerRepository.existsRemoval(workspaceId, code)) {
+        transactions.inTransaction(() -> {
+          providerRepository.clearRemoval(workspaceId, code);
+          providerRepository.update(
+              current
+                  .withProviderName(command.providerName())
+                  .withBaseUrl(baseUrl, clock.instant()));
+          auditPort.record(
+              new AuditEntry(
+                  workspaceId,
+                  actorUserId,
+                  "PROVIDER_RESTORED",
+                  "provider",
+                  current.id().toString(),
+                  Map.of("providerCode", code)));
+        });
+        return providerRepository.findById(current.id()).orElse(current);
+      }
       throw ApplicationException.conflict(
           "PROVIDER_CODE_EXISTS", "A provider with code '" + code + "' already exists.");
     }
     transactions.inTransaction(() -> {
       providerRepository.insert(provider);
+      providerRepository.clearRemoval(workspaceId, provider.providerCode());
       auditPort.record(
           new AuditEntry(
               workspaceId,
@@ -286,6 +313,52 @@ public final class ProviderHubService {
       });
     }
     return toPersist;
+  }
+
+  /**
+   * Deregisters/deletes a provider (FR-AI-001). The caller must be a workspace ADMIN. Deletion is
+   * refused while other workspaces still hold credentials or task routes that reference its models,
+   * because the provider catalog and its models are shared. Removing the active workspace's
+   * credentials and its task routes (FK SET NULL) is expected and confirmed by the caller. Built-in
+   * provider codes are tombstoned so startup seeding does not recreate them until re-registered.
+   */
+  public void deleteProvider(UUID actorUserId, UUID workspaceId, UUID providerId) {
+    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
+    Provider provider = getProvider(providerId);
+    if (credentialRepository.existsForProviderOutsideWorkspace(providerId, workspaceId)) {
+      throw ApplicationException.conflict(
+          "PROVIDER_IN_USE",
+          "This provider still has credentials in another workspace; remove them before deleting it.");
+    }
+    if (taskMappingRepository.existsOutsideWorkspaceForProvider(providerId, workspaceId)) {
+      throw ApplicationException.conflict(
+          "PROVIDER_IN_USE",
+          "This provider's models are routed in another workspace; update those routes before deleting it.");
+    }
+    boolean builtInCatalogEntry =
+        adapterRegistry
+            .find(provider.providerCode())
+            .map(adapter -> !adapter.customEndpoint())
+            .orElse(false);
+    transactions.inTransaction(() -> {
+      if (builtInCatalogEntry) {
+        credentialRepository.deleteByWorkspaceAndProvider(workspaceId, providerId);
+        taskMappingRepository.clearForWorkspaceAndProvider(workspaceId, providerId);
+        providerRepository.recordRemoval(workspaceId, provider.providerCode(), clock.instant());
+      } else {
+        providerRepository.deleteById(providerId);
+      }
+      auditPort.record(
+          new AuditEntry(
+              workspaceId,
+              actorUserId,
+              "PROVIDER_DELETED",
+              "provider",
+              providerId.toString(),
+              Map.of(
+                  "providerCode", provider.providerCode(),
+                  "customEndpoint", provider.customEndpoint())));
+    });
   }
 
   public ModelDiscoveryResult discoverModels(UUID actorUserId, UUID workspaceId, UUID providerId) {
@@ -525,7 +598,7 @@ public final class ProviderHubService {
               credentialId.toString(),
               Map.of("validationStatus", status.name())));
     });
-    return toView(updated);
+    return toView(updated, result.detail());
   }
 
   public void deleteCredential(UUID actorUserId, UUID workspaceId, UUID credentialId) {
@@ -579,13 +652,17 @@ public final class ProviderHubService {
   }
 
   private CredentialView toView(ProviderCredential credential) {
+    return toView(credential, null);
+  }
+
+  private CredentialView toView(ProviderCredential credential, String validationDetail) {
     BigDecimal monthlyBudget =
         budgetService
             .credentialMonthlyBudget(credential.workspaceId(), credential.id())
             .map(com.yippilo.studio.domain.provider.BudgetLimit::amount)
             .orElse(BigDecimal.ZERO);
     BigDecimal spent = budgetService.credentialSpentThisMonth(credential.id());
-    return new CredentialView(credential, monthlyBudget, spent);
+    return new CredentialView(credential, monthlyBudget, spent, validationDetail);
   }
 
   private ProviderAdapter requireAdapter(Provider provider) {
