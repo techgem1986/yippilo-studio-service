@@ -169,6 +169,16 @@ public class JdbcBackgroundJobRepository implements BackgroundJobRepository {
         .update();
   }
 
+  @Override
+  public boolean updateEntityId(UUID id, UUID entityId, Instant now) {
+    return jdbc.sql(
+                "UPDATE background_jobs SET entity_id = ?::uuid, updated_at = ?::timestamptz"
+                    + " WHERE id = ?")
+            .params(entityId, JsonCodec.toDb(now), id)
+            .update()
+        > 0;
+  }
+
   private BackgroundJob map(ResultSet rs, int rowNum) throws SQLException {
     return new BackgroundJob(
         rs.getObject("id", UUID.class),

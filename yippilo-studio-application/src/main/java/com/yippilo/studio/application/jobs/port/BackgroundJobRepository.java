@@ -35,4 +35,7 @@ public interface BackgroundJobRepository {
    * reclaimed (recoverable state after a worker/API crash). Returns the number of recovered jobs.
    */
   int failStaleRunning(Instant olderThan, String errorDetail, Instant now);
+
+  /** Updates the job's entity reference (e.g. to the newest render attempt on retry). */
+  boolean updateEntityId(UUID id, UUID entityId, Instant now);
 }

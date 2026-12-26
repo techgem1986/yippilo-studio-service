@@ -172,6 +172,19 @@ public final class JobService {
     return jobRepository.failStaleRunning(olderThan, code, clock.instant());
   }
 
+  /** Points a claimed job at its latest entity (for example a new render attempt on retry). */
+  public BackgroundJob reassignEntity(UUID jobId, UUID entityId) {
+    if (jobId == null || entityId == null) {
+      throw ApplicationException.validation(
+          "INVALID_JOB", "Job id and entity id are required to reassign a job.");
+    }
+    Instant now = clock.instant();
+    if (!jobRepository.updateEntityId(jobId, entityId, now)) {
+      throw ApplicationException.notFound("JOB_NOT_FOUND", "Job not found.");
+    }
+    return reload(jobId);
+  }
+
   private BackgroundJob reload(UUID jobId) {
     return jobRepository
         .findById(jobId)

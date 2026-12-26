@@ -25,6 +25,9 @@ public interface ObjectStoragePort {
    */
   byte[] get(String objectKey);
 
+  /** Opens a streaming read of the object; the caller closes the stream. */
+  InputStream openStream(String objectKey);
+
   /** Creates a short-lived presigned GET URL for the object. */
   URI presignedGetUrl(String objectKey, Duration ttl);
 

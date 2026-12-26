@@ -124,6 +124,18 @@ public class S3ObjectStorageAdapter implements ObjectStoragePort {
   }
 
   @Override
+  public InputStream openStream(String objectKey) {
+    requireKey(objectKey);
+    try {
+      return client.getObject(GetObjectRequest.builder().bucket(bucket).key(objectKey).build());
+    } catch (NoSuchKeyException exception) {
+      throw new ObjectStorageException("Object not found in object storage.", exception);
+    } catch (SdkException exception) {
+      throw new ObjectStorageException("Failed to open the object stream.", exception);
+    }
+  }
+
+  @Override
   public URI presignedGetUrl(String objectKey, Duration ttl) {
     requireKey(objectKey);
     Duration effectiveTtl =

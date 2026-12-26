@@ -130,6 +130,9 @@ yippilo:
     ffmpeg-path: ${FFMPEG_PATH:ffmpeg}
     ffprobe-path: ${FFPROBE_PATH:ffprobe}
     max-concurrent: ${RENDER_MAX_CONCURRENT:2}
+    timeout: ${RENDER_TIMEOUT:10m}
+    # Scratch directory for per-render inputs; empty uses the JVM temp directory.
+    work-dir: ${RENDER_WORK_DIR:}
 
 logging:
   pattern:

@@ -37,7 +37,7 @@ ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/app/app.jar"]
 
 FROM eclipse-temurin:25-jre AS worker-runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ffmpeg \
+    && apt-get install -y --no-install-recommends curl ffmpeg fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 RUN useradd --system --uid 10001 --create-home yippilo && mkdir -p /work && chown yippilo /work

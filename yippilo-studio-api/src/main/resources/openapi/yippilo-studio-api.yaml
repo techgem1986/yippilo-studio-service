@@ -827,6 +827,12 @@ paths:
       tags: [Videos]
       summary: Download the latest successful MP4 (FR-VID-012)
       responses: { '200': { description: MP4 stream, content: { video/mp4: {} } }, '404': { $ref: '#/components/responses/Problem' } }
+  /api/v1/videos/{id}/thumbnail:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Videos]
+      summary: Latest successful render thumbnail (workspace-protected)
+      responses: { '200': { description: JPEG thumbnail, content: { image/jpeg: {} } }, '404': { $ref: '#/components/responses/Problem' } }
   /api/v1/social/accounts:
     get:
       tags: [Social]
@@ -1564,6 +1570,7 @@ components:
         scenes: { type: array, items: { $ref: '#/components/schemas/VideoScene' } }
         renders: { type: array, items: { $ref: '#/components/schemas/RenderRecord' } }
         musicTrackId: { type: string, format: uuid, nullable: true }
+        narrationTrackId: { type: string, format: uuid, nullable: true }
         subtitleStyle: { type: string, enum: [CAPTION_BLOCK, WORD_BY_WORD] }
         brandWatermark: { type: boolean }
         createdAt: { type: string, format: date-time }
@@ -1594,7 +1601,7 @@ components:
       properties: { scriptId: { type: string, format: uuid }, title: { type: string } }
     UpdateVideoRequest:
       type: object
-      properties: { title: { type: string }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string, enum: ['720p', '1080p'] }, fps: { type: integer, enum: [24, 30] }, subtitleStyle: { type: string }, brandWatermark: { type: boolean }, musicTrackId: { type: string, format: uuid, nullable: true } }
+      properties: { title: { type: string }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string, enum: ['720p', '1080p'] }, fps: { type: integer, enum: [24, 30] }, subtitleStyle: { type: string }, brandWatermark: { type: boolean }, musicTrackId: { type: string, format: uuid, nullable: true }, clearMusicTrack: { type: boolean }, narrationTrackId: { type: string, format: uuid, nullable: true }, clearNarrationTrack: { type: boolean } }
     AddSceneRequest:
       type: object
       required: [assetId]
@@ -1611,7 +1618,7 @@ components:
       properties: { quality: { type: string, enum: [DRAFT, STANDARD, HIGH], default: STANDARD }, idempotencyKey: { type: string } }
     RenderRecord:
       type: object
-      properties: { id: { type: string, format: uuid }, version: { type: integer }, status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED] }, resolution: { type: string }, durationSeconds: { type: number }, sizeMb: { type: number }, format: { type: string }, quality: { type: string }, renderer: { type: string, enum: [FFMPEG] }, failedReason: { type: string, nullable: true }, createdAt: { type: string, format: date-time } }
+      properties: { id: { type: string, format: uuid }, version: { type: integer }, status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED] }, manifestRevision: { type: integer }, quality: { type: string, enum: [DRAFT, STANDARD, HIGH] }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string }, durationSeconds: { type: number, nullable: true }, sizeBytes: { type: integer, format: int64, nullable: true }, sizeMb: { type: number, nullable: true }, format: { type: string }, fps: { type: integer }, renderer: { type: string, enum: [FFMPEG] }, jobId: { type: string, format: uuid, nullable: true }, retriedFromRenderId: { type: string, format: uuid, nullable: true }, outputAvailable: { type: boolean }, thumbnailAvailable: { type: boolean }, failedReason: { type: string, nullable: true }, startedAt: { type: string, format: date-time, nullable: true }, finishedAt: { type: string, format: date-time, nullable: true }, createdAt: { type: string, format: date-time } }
     SocialAccount:
       type: object
       properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, externalAccountId: { type: string }, accountName: { type: string }, accountType: { type: string }, authorizationStatus: { type: string, enum: [CONNECTED, EXPIRED, PENDING, REVOKED] }, tokenExpiresAt: { type: string, format: date-time, nullable: true }, scopes: { type: array, items: { type: string } }, createdAt: { type: string, format: date-time } }

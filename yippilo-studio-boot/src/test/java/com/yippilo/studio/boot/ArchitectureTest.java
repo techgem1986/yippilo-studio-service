@@ -34,7 +34,10 @@ class ArchitectureTest {
           .should()
           .dependOnClassesThat()
           .resideOutsideOfPackages(
-              "java..", "com.yippilo.studio.domain..", "com.yippilo.studio.application..");
+              "java..",
+              "javax.imageio..",
+              "com.yippilo.studio.domain..",
+              "com.yippilo.studio.application..");
 
   @ArchTest
   static final ArchRule adaptersDoNotDependOnTransportOrRuntime =
