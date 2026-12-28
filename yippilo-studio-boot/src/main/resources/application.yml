@@ -31,6 +31,9 @@ spring:
     listener:
       simple:
         prefetch: ${RABBITMQ_PREFETCH:4}
+        # A failed delivery is never requeued endlessly; the domain job records the failure and
+        # the explicit retry endpoints decide whether a retry is safe (FR-AUTO-011).
+        default-requeue-rejected: false
   main:
     banner-mode: "off"
 
@@ -133,6 +136,34 @@ yippilo:
     timeout: ${RENDER_TIMEOUT:10m}
     # Scratch directory for per-render inputs; empty uses the JVM temp directory.
     work-dir: ${RENDER_WORK_DIR:}
+  social:
+    frontend-base-url: ${YIPPILO_FRONTEND_BASE_URL:http://localhost:3000}
+    oauth-callback-base-url: ${YIPPILO_OAUTH_CALLBACK_BASE_URL:http://localhost:8080}
+    relay-base-url: ${YIPPILO_SOCIAL_RELAY_BASE_URL:}
+    publish-poll-interval-ms: ${YIPPILO_PUBLISH_POLL_INTERVAL_MS:30000}
+    google:
+      auth-base-url: ${YIPPILO_SOCIAL_GOOGLE_AUTH_BASE_URL:https://accounts.google.com}
+      token-base-url: ${YIPPILO_SOCIAL_GOOGLE_TOKEN_BASE_URL:https://oauth2.googleapis.com}
+      api-base-url: ${YIPPILO_SOCIAL_GOOGLE_API_BASE_URL:https://www.googleapis.com}
+      client-id: ${YIPPILO_SOCIAL_GOOGLE_CLIENT_ID:}
+      client-secret: ${YIPPILO_SOCIAL_GOOGLE_CLIENT_SECRET:}
+    meta:
+      auth-base-url: ${YIPPILO_SOCIAL_META_AUTH_BASE_URL:https://www.facebook.com}
+      graph-base-url: ${YIPPILO_SOCIAL_META_GRAPH_BASE_URL:https://graph.facebook.com}
+      api-version: ${YIPPILO_SOCIAL_META_API_VERSION:v23.0}
+      client-id: ${YIPPILO_SOCIAL_META_CLIENT_ID:}
+      client-secret: ${YIPPILO_SOCIAL_META_CLIENT_SECRET:}
+    instagram:
+      status-polls: ${YIPPILO_SOCIAL_INSTAGRAM_STATUS_POLLS:10}
+      poll-delay-ms: ${YIPPILO_SOCIAL_INSTAGRAM_POLL_DELAY_MS:2000}
+  automation:
+    # Due-work scan interval for the worker/local role (api/test roles never poll).
+    poll-interval-ms: ${YIPPILO_AUTOMATION_POLL_INTERVAL_MS:30000}
+    # How long a run waits for its render job before failing with RENDERING timeout.
+    render-timeout-ms: ${YIPPILO_AUTOMATION_RENDER_TIMEOUT_MS:600000}
+    render-poll-interval-ms: ${YIPPILO_AUTOMATION_RENDER_POLL_INTERVAL_MS:1000}
+    # Runs left RUNNING longer than this are failed at startup (restart recovery).
+    stale-run-threshold: ${YIPPILO_AUTOMATION_STALE_RUN_THRESHOLD:1h}
 
 logging:
   pattern:

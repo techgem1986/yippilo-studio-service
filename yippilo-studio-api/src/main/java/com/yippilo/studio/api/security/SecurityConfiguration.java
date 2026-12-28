@@ -4,6 +4,7 @@ import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -14,6 +15,7 @@ import org.springframework.security.web.context.HttpSessionSecurityContextReposi
 import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.header.HeaderWriter;
 
 /**
  * Web security for the API: database-backed sessions in HttpOnly cookies, cookie-based CSRF for SPA
@@ -32,6 +34,17 @@ public class SecurityConfiguration {
             csrf.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
                 .csrfTokenRequestHandler(csrfRequestHandler)
                 .ignoringRequestMatchers("/actuator/**"))
+        .headers(headers ->
+            headers
+                .contentTypeOptions(Customizer.withDefaults())
+                .frameOptions(frame -> frame.deny())
+                .cacheControl(Customizer.withDefaults())
+                .addHeaderWriter(
+                    (request, response) -> response.setHeader("Referrer-Policy", "no-referrer"))
+                .addHeaderWriter((request, response) ->
+                    response.setHeader(
+                        "Permissions-Policy", "camera=(), microphone=(), geolocation=()"))
+                .addHeaderWriter(apiContentSecurityPolicy()))
         .securityContext(context -> context.securityContextRepository(securityContextRepository))
         .authorizeHttpRequests(authorize ->
             authorize
@@ -44,7 +57,11 @@ public class SecurityConfiguration {
                     "/swagger-ui/**",
                     "/swagger-ui.html")
                 .permitAll()
-                .requestMatchers(HttpMethod.GET, "/api/v1/system/info", "/api/v1/auth/session")
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/api/v1/system/info",
+                    "/api/v1/auth/session",
+                    "/api/v1/social/*/callback")
                 .permitAll()
                 .requestMatchers(
                     HttpMethod.POST,
@@ -70,6 +87,21 @@ public class SecurityConfiguration {
   @Bean
   public SecurityContextRepository securityContextRepository() {
     return new HttpSessionSecurityContextRepository();
+  }
+
+  /**
+   * Strict CSP for API responses (documents and API JSON never load resources). The Swagger UI
+   * documentation endpoints keep their own policy so the reference page stays usable.
+   */
+  static HeaderWriter apiContentSecurityPolicy() {
+    return (request, response) -> {
+      String path = request.getRequestURI() == null ? "" : request.getRequestURI();
+      if (path.startsWith("/swagger-ui") || path.startsWith("/v3/api-docs")) {
+        return;
+      }
+      response.setHeader(
+          "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+    };
   }
 
   @Bean

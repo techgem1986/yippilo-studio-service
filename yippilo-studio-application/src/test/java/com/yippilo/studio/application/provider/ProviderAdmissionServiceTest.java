@@ -79,6 +79,7 @@ class ProviderAdmissionServiceTest {
             usageRepository,
             budgetRepository,
             gateway,
+            null,
             new ProviderLimits(1000, 500, Duration.ZERO),
             () -> new UUID(0, counter.incrementAndGet()),
             Clock.fixed(NOW, ZoneOffset.UTC),

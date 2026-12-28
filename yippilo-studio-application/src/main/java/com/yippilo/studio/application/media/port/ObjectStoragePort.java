@@ -34,5 +34,11 @@ public interface ObjectStoragePort {
   /** Deletes the object; deleting a missing object is not an error. */
   void delete(String objectKey);
 
+  /**
+   * Deletes every object whose key starts with the prefix (workspace/media cleanup). Deleting a
+   * prefix with no objects is not an error. Returns the number of objects removed.
+   */
+  int deletePrefix(String prefix);
+
   boolean exists(String objectKey);
 }

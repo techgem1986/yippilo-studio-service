@@ -21,3 +21,6 @@ data/
 # Logs and temporary files
 *.log
 *.tmp
+
+# Local backups (contain secrets and data; never commit)
+backups/

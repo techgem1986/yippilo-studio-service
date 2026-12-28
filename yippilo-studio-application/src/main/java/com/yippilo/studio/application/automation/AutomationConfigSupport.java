@@ -1,0 +1,116 @@
+package com.yippilo.studio.application.automation;
+
+import com.yippilo.studio.application.shared.ApplicationException;
+import com.yippilo.studio.domain.automation.AutomationApprovalMode;
+import com.yippilo.studio.domain.automation.AutomationConfig;
+import com.yippilo.studio.domain.automation.AutomationFrequency;
+import com.yippilo.studio.domain.automation.AutomationSchedule;
+import java.time.Instant;
+import java.time.LocalTime;
+import java.time.format.DateTimeParseException;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Shared validation/mapping for automation configuration commands (FR-AUTO-001..008). Invalid
+ * schedule, approval or destination input becomes an explicit {@code VALIDATION_FAILED} problem
+ * instead of a generic 500.
+ */
+final class AutomationConfigSupport {
+
+  private AutomationConfigSupport() {}
+
+  static AutomationConfig build(
+      UUID id,
+      UUID workspaceId,
+      UUID seriesId,
+      AutomationConfigService.SaveCommand command,
+      UUID createdBy,
+      Instant createdAt,
+      Instant updatedAt,
+      AutomationConfig current) {
+    AutomationFrequency frequency =
+        AutomationFrequency.parse(command.frequency())
+            .orElseThrow(() ->
+                ApplicationException.validation(
+                    "INVALID_AUTOMATION_FREQUENCY", "frequency must be DAILY or WEEKLY."));
+    LocalTime timeOfDay = parseTime(command.timeOfDay());
+    AutomationApprovalMode scriptApproval =
+        parseApproval(command.scriptApproval(), "scriptApproval");
+    AutomationApprovalMode videoApproval = parseApproval(command.videoApproval(), "videoApproval");
+    AutomationApprovalMode publishingApproval =
+        parseApproval(command.publishingApproval(), "publishingApproval");
+    boolean enabled =
+        command.enabled() != null ? command.enabled() : (current == null || current.enabled());
+    boolean autoPublish =
+        command.autoPublish() != null
+            ? command.autoPublish()
+            : (current == null || current.autoPublish());
+    boolean paused = current != null && current.paused();
+    String pauseReason = current == null ? null : current.pauseReason();
+    List<Integer> days = command.daysOfWeek() == null ? List.of() : command.daysOfWeek();
+    List<String> destinations = command.destinations() == null ? List.of() : command.destinations();
+    Map<String, Object> budget = command.budget() == null ? Map.of() : command.budget();
+    Instant nextRunAt;
+    try {
+      nextRunAt =
+          enabled && !paused
+              ? AutomationSchedule.nextRunAfter(
+                  updatedAt, frequency, timeOfDay, days, command.timezone())
+              : null;
+    } catch (RuntimeException exception) {
+      throw ApplicationException.validation(
+          "INVALID_AUTOMATION_CONFIG", "timezone must be a valid IANA zone id.");
+    }
+    try {
+      return new AutomationConfig(
+          id,
+          workspaceId,
+          seriesId,
+          enabled,
+          paused,
+          frequency,
+          timeOfDay,
+          days,
+          command.timezone(),
+          destinations,
+          autoPublish,
+          scriptApproval,
+          videoApproval,
+          publishingApproval,
+          budget,
+          nextRunAt,
+          current == null ? null : current.lastRunAt(),
+          pauseReason,
+          createdBy,
+          createdAt,
+          updatedAt);
+    } catch (IllegalArgumentException exception) {
+      throw ApplicationException.validation("INVALID_AUTOMATION_CONFIG", exception.getMessage());
+    }
+  }
+
+  private static LocalTime parseTime(String value) {
+    if (value == null || value.isBlank()) {
+      throw ApplicationException.validation(
+          "INVALID_AUTOMATION_TIME", "timeOfDay is required (HH:mm).");
+    }
+    try {
+      return LocalTime.parse(value.trim());
+    } catch (DateTimeParseException exception) {
+      throw ApplicationException.validation(
+          "INVALID_AUTOMATION_TIME", "timeOfDay must use 24-hour HH:mm format.");
+    }
+  }
+
+  private static AutomationApprovalMode parseApproval(String value, String field) {
+    if (value == null || value.isBlank()) {
+      return AutomationApprovalMode.MANUAL;
+    }
+    return AutomationApprovalMode.parse(value)
+        .orElseThrow(() ->
+            ApplicationException.validation(
+                "INVALID_APPROVAL_MODE", field + " must be MANUAL or AUTOMATIC."));
+  }
+}

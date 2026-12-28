@@ -943,11 +943,16 @@ paths:
       summary: Update automation configuration (FR-AUTO-004-FR-AUTO-007)
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfigRequest' } } } }
       responses: { '200': { description: Configuration, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfig' } } } } }
+    delete:
+      tags: [Automation]
+      summary: Delete automation configuration (ADMIN)
+      responses: { '204': { description: Deleted } }
   /api/v1/automation/{id}/pause:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     post:
       tags: [Automation]
       summary: Pause automation for a series (FR-AUTO-008)
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/ReasonRequest' } } } }
       responses: { '200': { description: Configuration, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfig' } } } } }
   /api/v1/automation/{id}/resume:
     parameters: [{ $ref: '#/components/parameters/Id' }]
@@ -955,6 +960,12 @@ paths:
       tags: [Automation]
       summary: Resume automation for a series (FR-AUTO-008)
       responses: { '200': { description: Configuration, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationConfig' } } } } }
+  /api/v1/automation/{id}/run:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Automation]
+      summary: Trigger one automation run now (same approval/budget/authorization gates)
+      responses: { '200': { description: Run, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationRun' } } } }, '409': { $ref: '#/components/responses/Problem' } }
   /api/v1/automation/runs:
     get:
       tags: [Automation]
@@ -1647,14 +1658,14 @@ components:
       properties: { scheduledAt: { type: string, format: date-time } }
     AutomationConfig:
       type: object
-      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, seriesId: { type: string, format: uuid }, enabled: { type: boolean }, paused: { type: boolean }, frequency: { type: string, enum: [DAILY, WEEKLY] }, timeOfDay: { type: string }, daysOfWeek: { type: array, items: { type: integer } }, timezone: { type: string }, destinations: { type: array, items: { type: string } }, autoPublish: { type: boolean }, scriptApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, videoApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, publishingApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, budget: { type: object, additionalProperties: true }, nextRunAt: { type: string, format: date-time, nullable: true } }
+      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, seriesId: { type: string, format: uuid }, enabled: { type: boolean }, paused: { type: boolean }, frequency: { type: string, enum: [DAILY, WEEKLY] }, timeOfDay: { type: string }, daysOfWeek: { type: array, items: { type: integer } }, timezone: { type: string }, destinations: { type: array, items: { type: string } }, autoPublish: { type: boolean }, scriptApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, videoApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, publishingApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, budget: { type: object, additionalProperties: true }, nextRunAt: { type: string, format: date-time, nullable: true }, lastRunAt: { type: string, format: date-time, nullable: true }, pauseReason: { type: string, nullable: true }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
     AutomationConfigRequest:
       type: object
       required: [seriesId, frequency, timeOfDay, timezone]
       properties: { seriesId: { type: string, format: uuid }, enabled: { type: boolean, default: true }, frequency: { type: string, enum: [DAILY, WEEKLY] }, timeOfDay: { type: string, pattern: '^\\d{2}:\\d{2}$' }, daysOfWeek: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }, timezone: { type: string }, destinations: { type: array, items: { type: string } }, autoPublish: { type: boolean }, scriptApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, videoApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, publishingApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, budget: { type: object, additionalProperties: true } }
     AutomationRun:
       type: object
-      properties: { id: { type: string, format: uuid }, seriesId: { type: string, format: uuid }, startedAt: { type: string, format: date-time }, trigger: { type: string }, outcome: { type: string, enum: [RUNNING, SUCCEEDED, FAILED] }, producedVideoId: { type: string, format: uuid, nullable: true }, note: { type: string } }
+      properties: { id: { type: string, format: uuid }, configId: { type: string, format: uuid }, seriesId: { type: string, format: uuid }, scheduledFor: { type: string, format: date-time }, startedAt: { type: string, format: date-time }, trigger: { type: string }, outcome: { type: string, enum: [RUNNING, SUCCEEDED, FAILED] }, stage: { type: string, enum: [TOPIC_GENERATION, SCRIPT_GENERATION, SCRIPT_APPROVAL, VIDEO_PROJECT, MEDIA_GENERATION, VIDEO_APPROVAL, RENDERING, PUBLISHING, COMPLETED] }, producedScriptId: { type: string, format: uuid, nullable: true }, producedVideoId: { type: string, format: uuid, nullable: true }, note: { type: string, nullable: true }, finishedAt: { type: string, format: date-time, nullable: true } }
     Job:
       type: object
       properties: { id: { type: string, format: uuid }, jobType: { type: string }, status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED] }, progress: { type: integer, minimum: 0, maximum: 100 }, entityId: { type: string, format: uuid, nullable: true }, message: { type: string }, queue: { type: string }, error: { type: string, nullable: true }, attempts: { type: integer }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }

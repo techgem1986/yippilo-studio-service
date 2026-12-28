@@ -1,0 +1,37 @@
+package com.yippilo.studio.application.social.port;
+
+import com.yippilo.studio.domain.shared.PageResult;
+import com.yippilo.studio.domain.social.PublishingJob;
+import com.yippilo.studio.domain.social.PublishingStatus;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/** Persistence port for publishing jobs (FR-SOC-012..015, FR-AUTO-010). */
+public interface PublishingJobRepository {
+
+  void insert(PublishingJob job);
+
+  void update(PublishingJob job);
+
+  Optional<PublishingJob> findById(UUID id);
+
+  Optional<PublishingJob> findByIdForUpdate(UUID id);
+
+  Optional<PublishingJob> findByIdempotencyKey(String idempotencyKey);
+
+  /** Active duplicate guard: an in-flight/scheduled job for the same project+account. */
+  Optional<PublishingJob> findActiveForProjectAndAccount(UUID projectId, UUID accountId);
+
+  PageResult<PublishingJob> listByWorkspace(UUID workspaceId, String status, int page, int size);
+
+  List<PublishingJob> listDue(Instant now);
+
+  List<PublishingJob> listByAccount(UUID accountId);
+
+  /** Jobs that were PUBLISHING when the process died (reconciliation). */
+  List<PublishingJob> listByStatus(PublishingStatus status);
+
+  int maxAttemptNumber(UUID jobId);
+}

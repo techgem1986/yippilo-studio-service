@@ -8,6 +8,7 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.List;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.exception.SdkException;
@@ -17,12 +18,17 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
+import software.amazon.awssdk.services.s3.model.Delete;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadBucketRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -162,6 +168,43 @@ public class S3ObjectStorageAdapter implements ObjectStoragePort {
       throw new ObjectStorageException(
           "Failed to delete the object from object storage.", exception);
     }
+  }
+
+  @Override
+  public int deletePrefix(String prefix) {
+    if (prefix == null || prefix.isBlank()) {
+      return 0;
+    }
+    int deleted = 0;
+    try {
+      String continuation = null;
+      do {
+        ListObjectsV2Response page =
+            client.listObjectsV2(
+                ListObjectsV2Request.builder()
+                    .bucket(bucket)
+                    .prefix(prefix.trim())
+                    .continuationToken(continuation)
+                    .build());
+        List<ObjectIdentifier> keys =
+            page.contents().stream()
+                .map(object -> ObjectIdentifier.builder().key(object.key()).build())
+                .toList();
+        if (!keys.isEmpty()) {
+          client.deleteObjects(
+              DeleteObjectsRequest.builder()
+                  .bucket(bucket)
+                  .delete(Delete.builder().objects(keys).build())
+                  .build());
+          deleted += keys.size();
+        }
+        continuation =
+            Boolean.TRUE.equals(page.isTruncated()) ? page.nextContinuationToken() : null;
+      } while (continuation != null);
+    } catch (SdkException exception) {
+      throw new ObjectStorageException("Failed to delete objects by prefix.", exception);
+    }
+    return deleted;
   }
 
   @Override

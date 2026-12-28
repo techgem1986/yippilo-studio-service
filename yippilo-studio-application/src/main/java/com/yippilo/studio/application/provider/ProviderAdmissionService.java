@@ -1,5 +1,6 @@
 package com.yippilo.studio.application.provider;
 
+import com.yippilo.studio.application.billing.BillingLedgerService;
 import com.yippilo.studio.application.provider.port.BudgetRepository;
 import com.yippilo.studio.application.provider.port.CredentialRepository;
 import com.yippilo.studio.application.provider.port.ManagedBillingGateway;
@@ -8,6 +9,7 @@ import com.yippilo.studio.application.provider.port.UsageRepository;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
+import com.yippilo.studio.domain.billing.ReconciliationOutcome;
 import com.yippilo.studio.domain.provider.BillingMode;
 import com.yippilo.studio.domain.provider.BudgetLimit;
 import com.yippilo.studio.domain.provider.CostType;
@@ -72,6 +74,7 @@ public final class ProviderAdmissionService {
   private final UsageRepository usageRepository;
   private final BudgetRepository budgetRepository;
   private final ManagedBillingGateway managedBillingGateway;
+  private final BillingLedgerService billingLedger;
   private final ProviderLimits limits;
   private final IdGenerator idGenerator;
   private final Clock clock;
@@ -83,6 +86,7 @@ public final class ProviderAdmissionService {
       UsageRepository usageRepository,
       BudgetRepository budgetRepository,
       ManagedBillingGateway managedBillingGateway,
+      BillingLedgerService billingLedger,
       ProviderLimits limits,
       IdGenerator idGenerator,
       Clock clock,
@@ -92,6 +96,7 @@ public final class ProviderAdmissionService {
     this.usageRepository = usageRepository;
     this.budgetRepository = budgetRepository;
     this.managedBillingGateway = managedBillingGateway;
+    this.billingLedger = billingLedger;
     this.limits = limits;
     this.idGenerator = idGenerator;
     this.clock = clock;
@@ -234,6 +239,15 @@ public final class ProviderAdmissionService {
             now,
             now);
     spendRepository.insert(reservation);
+    if (billingLedger != null) {
+      billingLedger.recordReserve(
+          request.workspaceId(),
+          billingMode,
+          currency,
+          estimate,
+          reservation.id(),
+          "Reservation for " + request.task().name());
+    }
     return new AdmissionResult(reservation.id(), idempotencyKey, ReservationState.RESERVED);
   }
 
@@ -264,6 +278,43 @@ public final class ProviderAdmissionService {
             case ESTIMATED -> estimated;
           };
       spendRepository.update(reservation.settled(finalAmount, now));
+      if (billingLedger != null) {
+        BillingMode ledgerMode =
+            credentialRepository
+                .findById(reservation.credentialId())
+                .map(ProviderCredential::billingMode)
+                .orElse(BillingMode.BYOK);
+        BigDecimal released = reservation.reservedAmount().subtract(finalAmount);
+        if (released.signum() < 0) {
+          released = BigDecimal.ZERO;
+        }
+        billingLedger.recordDebit(
+            reservation.workspaceId(),
+            ledgerMode,
+            reservation.currency(),
+            finalAmount,
+            reservation.id(),
+            "Settled " + reservation.task().name() + " (" + costType.name() + ")");
+        if (released.signum() > 0) {
+          billingLedger.recordRelease(
+              reservation.workspaceId(),
+              ledgerMode,
+              reservation.currency(),
+              released,
+              reservation.id(),
+              "Unused reservation released");
+        }
+        billingLedger.recordReconciliation(
+            reservation.workspaceId(),
+            reservation.id(),
+            reservation.id(),
+            ledgerMode,
+            reservation.reservedAmount(),
+            finalAmount,
+            released,
+            reservation.currency(),
+            ReconciliationOutcome.RECONCILED);
+      }
       if (!usageRepository.existsForReservation(reservation.id())) {
         ProviderCredential credential =
             credentialRepository
@@ -312,6 +363,35 @@ public final class ProviderAdmissionService {
       SpendReservation reservation = locked.get();
       if (reservation.state() == ReservationState.RESERVED) {
         spendRepository.update(reservation.released(now));
+        if (billingLedger != null) {
+          BillingMode ledgerMode =
+              credentialRepository
+                  .findById(reservation.credentialId())
+                  .map(ProviderCredential::billingMode)
+                  .orElse(BillingMode.BYOK);
+          billingLedger.recordRelease(
+              reservation.workspaceId(),
+              ledgerMode,
+              reservation.currency(),
+              reservation.reservedAmount(),
+              reservation.id(),
+              "Reservation released"
+                  + (failureClass == null || failureClass.isBlank()
+                      ? ""
+                      : " (" + failureClass + ")"));
+          billingLedger.recordReconciliation(
+              reservation.workspaceId(),
+              reservation.id(),
+              reservation.id(),
+              ledgerMode,
+              reservation.reservedAmount(),
+              null,
+              reservation.reservedAmount(),
+              reservation.currency(),
+              failureClass == null || failureClass.isBlank()
+                  ? ReconciliationOutcome.RELEASED
+                  : ReconciliationOutcome.FAILED);
+        }
       }
       if (!usageRepository.existsForReservation(reservation.id())) {
         ProviderCredential credential =

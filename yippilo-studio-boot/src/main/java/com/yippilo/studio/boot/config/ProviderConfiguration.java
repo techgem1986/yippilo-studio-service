@@ -1,5 +1,9 @@
 package com.yippilo.studio.boot.config;
 
+import com.yippilo.studio.application.billing.BillingLedgerService;
+import com.yippilo.studio.application.billing.port.BillingAccountRepository;
+import com.yippilo.studio.application.billing.port.CreditTransactionRepository;
+import com.yippilo.studio.application.billing.port.ReconciliationRepository;
 import com.yippilo.studio.application.provider.BudgetService;
 import com.yippilo.studio.application.provider.EncryptionRotationService;
 import com.yippilo.studio.application.provider.ModelRoutingService;
@@ -132,12 +136,32 @@ public class ProviderConfiguration {
   }
 
   @Bean
+  public BillingLedgerService billingLedgerService(
+      BillingAccountRepository billingAccountRepository,
+      CreditTransactionRepository creditTransactionRepository,
+      ReconciliationRepository reconciliationRepository,
+      ManagedBillingGateway managedBillingGateway,
+      WorkspaceService workspaceService,
+      IdGenerator idGenerator,
+      Clock clock) {
+    return new BillingLedgerService(
+        billingAccountRepository,
+        creditTransactionRepository,
+        reconciliationRepository,
+        managedBillingGateway,
+        workspaceService,
+        idGenerator,
+        clock);
+  }
+
+  @Bean
   public ProviderAdmissionService providerAdmissionService(
       CredentialRepository credentialRepository,
       SpendReservationRepository spendRepository,
       UsageRepository usageRepository,
       BudgetRepository budgetRepository,
       ManagedBillingGateway managedBillingGateway,
+      BillingLedgerService billingLedgerService,
       ProviderLimits providerLimits,
       IdGenerator idGenerator,
       Clock clock,
@@ -148,6 +172,7 @@ public class ProviderConfiguration {
         usageRepository,
         budgetRepository,
         managedBillingGateway,
+        billingLedgerService,
         providerLimits,
         idGenerator,
         clock,

@@ -10,6 +10,7 @@ import static com.yippilo.studio.api.workspace.WorkspaceDtos.WorkspaceMemberResp
 import static com.yippilo.studio.api.workspace.WorkspaceDtos.WorkspaceResponse;
 
 import com.yippilo.studio.api.identity.CurrentUser;
+import com.yippilo.studio.application.workspace.WorkspaceLifecycleService;
 import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.identity.UserRole;
 import com.yippilo.studio.domain.workspace.Workspace;
@@ -19,6 +20,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -41,9 +43,12 @@ public class WorkspaceController {
   private static final int MAX_PAGE_SIZE = 200;
 
   private final WorkspaceService workspaceService;
+  private final WorkspaceLifecycleService lifecycleService;
 
-  public WorkspaceController(WorkspaceService workspaceService) {
+  public WorkspaceController(
+      WorkspaceService workspaceService, WorkspaceLifecycleService lifecycleService) {
     this.workspaceService = workspaceService;
+    this.lifecycleService = lifecycleService;
   }
 
   @GetMapping
@@ -99,8 +104,15 @@ public class WorkspaceController {
       @RequestParam("confirmName") String confirmName,
       Authentication authentication) {
     UUID userId = CurrentUser.require(authentication).userId();
-    workspaceService.delete(id, userId, confirmName);
+    lifecycleService.delete(userId, id, confirmName);
     return ResponseEntity.noContent().build();
+  }
+
+  @PostMapping("/{id}/export")
+  @Operation(summary = "Export workspace data as a portable, secret-free JSON document")
+  public Map<String, Object> export(@PathVariable UUID id, Authentication authentication) {
+    UUID userId = CurrentUser.require(authentication).userId();
+    return lifecycleService.export(userId, id);
   }
 
   @GetMapping("/{id}/members")

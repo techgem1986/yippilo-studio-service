@@ -5,14 +5,23 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.ErrorResponse;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /** Maps application and validation failures to RFC 9457 problem details. */
 @RestControllerAdvice
@@ -81,6 +90,61 @@ public class ApiExceptionHandler {
             request);
     problem.setProperty("errors", errors);
     return respond(problem);
+  }
+
+  /**
+   * A unique-constraint collision is a conflict on an existing resource (for example a duplicate
+   * credential name in the same workspace), never an unexpected server failure.
+   */
+  @ExceptionHandler(DuplicateKeyException.class)
+  public ResponseEntity<ProblemDetail> handleDuplicateKey(
+      DuplicateKeyException exception, HttpServletRequest request) {
+    log.warn("Unique constraint collision on {} {}", request.getMethod(), request.getRequestURI());
+    return respond(
+        ProblemDetailsFactory.create(
+            HttpStatus.CONFLICT.value(),
+            "DUPLICATE_RESOURCE",
+            "Resource already exists",
+            "A resource with the same unique identifier already exists.",
+            request));
+  }
+
+  /**
+   * Spring MVC request errors: missing/invalid parameters, unreadable bodies, unsupported methods
+   * or media types and unknown routes are client errors with an explicit problem code, never 500s.
+   */
+  @ExceptionHandler({
+    MissingServletRequestParameterException.class,
+    MethodArgumentTypeMismatchException.class,
+    HttpMessageNotReadableException.class,
+    HttpRequestMethodNotSupportedException.class,
+    HttpMediaTypeNotSupportedException.class,
+    NoResourceFoundException.class,
+    NoHandlerFoundException.class
+  })
+  public ResponseEntity<ProblemDetail> handleRequestError(
+      Exception exception, HttpServletRequest request) {
+    int status = HttpStatus.BAD_REQUEST.value();
+    if (exception instanceof ErrorResponse errorResponse) {
+      status = errorResponse.getStatusCode().value();
+    }
+    String code =
+        switch (status) {
+          case 404 -> "NOT_FOUND";
+          case 405 -> "METHOD_NOT_ALLOWED";
+          case 415 -> "UNSUPPORTED_MEDIA_TYPE";
+          default -> "INVALID_REQUEST";
+        };
+    String detail =
+        switch (status) {
+          case 404 -> "The requested resource was not found.";
+          case 405 -> "The HTTP method is not supported for this endpoint.";
+          case 415 -> "The request media type is not supported.";
+          default -> "The request is missing a required parameter or contains an invalid value.";
+        };
+    HttpStatus resolved = HttpStatus.valueOf(status);
+    return respond(
+        ProblemDetailsFactory.create(status, code, resolved.getReasonPhrase(), detail, request));
   }
 
   @ExceptionHandler(Exception.class)
