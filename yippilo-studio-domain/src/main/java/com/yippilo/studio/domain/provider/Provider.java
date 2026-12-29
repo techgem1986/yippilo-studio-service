@@ -9,12 +9,14 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * A registered AI provider entry (SRS §6.2 ai_providers). Providers are a shared catalog; the
- * workspace-specific secrets live in {@link ProviderCredential}. Network-level SSRF checks happen
+ * A registered AI provider entry owned by one workspace (SRS §6.2 ai_providers, FR-WS-004). Every
+ * workspace keeps its own provider registry with its own health snapshot, credentials and models,
+ * so one workspace never observes another workspace's providers. Network-level SSRF checks happen
  * in the application layer via the endpoint guard; this type only enforces structural invariants.
  */
 public record Provider(
     UUID id,
+    UUID workspaceId,
     String providerCode,
     String providerName,
     String vendor,
@@ -33,6 +35,7 @@ public record Provider(
 
   public Provider {
     Objects.requireNonNull(id, "id");
+    Objects.requireNonNull(workspaceId, "workspaceId");
     if (providerCode == null || !CODE_PATTERN.matcher(providerCode).matches()) {
       throw new IllegalArgumentException("providerCode must match ^[a-z0-9_]{2,64}$");
     }
@@ -88,6 +91,7 @@ public record Provider(
   public Provider withBaseUrl(String newBaseUrl, Instant now) {
     return new Provider(
         id,
+        workspaceId,
         providerCode,
         providerName,
         vendor,
@@ -106,6 +110,7 @@ public record Provider(
   public Provider withProviderName(String newProviderName) {
     return new Provider(
         id,
+        workspaceId,
         providerCode,
         newProviderName,
         vendor,
@@ -124,6 +129,7 @@ public record Provider(
   public Provider withEnabled(boolean newEnabled) {
     return new Provider(
         id,
+        workspaceId,
         providerCode,
         providerName,
         vendor,
@@ -143,6 +149,7 @@ public record Provider(
       HealthStatus newHealth, Integer latencyMs, Instant checkedAt, String detail) {
     return new Provider(
         id,
+        workspaceId,
         providerCode,
         providerName,
         vendor,

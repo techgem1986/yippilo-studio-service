@@ -37,7 +37,4 @@ public interface CredentialRepository {
   boolean deleteById(UUID id);
 
   int deleteByWorkspaceAndProvider(UUID workspaceId, UUID providerId);
-
-  /** True when any workspace other than the given one still holds credentials for the provider. */
-  boolean existsForProviderOutsideWorkspace(UUID providerId, UUID workspaceId);
 }

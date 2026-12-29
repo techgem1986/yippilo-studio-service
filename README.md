@@ -480,7 +480,7 @@ curl -s -b "$jar" http://localhost:3000/api/v1/workspaces
 | Email tokens | 32-byte random tokens, only SHA-256 hashes stored, expiry + single use, earlier usable tokens invalidated on reissue. |
 | Registration | Disabled unless `YIPPILO_ALLOW_REGISTRATION=true` (local first-install uses bootstrap + admin-managed membership). |
 | Secret exposure | DTOs never include password hashes; `SecretMasker` exists for Phase 3 credentials; mail adapter logs recipient/subject only. |
-| Tenant isolation | Membership resolved from the authenticated principal on every workspace/project operation; cross-tenant access returns `403`. |
+| Tenant isolation | Membership resolved from the authenticated principal on every workspace/project operation; cross-tenant access returns `403`. The AI provider registry follows the same rule (FR-WS-004): providers, their health snapshots, discovered models, credentials, task routing and budgets are owned by one workspace — another workspace's provider ids return `404` and its models/health never appear. |
 | Role enforcement | ADMIN-only workspace update/delete/member management/project delete; last-admin demotion prevented. |
 | Destructive actions | Workspace and project deletion require `confirmName` matching the current name. |
 | Error hygiene | Unexpected exceptions are logged server-side and returned as generic `INTERNAL_ERROR` with a request id; no stack traces or internals in responses. |

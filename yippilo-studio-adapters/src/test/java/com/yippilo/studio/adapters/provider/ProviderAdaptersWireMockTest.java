@@ -5,16 +5,23 @@ import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.yippilo.studio.application.provider.ai.CredentialContext;
 import com.yippilo.studio.application.provider.ai.DiscoveredModel;
 import com.yippilo.studio.application.provider.ai.ImageGenerationProvider;
 import com.yippilo.studio.application.provider.ai.ModelDiscovery;
+import com.yippilo.studio.application.provider.ai.MusicGenerationProvider;
+import com.yippilo.studio.application.provider.ai.ProviderCallException;
+import com.yippilo.studio.application.provider.ai.ProviderFailureType;
 import com.yippilo.studio.application.provider.ai.SpeechGenerationProvider;
 import com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider;
 import com.yippilo.studio.application.provider.ai.TextGenerationProvider;
@@ -29,6 +36,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -302,21 +310,41 @@ class ProviderAdaptersWireMockTest {
                     .withHeader("Content-Type", "application/json")
                     .withBody(fixture("elevenlabs-subscription.json"))));
     server.stubFor(
-        post(urlPathEqualTo("/el/v1/text-to-speech/eleven_multilingual_v2"))
+        get(urlPathEqualTo("/el/v1/voices"))
+            .withHeader("xi-api-key", equalTo("test-key-12345678"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody("{\"voices\":[{\"voice_id\":\"voice-1\",\"name\":\"Rachel\"}]}")));
+    server.stubFor(
+        post(urlPathEqualTo("/el/v1/text-to-speech/voice-1"))
             .willReturn(
                 aResponse()
                     .withStatus(200)
                     .withHeader("Content-Type", "audio/mpeg")
                     .withBody(new byte[] {7, 8})));
+    server.stubFor(
+        post(urlPathEqualTo("/el/v1/music"))
+            .withRequestBody(containing("\"model_id\":\"music_v1\""))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "audio/mpeg")
+                    .withBody(new byte[] {9, 10})));
 
     ElevenLabsProviderAdapter adapter = new ElevenLabsProviderAdapter(TRANSPORT);
     CredentialContext ctx = context("/el/v1");
     assertThat(adapter.validate(ctx).status()).isEqualTo(ValidationStatus.VALID);
     ModelDiscovery discovery = adapter.discoverModels(ctx);
     assertThat(discovery.source()).isEqualTo(DiscoverySource.REMOTE_API);
+    // /v1/models never lists the music models; the static music catalog entry is merged in so a
+    // MUSIC_GENERATION route can actually be configured.
     assertThat(discovery.models())
-        .extracting(DiscoveredModel::modelType)
-        .containsExactly(Capability.SPEECH, Capability.MUSIC);
+        .extracting(DiscoveredModel::externalModelId, DiscoveredModel::modelType)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("eleven_multilingual_v2", Capability.SPEECH),
+            org.assertj.core.groups.Tuple.tuple("music_v1", Capability.MUSIC));
 
     var balance = adapter.fetchBalance(ctx);
     assertThat(balance).isPresent();
@@ -328,6 +356,13 @@ class ProviderAdaptersWireMockTest {
             new SpeechGenerationProvider.SpeechGenerationRequest(
                 ctx, "eleven_multilingual_v2", "hello", null, "req-1"));
     assertThat(speech.audioBytes()).containsExactly(7, 8);
+
+    MusicGenerationProvider.MusicGenerationResult music =
+        adapter.generate(
+            new MusicGenerationProvider.MusicGenerationRequest(
+                ctx, "music_v1", "upbeat lo-fi bed", 2, "req-2"));
+    assertThat(music.audioBytes()).containsExactly(9, 10);
+    assertThat(music.mimeType()).isEqualTo("audio/mpeg");
   }
 
   @Test
@@ -495,7 +530,14 @@ class ProviderAdaptersWireMockTest {
             "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
             "@cf/stabilityai/stable-diffusion-xl-base-1.0",
             "@cf/openai/whisper",
-            "@cf/deepgram/aura-1-tts");
+            "@cf/deepgram/aura-1-tts",
+            "@cf/black-forest-labs/flux-1-schnell");
+    // The live Model Search payload reports a universal UUID in `id` and the callable model name in
+    // `name`; the UUID must never become the external model id sent to /run/<model>.
+    assertThat(discovery.models())
+        .extracting(DiscoveredModel::externalModelId)
+        .allSatisfy(externalModelId -> assertThat(externalModelId).startsWith("@cf/"));
+    assertThat(discovery.models().get(0).displayName()).isEqualTo("@cf/meta/llama-3.1-8b-instruct");
     assertThat(discovery.models().get(0).capabilities()).containsExactly(Capability.TEXT);
     assertThat(discovery.models().get(0).pricing()).containsKey("inputPer1k");
     assertThat(discovery.models().get(2).capabilities()).containsExactly(Capability.IMAGE);
@@ -560,6 +602,167 @@ class ProviderAdaptersWireMockTest {
     assertThat(adapter.validate(placeholder).status()).isEqualTo(ValidationStatus.INVALID);
     assertThat(adapter.validate(placeholder).detail()).contains("account id");
     assertThat(adapter.health(placeholder).status()).isEqualTo(HealthStatus.DOWN);
+  }
+
+  private static final String CF_ACCOUNT = "/client/v4/accounts/test-account/ai";
+  private static final String CF_FLUX_PATH =
+      CF_ACCOUNT + "/run/@cf/black-forest-labs/flux-1-schnell";
+
+  private static CredentialContext cloudflareContext() {
+    return context(CF_ACCOUNT);
+  }
+
+  private static ImageGenerationProvider.ImageGenerationRequest fluxRequest(CredentialContext ctx) {
+    return new ImageGenerationProvider.ImageGenerationRequest(
+        ctx, "@cf/black-forest-labs/flux-1-schnell", "a dog", 0, 0, "req-flux");
+  }
+
+  private static ResponseDefinitionBuilder capacityResponse() {
+    return aResponse()
+        .withStatus(429)
+        .withHeader("Content-Type", "application/json")
+        .withBody(
+            "{\"success\":false,\"errors\":[{\"code\":3040,\"message\":\"Out of capacity,"
+                + " please try again.\"}]}");
+  }
+
+  @Test
+  void cloudflareCapacityRejectionsAreRetriedWithBackoffUntilTheImageIsReturned() {
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .inScenario("flux-capacity")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(capacityResponse())
+            .willSetStateTo("capacity-1"));
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .inScenario("flux-capacity")
+            .whenScenarioStateIs("capacity-1")
+            .willReturn(capacityResponse())
+            .willSetStateTo("capacity-2"));
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .inScenario("flux-capacity")
+            .whenScenarioStateIs("capacity-2")
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(fixture("cloudflare-image-base64.json"))));
+
+    CloudflareWorkersAiProviderAdapter adapter =
+        new CloudflareWorkersAiProviderAdapter(
+            TRANSPORT,
+            new CloudflareWorkersAiThrottle(0, 0, Duration.ZERO, 2, Duration.ofMillis(1)));
+
+    ImageGenerationProvider.ImageGenerationResult image =
+        adapter.generate(fluxRequest(cloudflareContext()));
+
+    assertThat(new String(image.imageBytes(), StandardCharsets.UTF_8)).isEqualTo("hello");
+    server.verify(3, postRequestedFor(urlPathEqualTo(CF_FLUX_PATH)));
+  }
+
+  @Test
+  void cloudflareImageGenerationsArePacedPerAccount() {
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(fixture("cloudflare-image-base64.json"))));
+
+    CloudflareWorkersAiProviderAdapter adapter =
+        new CloudflareWorkersAiProviderAdapter(
+            TRANSPORT,
+            new CloudflareWorkersAiThrottle(0, 0, Duration.ofMillis(150), 0, Duration.ZERO));
+    CredentialContext ctx = cloudflareContext();
+
+    adapter.generate(fluxRequest(ctx));
+    long started = System.nanoTime();
+    adapter.generate(fluxRequest(ctx));
+    long elapsedMillis = (System.nanoTime() - started) / 1_000_000L;
+
+    assertThat(elapsedMillis).isGreaterThanOrEqualTo(100L);
+    server.verify(2, postRequestedFor(urlPathEqualTo(CF_FLUX_PATH)));
+  }
+
+  @Test
+  void cloudflareErrorsAreClassifiedByProviderErrorCode() {
+    CloudflareWorkersAiProviderAdapter adapter = new CloudflareWorkersAiProviderAdapter(TRANSPORT);
+    CredentialContext ctx = cloudflareContext();
+
+    // 3040 out of capacity: retryable rate limit carrying the provider's Retry-After.
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .willReturn(capacityResponse().withHeader("Retry-After", "4")));
+    assertThatThrownBy(() -> adapter.generate(fluxRequest(ctx)))
+        .isInstanceOfSatisfying(
+            ProviderCallException.class,
+            failure -> {
+              assertThat(failure.failureType()).isEqualTo(ProviderFailureType.RATE_LIMITED);
+              assertThat(failure.retryable()).isTrue();
+              assertThat(failure.retryAfter()).isEqualTo(Duration.ofSeconds(4));
+              assertThat(failure.getMessage()).containsIgnoringCase("out of capacity");
+            });
+
+    // 3036 daily free allocation exhausted: surfaced as a rate limit that must not be retried.
+    server.resetAll();
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .willReturn(
+                aResponse()
+                    .withStatus(429)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"success\":false,\"errors\":[{\"code\":3036,\"message\":\"You have used"
+                            + " up your daily free allocation of 10,000 neurons.\"}]}")));
+    assertThatThrownBy(() -> adapter.generate(fluxRequest(ctx)))
+        .isInstanceOfSatisfying(
+            ProviderCallException.class,
+            failure -> {
+              assertThat(failure.failureType()).isEqualTo(ProviderFailureType.RATE_LIMITED);
+              assertThat(failure.retryable()).isFalse();
+              assertThat(failure.getMessage()).contains("10,000 neurons");
+            });
+
+    // 3007 request timeout arrives as HTTP 408 and must be retryable instead of invalid.
+    server.resetAll();
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .willReturn(
+                aResponse()
+                    .withStatus(408)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"success\":false,\"errors\":[{\"code\":3007,\"message\":\"Request"
+                            + " timeout\"}]}")));
+    assertThatThrownBy(() -> adapter.generate(fluxRequest(ctx)))
+        .isInstanceOfSatisfying(
+            ProviderCallException.class,
+            failure -> {
+              assertThat(failure.failureType()).isEqualTo(ProviderFailureType.TIMEOUT);
+              assertThat(failure.retryable()).isTrue();
+            });
+
+    // 5035 model requires the Workers Paid plan: configuration problem, not a bad request.
+    server.resetAll();
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .willReturn(
+                aResponse()
+                    .withStatus(403)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"success\":false,\"errors\":[{\"code\":5035,\"message\":\"This model"
+                            + " requires a Workers Paid plan.\"}]}")));
+    assertThatThrownBy(() -> adapter.generate(fluxRequest(ctx)))
+        .isInstanceOfSatisfying(
+            ProviderCallException.class,
+            failure -> {
+              assertThat(failure.failureType()).isEqualTo(ProviderFailureType.CONFIGURATION);
+              assertThat(failure.retryable()).isFalse();
+            });
   }
 
   @Test

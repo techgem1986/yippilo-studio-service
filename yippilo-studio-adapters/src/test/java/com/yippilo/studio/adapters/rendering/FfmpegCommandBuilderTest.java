@@ -22,13 +22,14 @@ class FfmpegCommandBuilderTest {
       MotionEffect motion,
       TransitionKind transition,
       String subtitle) {
+    List<MediaRenderer.SubtitleCue> cues =
+        subtitle == null
+            ? List.of()
+            : List.of(
+                new MediaRenderer.SubtitleCue(
+                    DIR.resolve(subtitle), BigDecimal.ZERO, new BigDecimal(duration)));
     return new MediaRenderer.SceneInput(
-        DIR.resolve(file),
-        VisualType.IMAGE,
-        new BigDecimal(duration),
-        motion,
-        transition,
-        subtitle == null ? null : DIR.resolve(subtitle));
+        DIR.resolve(file), VisualType.IMAGE, new BigDecimal(duration), motion, transition, cues);
   }
 
   @Test
@@ -64,18 +65,136 @@ class FfmpegCommandBuilderTest {
     assertThat(plan.expectedDurationSeconds()).isEqualByComparingTo("4.5");
     assertThat(args).contains("-filter_complex", "-c:v", "libx264", "-preset", "ultrafast");
     assertThat(args).contains("-map", "[vfinal]", "-map", "[aout]");
-    assertThat(args).contains("-c:a", "aac");
+    assertThat(args).contains("-c:a", "aac", "-ac", "2");
+    assertThat(args).contains("-color_range", "tv", "-colorspace", "bt709");
+    // Caption decoders and the encoder are single-threaded: bounded frame buffers keep a render
+    // inside a small container's memory limit.
+    assertThat(args).contains("-threads", "1");
     assertThat(args).contains(DIR.resolve("out.mp4").toString());
     String filter = args.get(args.indexOf("-filter_complex") + 1);
     assertThat(filter)
-        .contains("zoompan=z='min(zoom+0.0008,1.15)'")
-        .contains("overlay=0:0:format=auto:shortest=0")
+        .contains("zoompan=z='min(zoom+0.003750,1.18)'")
+        .contains(
+            "format=rgba,tpad=stop_mode=clone:stop_duration=2,fps=24,trim=duration=2,"
+                + "setpts=PTS-STARTPTS[cap0_0]")
+        .contains("null[caps0]")
+        .contains("overlay=0:819:format=auto:shortest=0[s0]")
         .contains("xfade=transition=fade:duration=0.5:offset=1.5")
         .doesNotContain("concat=n=2")
         .contains("amix=inputs=2:duration=longest:normalize=0")
+        .contains("sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400")
+        .contains("loudnorm=I=-14:TP=-1.5:LRA=7")
+        .contains("gblur=sigma=24")
+        .contains("out_color_matrix=bt709:out_range=tv")
         .contains("scale=720:1280");
     // User content is never embedded in the filter graph: only labels and server numbers.
     assertThat(filter).doesNotContain("scene-1.png").doesNotContain("subtitle");
+  }
+
+  @Test
+  void concatenatesSceneCuesIntoSingleCaptionStreamInsteadOfOverlayingEachCue() {
+    MediaRenderer.SubtitleCue first =
+        new MediaRenderer.SubtitleCue(
+            DIR.resolve("c1.png"), BigDecimal.ZERO, new BigDecimal("1.5"));
+    MediaRenderer.SubtitleCue second =
+        new MediaRenderer.SubtitleCue(
+            DIR.resolve("c2.png"), new BigDecimal("1.5"), new BigDecimal("4"));
+    MediaRenderer.SceneInput scene =
+        new MediaRenderer.SceneInput(
+            DIR.resolve("scene-1.png"),
+            VisualType.IMAGE,
+            new BigDecimal("4"),
+            MotionEffect.NONE,
+            TransitionKind.CUT,
+            List.of(first, second));
+    MediaRenderer.RenderRequest request =
+        new MediaRenderer.RenderRequest(
+            DIR,
+            1080,
+            1920,
+            30,
+            RenderQuality.STANDARD,
+            List.of(scene),
+            null,
+            null,
+            null,
+            DIR.resolve("out.mp4"),
+            DIR.resolve("thumb.jpg"));
+
+    List<String> args = FfmpegCommandBuilder.videoPlan(request).arguments();
+    String filter = args.get(args.indexOf("-filter_complex") + 1);
+
+    // One caption stream per scene: the two stills are concatenated (each stretched to its own
+    // duration from a single decoded frame) instead of being overlaid one by one.
+    assertThat(filter)
+        .contains("concat=n=2:v=1:a=0[caps0]")
+        .contains("overlay=0:1228:format=auto:shortest=0[s0]")
+        .contains("tpad=stop_mode=clone:stop_duration=1.5,fps=30,trim=duration=1.5")
+        .contains("tpad=stop_mode=clone:stop_duration=2.5,fps=30,trim=duration=2.5")
+        .doesNotContain("enable=");
+    assertThat(args).doesNotContain("enable");
+    // Each caption still is decoded once and duplicated by reference, not looped at frame rate.
+    assertThat(args).containsSubsequence("-threads", "1", "-i", DIR.resolve("c1.png").toString());
+    assertThat(args).doesNotContain("-loop");
+  }
+
+  @Test
+  void normalisesLoudnessLinearlyWhenAMeasurementIsAvailable() {
+    MediaRenderer.SceneInput scene =
+        image("scene-1.png", "4", MotionEffect.NONE, TransitionKind.CUT, null);
+    MediaRenderer.RenderRequest request =
+        new MediaRenderer.RenderRequest(
+            DIR,
+            1080,
+            1920,
+            30,
+            RenderQuality.STANDARD,
+            List.of(scene),
+            DIR.resolve("music.mp3"),
+            DIR.resolve("narration.mp3"),
+            null,
+            DIR.resolve("out.mp4"),
+            DIR.resolve("thumb.jpg"));
+
+    FfmpegCommandBuilder.Plan measurement = FfmpegCommandBuilder.audioLoudnessPlan(request);
+    assertThat(measurement).isNotNull();
+    assertThat(measurement.arguments()).contains("[ameas]", "-f", "null", "-");
+    assertThat(measurement.arguments().get(measurement.arguments().indexOf("-filter_complex") + 1))
+        .contains("loudnorm=I=-14:TP=-1.5:LRA=7:print_format=json")
+        .contains("sidechaincompress");
+
+    FfmpegCommandBuilder.Plan normalised =
+        FfmpegCommandBuilder.videoPlan(
+            request,
+            new FfmpegCommandBuilder.LoudnessMeasurement(
+                new BigDecimal("-20.35"),
+                new BigDecimal("-3.90"),
+                new BigDecimal("2.40"),
+                new BigDecimal("-30.35"),
+                new BigDecimal("0.18")));
+    String filter =
+        normalised.arguments().get(normalised.arguments().indexOf("-filter_complex") + 1);
+    assertThat(filter)
+        .contains(
+            "loudnorm=I=-14:TP=-1.5:LRA=7:measured_I=-20.35:measured_TP=-3.9:measured_LRA=2.4"
+                + ":measured_thresh=-30.35:offset=0.18:linear=true")
+        .contains("aresample=44100,atrim=duration=4");
+
+    // Without audio there is nothing to measure.
+    MediaRenderer.RenderRequest silent =
+        new MediaRenderer.RenderRequest(
+            DIR,
+            1080,
+            1920,
+            30,
+            RenderQuality.STANDARD,
+            List.of(scene),
+            null,
+            null,
+            null,
+            DIR.resolve("out.mp4"),
+            DIR.resolve("thumb.jpg"));
+    assertThat(FfmpegCommandBuilder.audioLoudnessPlan(silent)).isNull();
   }
 
   @Test
@@ -157,7 +276,11 @@ class FfmpegCommandBuilderTest {
             DIR.resolve("thumb.jpg"));
     List<String> args = FfmpegCommandBuilder.videoPlan(narrationOnly).arguments();
     String filter = args.get(args.indexOf("-filter_complex") + 1);
-    assertThat(filter).contains("apad=whole_dur=3").contains("[narr]anull[aout]");
+    assertThat(filter)
+        .contains("apad=whole_dur=3")
+        .contains("[premix]loudnorm=I=-14:TP=-1.5:LRA=7")
+        .contains(",atrim=duration=3")
+        .doesNotContain("sidechaincompress");
     assertThat(args).contains("-map", "[aout]");
   }
 }

@@ -90,8 +90,7 @@ class MediaAssetIT extends AbstractIntegrationTest {
       "{\"created\":1,\"data\":[{\"b64_json\":\"" + PNG_BASE64 + "\"}]}";
   private static final String ELEVEN_MODELS_JSON =
       "[{\"model_id\":\"eleven_multilingual_v2\",\"name\":\"Eleven Multilingual v2\","
-          + "\"can_do_text_to_speech\":\"true\"},"
-          + "{\"model_id\":\"eleven_music\",\"name\":\"Eleven Music\"}]";
+          + "\"can_do_text_to_speech\":\"true\"}]";
   private static final String DEEPGRAM_MODELS_JSON =
       "{\"stt\":[{\"name\":\"nova-3\",\"canonical_name\":\"nova-3\"}],"
           + "\"tts\":[{\"name\":\"aura-asteria-en\",\"canonical_name\":\"aura-asteria-en\"}]}";
@@ -150,7 +149,7 @@ class MediaAssetIT extends AbstractIntegrationTest {
     String base = baseUrl("/stub-openai/v1");
     providerId =
         providerRepository
-            .findByCode("openai_compatible")
+            .findByCode(workspaceId, "openai_compatible")
             .map(Provider::id)
             .orElseGet(() ->
                 hubService
@@ -648,7 +647,8 @@ class MediaAssetIT extends AbstractIntegrationTest {
   @Test
   void generatesNarrationAndMusicThroughRoutedProviders() throws Exception {
     Map<String, UUID> elevenModels = configureProvider("elevenlabs", "/stub-elevenlabs/v1");
-    UUID elevenProviderId = providerRepository.findByCode("elevenlabs").orElseThrow().id();
+    UUID elevenProviderId =
+        providerRepository.findByCode(workspaceId, "elevenlabs").orElseThrow().id();
     routingService.updateMapping(
         adminUserId,
         workspaceId,
@@ -657,7 +657,7 @@ class MediaAssetIT extends AbstractIntegrationTest {
     routingService.updateMapping(
         adminUserId,
         workspaceId,
-        new TaskMappingCommand("MUSIC_GENERATION", elevenModels.get("eleven_music"), null, 30, 0));
+        new TaskMappingCommand("MUSIC_GENERATION", elevenModels.get("music_v1"), null, 30, 0));
     Auth auth = login(ADMIN_EMAIL, ADMIN_PASSWORD);
 
     Map<String, Object> narrationPayload = audioPayload("AUDIO", "voice-1");
@@ -742,7 +742,8 @@ class MediaAssetIT extends AbstractIntegrationTest {
   void generatesSubtitlesFromAudioTranscriptionAndFromProvidedText() throws Exception {
     Map<String, UUID> elevenModels = configureProvider("elevenlabs", "/stub-elevenlabs/v1");
     Map<String, UUID> deepgramModels = configureProvider("deepgram", "/stub-deepgram/v1");
-    UUID deepgramProviderId = providerRepository.findByCode("deepgram").orElseThrow().id();
+    UUID deepgramProviderId =
+        providerRepository.findByCode(workspaceId, "deepgram").orElseThrow().id();
     routingService.updateMapping(
         adminUserId,
         workspaceId,
@@ -949,7 +950,7 @@ class MediaAssetIT extends AbstractIntegrationTest {
   }
 
   private Map<String, UUID> configureProvider(String providerCode, String basePath) {
-    Provider provider = providerRepository.findByCode(providerCode).orElseThrow();
+    Provider provider = providerRepository.findByCode(workspaceId, providerCode).orElseThrow();
     hubService.updateProvider(adminUserId, workspaceId, provider.id(), baseUrl(basePath), true);
     UUID credentialId =
         hubService

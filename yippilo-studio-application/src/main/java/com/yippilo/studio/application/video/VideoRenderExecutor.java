@@ -17,12 +17,15 @@ import com.yippilo.studio.domain.media.MediaAsset;
 import com.yippilo.studio.domain.media.MediaAssetVersion;
 import com.yippilo.studio.domain.media.MediaKind;
 import com.yippilo.studio.domain.video.RenderStatus;
+import com.yippilo.studio.domain.video.SubtitleStyle;
+import com.yippilo.studio.domain.video.TransitionKind;
 import com.yippilo.studio.domain.video.VideoProductionStatus;
 import com.yippilo.studio.domain.video.VideoProject;
 import com.yippilo.studio.domain.video.VideoRender;
 import com.yippilo.studio.domain.video.VideoScene;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -274,11 +277,19 @@ public final class VideoRenderExecutor {
     }
     int width = render.resolution().width(render.aspectRatio());
     int height = render.resolution().height(render.aspectRatio());
-    List<MediaRenderer.SceneInput> sceneInputs = new ArrayList<>();
-    int index = 0;
+    Path musicFile = stageTrack(snapshot.music(), workDir, "music");
+    Path narrationFile = stageTrack(snapshot.narration(), workDir, "narration");
+    List<BigDecimal> plannedDurations = new ArrayList<>();
+    List<TransitionKind> transitions = new ArrayList<>();
     for (SceneSnapshot sceneSnapshot : snapshot.scenes()) {
-      index++;
-      int sceneNumber = index;
+      plannedDurations.add(sceneSnapshot.scene().durationSeconds());
+      transitions.add(sceneSnapshot.scene().transition());
+    }
+    List<BigDecimal> durations = alignToNarration(plannedDurations, transitions, narrationFile);
+    List<MediaRenderer.SceneInput> sceneInputs = new ArrayList<>();
+    for (int index = 0; index < snapshot.scenes().size(); index++) {
+      SceneSnapshot sceneSnapshot = snapshot.scenes().get(index);
+      int sceneNumber = index + 1;
       VideoScene scene = sceneSnapshot.scene();
       MediaAssetVersion version = sceneSnapshot.version();
       Path inputFile =
@@ -288,22 +299,16 @@ public final class VideoRenderExecutor {
                   + "."
                   + MediaObjectKeys.extensionForContentType(version.contentType()));
       copyObject(version.objectKey(), inputFile);
-      Path subtitleImage = null;
-      if (!scene.subtitle().isBlank()) {
-        subtitleImage = workDir.resolve("subtitle-" + sceneNumber + ".png");
-        writeFile(
-            subtitleImage,
-            textOverlayRenderer.subtitlePng(
-                width, height, scene.subtitle(), project.subtitleStyle()));
-      }
+      BigDecimal duration = durations.get(index);
       sceneInputs.add(
           new MediaRenderer.SceneInput(
               inputFile,
               scene.visualType(),
-              scene.durationSeconds(),
+              duration,
               scene.motionEffect(),
               scene.transition(),
-              subtitleImage));
+              subtitleCues(
+                  scene, sceneNumber, duration, width, height, workDir, project.subtitleStyle())));
     }
     renderAudioAndOutput(
         jobId,
@@ -316,8 +321,49 @@ public final class VideoRenderExecutor {
         width,
         height,
         sceneInputs,
-        snapshot.music(),
-        snapshot.narration());
+        musicFile,
+        narrationFile);
+  }
+
+  /**
+   * Aligns scene durations with the voiceover so cuts land on speech pauses and the voice is never
+   * truncated. Falls back to the authored durations when the narration cannot be probed.
+   */
+  private List<BigDecimal> alignToNarration(
+      List<BigDecimal> plannedDurations, List<TransitionKind> transitions, Path narrationFile) {
+    if (narrationFile == null) {
+      return plannedDurations;
+    }
+    try {
+      BigDecimal narrationSeconds = mediaRenderer.audioDurationSeconds(narrationFile);
+      List<MediaRenderer.SpeechPause> pauses = mediaRenderer.speechPauses(narrationFile);
+      return NarrationTimeline.align(plannedDurations, transitions, narrationSeconds, pauses);
+    } catch (RuntimeException failure) {
+      return plannedDurations;
+    }
+  }
+
+  /**
+   * Renders one overlay PNG per caption cue and returns the timed cues for the scene. Captions are
+   * split and spread over the scene duration so they follow the narration.
+   */
+  private List<MediaRenderer.SubtitleCue> subtitleCues(
+      VideoScene scene,
+      int sceneNumber,
+      BigDecimal duration,
+      int width,
+      int height,
+      Path workDir,
+      SubtitleStyle style) {
+    List<CaptionPlan.Cue> plan = CaptionPlan.cues(scene.subtitle(), duration);
+    List<MediaRenderer.SubtitleCue> cues = new ArrayList<>(plan.size());
+    for (int cueIndex = 0; cueIndex < plan.size(); cueIndex++) {
+      CaptionPlan.Cue cue = plan.get(cueIndex);
+      Path image = workDir.resolve("subtitle-" + sceneNumber + "-" + (cueIndex + 1) + ".png");
+      writeFile(image, textOverlayRenderer.captionBandPng(width, height, cue.text(), style));
+      cues.add(new MediaRenderer.SubtitleCue(image, cue.startSeconds(), cue.endSeconds()));
+    }
+    return cues;
   }
 
   private void renderAudioAndOutput(
@@ -331,10 +377,8 @@ public final class VideoRenderExecutor {
       int width,
       int height,
       List<MediaRenderer.SceneInput> sceneInputs,
-      AssetSnapshot music,
-      AssetSnapshot narration) {
-    Path musicFile = stageTrack(music, workDir, "music");
-    Path narrationFile = stageTrack(narration, workDir, "narration");
+      Path musicFile,
+      Path narrationFile) {
     Path watermarkImage = null;
     if (project.brandWatermark()) {
       watermarkImage = workDir.resolve("watermark.png");

@@ -4,34 +4,39 @@
   "messages": [],
   "result": [
     {
-      "id": "@cf/meta/llama-3.1-8b-instruct",
-      "name": "Llama 3.1 8B Instruct",
+      "id": "9e087485-23dc-47fa-997d-f5bfafc0c7cc",
+      "name": "@cf/meta/llama-3.1-8b-instruct",
       "task": { "name": "Text Generation" }
     },
     {
-      "id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "name": "Llama 3.3 70B Instruct FP8 Fast",
+      "id": "7a143886-c9bb-4a1c-be95-377b1973bc3b",
+      "name": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "task": { "name": "Text Generation" }
     },
     {
-      "id": "@cf/stabilityai/stable-diffusion-xl-base-1.0",
-      "name": "Stable Diffusion XL Base 1.0",
+      "id": "1b4c2a51-6a3e-49c8-9d0b-2f7c8a1e5d33",
+      "name": "@cf/stabilityai/stable-diffusion-xl-base-1.0",
       "task": { "name": "Text-to-Image" }
     },
     {
-      "id": "@cf/baai/bge-large-en-v1.5",
-      "name": "BGE Large EN v1.5",
+      "id": "c0f9a1d2-3b4e-4c5d-8e6f-7a8b9c0d1e2f",
+      "name": "@cf/baai/bge-large-en-v1.5",
       "task": { "name": "Text Embeddings" }
     },
     {
-      "id": "@cf/openai/whisper",
-      "name": "Whisper",
+      "id": "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+      "name": "@cf/openai/whisper",
       "task": { "name": "Automatic Speech Recognition" }
     },
     {
-      "id": "@cf/deepgram/aura-1-tts",
-      "name": "Deepgram Aura 1 TTS",
+      "id": "8d7c6b5a-4f3e-4d2c-9b1a-0f9e8d7c6b5a",
+      "name": "@cf/deepgram/aura-1-tts",
       "task": { "name": "Text-to-Speech" }
+    },
+    {
+      "id": "@cf/black-forest-labs/flux-1-schnell",
+      "name": "Flux 1 Schnell",
+      "task": { "name": "Text-to-Image" }
     }
   ]
 }

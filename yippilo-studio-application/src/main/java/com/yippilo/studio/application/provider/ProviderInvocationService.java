@@ -35,6 +35,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -49,6 +50,9 @@ import java.util.function.Supplier;
  * so no paid call can bypass ceilings or budgets.
  */
 public final class ProviderInvocationService {
+
+  /** Ceiling for one retry wait, even when a provider asks for a longer {@code Retry-After}. */
+  private static final Duration MAX_RETRY_BACKOFF = Duration.ofSeconds(30);
 
   /** Command for a text generation call routed through the task mappings. */
   public record TextGenerationCommand(
@@ -753,7 +757,7 @@ public final class ProviderInvocationService {
       } catch (ProviderCallException exception) {
         if (exception.retryable() && attempt < context.mapping().maxRetries()) {
           attempt++;
-          backoff();
+          backoff(attempt, exception.retryAfter());
           continue;
         }
         throw exception;
@@ -883,7 +887,7 @@ public final class ProviderInvocationService {
       } catch (ProviderCallException exception) {
         if (exception.retryable() && attempt < maxRetries) {
           attempt++;
-          backoff();
+          backoff(attempt, exception.retryAfter());
           continue;
         }
         throw exception;
@@ -943,11 +947,30 @@ public final class ProviderInvocationService {
   }
 
   private void backoff() {
+    backoff(1, null);
+  }
+
+  /**
+   * Waits before the next attempt: exponential from the configured base (attempt 1 = base × 2,
+   * doubling up to {@link #MAX_RETRY_BACKOFF}), extended when the provider asked for a longer wait
+   * through {@code Retry-After}. A zero base disables waiting entirely (used by tests).
+   */
+  private void backoff(int attempt, Duration retryAfter) {
     if (limits.retryBackoff().isZero()) {
       return;
     }
+    Duration wait = limits.retryBackoff().multipliedBy(1L << Math.min(Math.max(attempt, 0), 5));
+    if (wait.compareTo(MAX_RETRY_BACKOFF) > 0) {
+      wait = MAX_RETRY_BACKOFF;
+    }
+    if (retryAfter != null && retryAfter.compareTo(wait) > 0) {
+      wait = retryAfter.compareTo(MAX_RETRY_BACKOFF) > 0 ? MAX_RETRY_BACKOFF : retryAfter;
+    }
+    if (wait.isZero() || wait.isNegative()) {
+      return;
+    }
     try {
-      Thread.sleep(limits.retryBackoff().toMillis());
+      Thread.sleep(wait.toMillis());
     } catch (InterruptedException exception) {
       Thread.currentThread().interrupt();
       throw new ProviderCallException(

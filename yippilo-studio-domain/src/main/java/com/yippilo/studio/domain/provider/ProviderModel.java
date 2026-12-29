@@ -7,11 +7,14 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * A model exposed by a provider (SRS §6.2 provider_models). Capabilities are the source of truth
- * for routing: a provider/model never claims a modality it does not declare here.
+ * A model exposed by a provider inside one workspace (SRS §6.2 provider_models, FR-WS-004). Models
+ * are discovered with a workspace credential, so each workspace owns its own model rows and
+ * enable/capability state. Capabilities are the source of truth for routing: a provider/model never
+ * claims a modality it does not declare here.
  */
 public record ProviderModel(
     UUID id,
+    UUID workspaceId,
     UUID providerId,
     String externalModelId,
     String displayName,
@@ -25,6 +28,7 @@ public record ProviderModel(
 
   public ProviderModel {
     Objects.requireNonNull(id, "id");
+    Objects.requireNonNull(workspaceId, "workspaceId");
     Objects.requireNonNull(providerId, "providerId");
     if (externalModelId == null || externalModelId.isBlank() || externalModelId.length() > 200) {
       throw new IllegalArgumentException("externalModelId must be 1..200 characters");
@@ -54,6 +58,7 @@ public record ProviderModel(
   public ProviderModel withEnabled(boolean newEnabled) {
     return new ProviderModel(
         id,
+        workspaceId,
         providerId,
         externalModelId,
         displayName,

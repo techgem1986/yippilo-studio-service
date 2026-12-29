@@ -41,9 +41,13 @@ public class ModelController {
   }
 
   @GetMapping
-  @Operation(summary = "List provider models and capabilities")
-  public List<ProviderModelResponse> list() {
-    return routingService.listModels().stream().map(ProviderModelResponse::from).toList();
+  @Operation(summary = "List provider models discovered in the workspace")
+  public List<ProviderModelResponse> list(
+      Authentication authentication, HttpServletRequest request) {
+    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    return routingService.listModels(context.userId(), context.workspaceId()).stream()
+        .map(ProviderModelResponse::from)
+        .toList();
   }
 
   @PatchMapping("/{id}")

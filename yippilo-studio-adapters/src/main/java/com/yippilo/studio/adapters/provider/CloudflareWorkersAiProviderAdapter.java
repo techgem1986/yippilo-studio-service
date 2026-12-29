@@ -18,6 +18,8 @@ import com.yippilo.studio.application.provider.ai.TokenUsage;
 import com.yippilo.studio.domain.provider.CapabilitiesSource;
 import com.yippilo.studio.domain.provider.Capability;
 import com.yippilo.studio.domain.provider.HealthStatus;
+import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -25,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
@@ -56,6 +59,12 @@ public class CloudflareWorkersAiProviderAdapter
 
   private static final String PRICING_NOTE =
       "Cloudflare Workers AI pricing snapshot 2026-12; verify current pricing";
+
+  /** Default pause for a Workers AI "out of capacity" rejection when no Retry-After is sent. */
+  private static final Duration CAPACITY_RETRY_HINT = Duration.ofSeconds(2);
+
+  /** Upper bound for one capacity backoff step. */
+  private static final Duration MAX_CAPACITY_BACKOFF = Duration.ofSeconds(10);
 
   private static final Map<String, Map<String, Object>> TEXT_PRICING_SNAPSHOT =
       Map.of(
@@ -98,9 +107,93 @@ public class CloudflareWorkersAiProviderAdapter
               + " before configuring budgets");
 
   private final ProviderHttpTransport transport;
+  private final CloudflareWorkersAiThrottle throttle;
+  private final ProviderRateLimiter requestLimiter;
+  private final ProviderRateLimiter imageLimiter;
 
+  /** Adapter without pacing (tests, or when no throttle policy is wired). */
   public CloudflareWorkersAiProviderAdapter(ProviderHttpTransport transport) {
+    this(transport, CloudflareWorkersAiThrottle.disabled());
+  }
+
+  @Autowired
+  public CloudflareWorkersAiProviderAdapter(
+      ProviderHttpTransport transport, CloudflareWorkersAiThrottle throttle) {
     this.transport = transport;
+    this.throttle = throttle == null ? CloudflareWorkersAiThrottle.disabled() : throttle;
+    this.requestLimiter = new ProviderRateLimiter(this.throttle.requestsPerMinute(), Duration.ZERO);
+    this.imageLimiter =
+        new ProviderRateLimiter(
+            this.throttle.imageRequestsPerMinute(), this.throttle.imageMinInterval());
+  }
+
+  /** Reserves a send slot so this account stays inside the paced Cloudflare request budget. */
+  private void pace(CredentialContext context, boolean image) {
+    String account = context.baseUrl().toString();
+    requestLimiter.acquire(account);
+    if (image) {
+      imageLimiter.acquire(account);
+    }
+  }
+
+  /**
+   * POSTs an inference request through the account's request pacer. Workers AI answers "Out of
+   * capacity" (code 3040, HTTP 429) when its model pool is saturated; that is transient, so it is
+   * retried a couple of times — honouring {@code Retry-After} when Cloudflare sends one — before
+   * the failure is surfaced to the caller.
+   */
+  private ProviderHttpTransport.Response runInference(
+      CredentialContext context,
+      String modelId,
+      Map<String, Object> body,
+      String action,
+      boolean image) {
+    URI uri = resolve(context, "/run/" + modelId);
+    Map<String, String> headers = ProviderJson.bearer(context.apiKey());
+    String json = ProviderJson.write(body);
+    Duration timeout = timeout(context);
+    int attempt = 0;
+    while (true) {
+      pace(context, image);
+      ProviderHttpTransport.Response response = transport.postJson(uri, headers, json, timeout);
+      if (attempt >= throttle.capacityRetries() || !capacityRejected(response)) {
+        return response;
+      }
+      attempt++;
+      sleep(retryDelay(response, attempt));
+    }
+  }
+
+  /**
+   * True for Cloudflare's transient "out of capacity" / throttling rejections (3040 or bare 429).
+   */
+  private static boolean capacityRejected(ProviderHttpTransport.Response response) {
+    if (response.status() != 429) {
+      return false;
+    }
+    Integer code = cloudflareErrorCode(response);
+    return code == null || code == 3040;
+  }
+
+  private Duration retryDelay(ProviderHttpTransport.Response response, int attempt) {
+    Duration hint = response.retryAfter();
+    Duration backoff = throttle.capacityBackoff().multipliedBy(attempt);
+    Duration delay = hint == null || hint.compareTo(backoff) < 0 ? backoff : hint;
+    return delay.compareTo(MAX_CAPACITY_BACKOFF) > 0 ? MAX_CAPACITY_BACKOFF : delay;
+  }
+
+  private static void sleep(Duration delay) {
+    if (delay == null || delay.isZero() || delay.isNegative()) {
+      return;
+    }
+    try {
+      Thread.sleep(delay.toMillis());
+    } catch (InterruptedException exception) {
+      Thread.currentThread().interrupt();
+      throw new ProviderCallException(
+          ProviderFailureType.UNAVAILABLE,
+          "Interrupted while waiting to retry a Cloudflare capacity error.");
+    }
   }
 
   @Override
@@ -143,6 +236,7 @@ public class CloudflareWorkersAiProviderAdapter
     if (missingAccountId(context)) {
       return CredentialValidationResult.invalid(ACCOUNT_HINT);
     }
+    pace(context, false);
     ProviderHttpTransport.Response response =
         transport.get(
             resolve(context, "/models/search?page=1&per_page=1"),
@@ -165,12 +259,13 @@ public class CloudflareWorkersAiProviderAdapter
   @Override
   public ModelDiscovery discoverModels(CredentialContext context) {
     requireAccountId(context);
+    pace(context, false);
     ProviderHttpTransport.Response response =
         transport.get(
             resolve(context, "/models/search?page=1&per_page=100"),
             ProviderJson.bearer(context.apiKey()),
             timeout(context));
-    requireSuccess(response, "model discovery");
+    requireCloudflareSuccess(response, "model discovery");
     JsonNode root = ProviderJson.parse(response.text());
     requireSuccessFlag(root, "model discovery");
     JsonNode result = ProviderJson.node(root, "result");
@@ -178,22 +273,23 @@ public class CloudflareWorkersAiProviderAdapter
     if (result != null && result.isArray()) {
       for (JsonNode item : result) {
         String id = ProviderJson.text(item, "id");
-        if (id == null || id.isBlank()) {
+        String name = ProviderJson.text(item, "name");
+        String modelId = modelId(id, name);
+        if (modelId == null) {
           continue;
         }
-        Capability capability = capabilityForModel(item, id);
+        Capability capability = capabilityForModel(item, modelId);
         if (capability == null) {
           continue; // unsupported modality (embeddings, translation, …) — never claimed
         }
-        String name = ProviderJson.text(item, "name");
-        String displayName = name == null || name.isBlank() ? id : name;
+        String displayName = displayName(name, modelId);
         Map<String, Object> pricing =
             capability == Capability.TEXT
-                ? TEXT_PRICING_SNAPSHOT.getOrDefault(id, APPROXIMATE_TEXT_PRICING)
+                ? TEXT_PRICING_SNAPSHOT.getOrDefault(modelId, APPROXIMATE_TEXT_PRICING)
                 : UNKNOWN_IMAGE_PRICING;
         models.add(
             new DiscoveredModel(
-                id,
+                modelId,
                 displayName,
                 capability,
                 List.of(capability),
@@ -210,6 +306,7 @@ public class CloudflareWorkersAiProviderAdapter
     if (missingAccountId(context)) {
       return HealthCheckResult.of(HealthStatus.DOWN, null, ACCOUNT_HINT);
     }
+    pace(context, false);
     ProviderHttpTransport.Response response =
         transport.get(
             resolve(context, "/models/search?page=1&per_page=1"),
@@ -248,12 +345,8 @@ public class CloudflareWorkersAiProviderAdapter
     body.put("messages", messages);
     body.put("max_tokens", request.maxOutputTokens());
     ProviderHttpTransport.Response response =
-        transport.postJson(
-            resolve(context, "/run/" + modelId),
-            ProviderJson.bearer(context.apiKey()),
-            ProviderJson.write(body),
-            timeout(context));
-    requireSuccess(response, "text generation");
+        runInference(context, modelId, body, "text generation", false);
+    requireCloudflareSuccess(response, "text generation");
     JsonNode root = ProviderJson.parse(response.text());
     requireSuccessFlag(root, "text generation");
     JsonNode result = ProviderJson.node(root, "result");
@@ -283,12 +376,8 @@ public class CloudflareWorkersAiProviderAdapter
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("prompt", request.prompt());
     ProviderHttpTransport.Response response =
-        transport.postJson(
-            resolve(context, "/run/" + modelId),
-            ProviderJson.bearer(context.apiKey()),
-            ProviderJson.write(body),
-            timeout(context));
-    requireSuccess(response, "image generation");
+        runInference(context, modelId, body, "image generation", true);
+    requireCloudflareSuccess(response, "image generation");
     byte[] imageBytes;
     String mimeType;
     String contentType =
@@ -349,12 +438,8 @@ public class CloudflareWorkersAiProviderAdapter
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("audio", Base64.getEncoder().encodeToString(request.audioBytes()));
     ProviderHttpTransport.Response response =
-        transport.postJson(
-            resolve(context, "/run/" + modelId),
-            ProviderJson.bearer(context.apiKey()),
-            ProviderJson.write(body),
-            timeout(context));
-    requireSuccess(response, "transcription");
+        runInference(context, modelId, body, "transcription", false);
+    requireCloudflareSuccess(response, "transcription");
     JsonNode root = ProviderJson.parse(response.text());
     requireSuccessFlag(root, "transcription");
     JsonNode result = ProviderJson.node(root, "result");
@@ -383,12 +468,8 @@ public class CloudflareWorkersAiProviderAdapter
       body.put("lang", request.voice());
     }
     ProviderHttpTransport.Response response =
-        transport.postJson(
-            resolve(context, "/run/" + modelId),
-            ProviderJson.bearer(context.apiKey()),
-            ProviderJson.write(body),
-            timeout(context));
-    requireSuccess(response, "speech generation");
+        runInference(context, modelId, body, "speech generation", false);
+    requireCloudflareSuccess(response, "speech generation");
     byte[] audioBytes;
     String mimeType = "audio/mpeg";
     if (response.contentType() != null && response.contentType().startsWith("audio/")) {
@@ -423,6 +504,34 @@ public class CloudflareWorkersAiProviderAdapter
   private static boolean missingAccountId(CredentialContext context) {
     String base = context.baseUrl().toString().toLowerCase(Locale.ROOT);
     return base.contains(ACCOUNT_PLACEHOLDER.toLowerCase(Locale.ROOT));
+  }
+
+  /**
+   * Resolves the model identifier Cloudflare's {@code /run/<model>} endpoint expects. The live
+   * Model Search response reports an internal universal UUID in {@code id} and the canonical
+   * {@code @cf/<author>/<model>} name in {@code name}, while older captures report the canonical
+   * name in {@code id} — prefer whichever field looks like a model name so {@code id} is never a
+   * non-callable UUID.
+   */
+  private static String modelId(String id, String name) {
+    if (isCanonicalModelName(id)) {
+      return id;
+    }
+    if (isCanonicalModelName(name)) {
+      return name;
+    }
+    if (name != null && !name.isBlank()) {
+      return name;
+    }
+    return id == null || id.isBlank() ? null : id;
+  }
+
+  private static boolean isCanonicalModelName(String value) {
+    return value != null && !value.isBlank() && (value.startsWith("@") || value.contains("/"));
+  }
+
+  private static String displayName(String name, String modelId) {
+    return name == null || name.isBlank() || name.equals(modelId) ? modelId : name;
   }
 
   private static String requireModelId(String externalModelId) {
@@ -485,9 +594,115 @@ public class CloudflareWorkersAiProviderAdapter
     return null;
   }
 
+  /**
+   * Classifies a Cloudflare failure using the provider's documented error codes (see
+   * developers.cloudflare.com/workers-ai/platform/errors) before falling back to the generic
+   * HTTP-status mapping, and carries any {@code Retry-After} hint to the retry loop.
+   */
+  private static void requireCloudflareSuccess(
+      ProviderHttpTransport.Response response, String action) {
+    if (response.success()) {
+      return;
+    }
+    ProviderCallException typed =
+        cloudflareFailure(parseQuietly(response.text()), response, action);
+    if (typed != null) {
+      throw typed;
+    }
+    requireSuccess(response, action);
+  }
+
+  private static ProviderCallException cloudflareFailure(
+      JsonNode root, ProviderHttpTransport.Response response, String action) {
+    Integer code = cloudflareErrorCode(root);
+    if (code == null) {
+      return null;
+    }
+    String detail = cloudflareErrorDetail(root);
+    String suffix = detail == null ? "" : " " + detail;
+    Duration hint = response == null ? null : response.retryAfter();
+    return switch (code) {
+      case 3036 ->
+          new ProviderCallException(
+              ProviderFailureType.RATE_LIMITED,
+              false,
+              "Cloudflare's daily free Workers AI allocation (10,000 neurons) is exhausted; upgrade"
+                  + " to the Workers Paid plan or try again tomorrow."
+                  + suffix);
+      case 3040 ->
+          new ProviderCallException(
+              ProviderFailureType.RATE_LIMITED,
+              true,
+              "Cloudflare Workers AI is temporarily out of capacity during "
+                  + action
+                  + "."
+                  + suffix,
+              hint == null ? CAPACITY_RETRY_HINT : hint);
+      case 3007 ->
+          new ProviderCallException(
+              ProviderFailureType.TIMEOUT,
+              true,
+              "Cloudflare timed out during " + action + "." + suffix,
+              hint);
+      case 5035, 5016 ->
+          new ProviderCallException(
+              ProviderFailureType.CONFIGURATION,
+              "Cloudflare requires a Workers Paid plan or a signed model agreement for this model."
+                  + suffix);
+      case 5018, 3041, 3023 ->
+          new ProviderCallException(
+              ProviderFailureType.AUTHENTICATION,
+              "Cloudflare did not allow this account to run the model." + suffix);
+      default ->
+          new ProviderCallException(
+              ProviderFailureType.INVALID_REQUEST,
+              "Cloudflare rejected " + action + " (error code " + code + ")." + suffix);
+    };
+  }
+
+  private static Integer cloudflareErrorCode(ProviderHttpTransport.Response response) {
+    return cloudflareErrorCode(parseQuietly(response.text()));
+  }
+
+  private static Integer cloudflareErrorCode(JsonNode root) {
+    JsonNode errors = root == null ? null : root.get("errors");
+    if (errors == null || !errors.isArray() || errors.isEmpty()) {
+      return null;
+    }
+    return ProviderJson.integer(errors.get(0), "code");
+  }
+
+  private static String cloudflareErrorDetail(JsonNode root) {
+    JsonNode errors = root == null ? null : root.get("errors");
+    if (errors == null || !errors.isArray() || errors.isEmpty()) {
+      return null;
+    }
+    String message = ProviderJson.text(errors.get(0), "message");
+    if (message == null || message.isBlank()) {
+      return null;
+    }
+    String flattened = message.replaceAll("\\s+", " ").trim();
+    return flattened.length() > 160 ? flattened.substring(0, 160) + "…" : flattened;
+  }
+
+  private static JsonNode parseQuietly(String body) {
+    if (body == null || body.isBlank()) {
+      return null;
+    }
+    try {
+      return ProviderJson.parse(body);
+    } catch (RuntimeException ignored) {
+      return null;
+    }
+  }
+
   private static void requireSuccessFlag(JsonNode root, String action) {
     JsonNode success = root == null ? null : root.get("success");
     if (success != null && success.isBoolean() && !success.asBoolean()) {
+      ProviderCallException typed = cloudflareFailure(root, null, action);
+      if (typed != null) {
+        throw typed;
+      }
       throw new ProviderCallException(
           ProviderFailureType.INVALID_REQUEST,
           "Cloudflare reported an error during " + action + ".");

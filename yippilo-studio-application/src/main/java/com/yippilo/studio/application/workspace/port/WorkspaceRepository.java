@@ -20,4 +20,7 @@ public interface WorkspaceRepository {
   void update(Workspace workspace);
 
   boolean deleteById(UUID id);
+
+  /** Every workspace id, oldest first — used to provision per-workspace rows at startup. */
+  java.util.List<UUID> findAllIds();
 }

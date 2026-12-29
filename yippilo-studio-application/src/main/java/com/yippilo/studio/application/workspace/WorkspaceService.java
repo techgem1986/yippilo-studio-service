@@ -8,6 +8,7 @@ import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.workspace.port.MembershipRepository;
 import com.yippilo.studio.application.workspace.port.ProjectRepository;
+import com.yippilo.studio.application.workspace.port.WorkspaceProvisioner;
 import com.yippilo.studio.application.workspace.port.WorkspaceRepository;
 import com.yippilo.studio.domain.identity.UserAccount;
 import com.yippilo.studio.domain.identity.UserRole;
@@ -35,6 +36,7 @@ public final class WorkspaceService {
   private final MembershipRepository membershipRepository;
   private final ProjectRepository projectRepository;
   private final UserRepository userRepository;
+  private final List<WorkspaceProvisioner> provisioners;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -45,6 +47,7 @@ public final class WorkspaceService {
       MembershipRepository membershipRepository,
       ProjectRepository projectRepository,
       UserRepository userRepository,
+      List<WorkspaceProvisioner> provisioners,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -53,6 +56,7 @@ public final class WorkspaceService {
     this.membershipRepository = membershipRepository;
     this.projectRepository = projectRepository;
     this.userRepository = userRepository;
+    this.provisioners = List.copyOf(provisioners);
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
@@ -86,6 +90,7 @@ public final class WorkspaceService {
       membershipRepository.upsert(
           new WorkspaceMember(workspace.id(), userId, UserRole.ADMIN, "ACTIVE", now));
       projectRepository.insert(new Project(idGenerator.nextId(), workspace.id(), "General", now));
+      provisioners.forEach(provisioner -> provisioner.provision(workspace.id()));
       audit(
           workspace.id(),
           userId,

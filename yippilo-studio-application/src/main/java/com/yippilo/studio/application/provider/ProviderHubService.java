@@ -49,10 +49,12 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Provider catalog, workspace credential and model discovery use cases (FR-AI-001..006, FR-AI-014,
- * FR-AI-015, FR-BILL-001/002). Provider catalog mutations and credential changes require workspace
- * ADMIN; reads, validation and health probes require an active member. Secrets are encrypted with
- * AAD bound to workspace+provider and only the masked view ever leaves this service.
+ * Workspace provider registry, credential and model discovery use cases (FR-AI-001..006, FR-AI-014,
+ * FR-AI-015, FR-BILL-001/002, FR-WS-004). Providers, their health snapshots and their discovered
+ * models belong to exactly one workspace; nothing here reads or mutates another workspace's
+ * registry. Registry mutations and credential changes require workspace ADMIN; reads, validation
+ * and health probes require an active member. Secrets are encrypted with AAD bound to
+ * workspace+provider and only the masked view ever leaves this service.
  */
 public final class ProviderHubService {
 
@@ -130,58 +132,14 @@ public final class ProviderHubService {
     this.clock = clock;
   }
 
-  /**
-   * Seeds the built-in provider catalog from registered adapters (idempotent). Static, public
-   * endpoints only; custom OpenAI-compatible endpoints are registered by a workspace admin.
-   */
-  public int seedCatalog() {
-    int inserted = 0;
-    Instant now = clock.instant();
-    for (ProviderAdapter adapter : adapterRegistry.all()) {
-      if (adapter.customEndpoint() || providerRepository.existsByCode(adapter.providerCode())) {
-        continue;
-      }
-      List<Capability> capabilities =
-          adapter.supportedCapabilities().stream()
-              .sorted(Comparator.comparing(Enum::name))
-              .toList();
-      if (capabilities.isEmpty()) {
-        continue;
-      }
-      try {
-        Provider provider =
-            new Provider(
-                idGenerator.nextId(),
-                adapter.providerCode(),
-                adapter.displayName(),
-                adapter.vendor(),
-                adapter.defaultBaseUrl(),
-                AuthType.API_KEY,
-                true,
-                false,
-                capabilities,
-                HealthStatus.UNKNOWN,
-                null,
-                null,
-                null,
-                now);
-        providerRepository.insert(provider);
-        inserted++;
-      } catch (IllegalArgumentException exception) {
-        throw new IllegalStateException(
-            "Invalid static provider catalog entry for " + adapter.providerCode(), exception);
-      }
-    }
-    return inserted;
-  }
-
   public List<Provider> listProviders(UUID workspaceId) {
     return providerRepository.findAllForWorkspace(workspaceId);
   }
 
-  public Provider getProvider(UUID providerId) {
+  /** Resolves a provider inside the workspace; another workspace's provider is a 404. */
+  public Provider getProvider(UUID workspaceId, UUID providerId) {
     return providerRepository
-        .findById(providerId)
+        .findById(workspaceId, providerId)
         .orElseThrow(
             () -> ApplicationException.notFound("PROVIDER_NOT_FOUND", "Provider not found."));
   }
@@ -220,6 +178,7 @@ public final class ProviderHubService {
       provider =
           new Provider(
               idGenerator.nextId(),
+              workspaceId,
               code,
               command.providerName(),
               command.vendor(),
@@ -237,29 +196,7 @@ public final class ProviderHubService {
       throw ApplicationException.validation("INVALID_PROVIDER", exception.getMessage());
     }
     endpointGuard.validateRegistration(toUri(provider.baseUrl()));
-    Optional<Provider> existing = providerRepository.findByCode(code);
-    if (existing.isPresent()) {
-      Provider current = existing.get();
-      if (!current.customEndpoint()
-          && !adapter.customEndpoint()
-          && providerRepository.existsRemoval(workspaceId, code)) {
-        transactions.inTransaction(() -> {
-          providerRepository.clearRemoval(workspaceId, code);
-          providerRepository.update(
-              current
-                  .withProviderName(command.providerName())
-                  .withBaseUrl(baseUrl, clock.instant()));
-          auditPort.record(
-              new AuditEntry(
-                  workspaceId,
-                  actorUserId,
-                  "PROVIDER_RESTORED",
-                  "provider",
-                  current.id().toString(),
-                  Map.of("providerCode", code)));
-        });
-        return providerRepository.findById(current.id()).orElse(current);
-      }
+    if (providerRepository.existsByCode(workspaceId, code)) {
       throw ApplicationException.conflict(
           "PROVIDER_CODE_EXISTS", "A provider with code '" + code + "' already exists.");
     }
@@ -283,7 +220,7 @@ public final class ProviderHubService {
   public Provider updateProvider(
       UUID actorUserId, UUID workspaceId, UUID providerId, String baseUrl, Boolean enabled) {
     WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    Provider existing = getProvider(providerId);
+    Provider existing = getProvider(workspaceId, providerId);
     Provider updated = existing;
     if (baseUrl != null && !baseUrl.isBlank() && !baseUrl.trim().equals(existing.baseUrl())) {
       try {
@@ -316,37 +253,20 @@ public final class ProviderHubService {
   }
 
   /**
-   * Deregisters/deletes a provider (FR-AI-001). The caller must be a workspace ADMIN. Deletion is
-   * refused while other workspaces still hold credentials or task routes that reference its models,
-   * because the provider catalog and its models are shared. Removing the active workspace's
-   * credentials and its task routes (FK SET NULL) is expected and confirmed by the caller. Built-in
-   * provider codes are tombstoned so startup seeding does not recreate them until re-registered.
+   * Deregisters/deletes a provider from the workspace registry (FR-AI-001, FR-WS-004). The caller
+   * must be a workspace ADMIN. Providers, credentials and models are workspace-owned, so deletion
+   * only touches this workspace: its credentials and discovered models cascade with the provider
+   * row and its task routes are cleared. Other workspaces keep their own registry untouched.
    */
   public void deleteProvider(UUID actorUserId, UUID workspaceId, UUID providerId) {
     WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    Provider provider = getProvider(providerId);
-    if (credentialRepository.existsForProviderOutsideWorkspace(providerId, workspaceId)) {
-      throw ApplicationException.conflict(
-          "PROVIDER_IN_USE",
-          "This provider still has credentials in another workspace; remove them before deleting it.");
-    }
-    if (taskMappingRepository.existsOutsideWorkspaceForProvider(providerId, workspaceId)) {
-      throw ApplicationException.conflict(
-          "PROVIDER_IN_USE",
-          "This provider's models are routed in another workspace; update those routes before deleting it.");
-    }
-    boolean builtInCatalogEntry =
-        adapterRegistry
-            .find(provider.providerCode())
-            .map(adapter -> !adapter.customEndpoint())
-            .orElse(false);
+    Provider provider = getProvider(workspaceId, providerId);
     transactions.inTransaction(() -> {
-      if (builtInCatalogEntry) {
-        credentialRepository.deleteByWorkspaceAndProvider(workspaceId, providerId);
-        taskMappingRepository.clearForWorkspaceAndProvider(workspaceId, providerId);
+      taskMappingRepository.clearForWorkspaceAndProvider(workspaceId, providerId);
+      providerRepository.deleteById(workspaceId, providerId);
+      if (builtInCatalogEntry(provider)) {
+        // Remember the removal so catalog seeding does not recreate it until it is re-registered.
         providerRepository.recordRemoval(workspaceId, provider.providerCode(), clock.instant());
-      } else {
-        providerRepository.deleteById(providerId);
       }
       auditPort.record(
           new AuditEntry(
@@ -363,7 +283,7 @@ public final class ProviderHubService {
 
   public ModelDiscoveryResult discoverModels(UUID actorUserId, UUID workspaceId, UUID providerId) {
     WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    Provider provider = getProvider(providerId);
+    Provider provider = getProvider(workspaceId, providerId);
     ProviderAdapter adapter = requireAdapter(provider);
     ProviderCredential credential = requireEnabledCredential(workspaceId, providerId);
     CredentialContext context = credentialContext(provider, credential);
@@ -381,6 +301,7 @@ public final class ProviderHubService {
         candidates.add(
             new ProviderModel(
                 idGenerator.nextId(),
+                workspaceId,
                 providerId,
                 discovered.externalModelId(),
                 discovered.displayName(),
@@ -396,7 +317,7 @@ public final class ProviderHubService {
       }
     }
     transactions.inTransaction(() -> {
-      modelRepository.upsertDiscovered(providerId, candidates);
+      modelRepository.upsertDiscovered(workspaceId, providerId, candidates);
       auditPort.record(
           new AuditEntry(
               workspaceId,
@@ -412,12 +333,12 @@ public final class ProviderHubService {
         providerId,
         discovery.source(),
         discovery.models().size(),
-        modelRepository.listByProvider(providerId));
+        modelRepository.listByProvider(workspaceId, providerId));
   }
 
   public ProviderHealth checkHealth(UUID actorUserId, UUID workspaceId, UUID providerId) {
     WorkspaceAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    Provider provider = getProvider(providerId);
+    Provider provider = getProvider(workspaceId, providerId);
     Instant now = clock.instant();
     Optional<ProviderAdapter> adapter = adapterRegistry.find(provider.providerCode());
     if (adapter.isEmpty()) {
@@ -499,11 +420,7 @@ public final class ProviderHubService {
   public CredentialView addCredential(
       UUID actorUserId, UUID workspaceId, AddCredentialCommand command) {
     WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    Provider provider =
-        providerRepository
-            .findById(command.providerId())
-            .orElseThrow(
-                () -> ApplicationException.notFound("PROVIDER_NOT_FOUND", "Provider not found."));
+    Provider provider = getProvider(workspaceId, command.providerId());
     String name = command.credentialName() == null ? "" : command.credentialName().trim();
     if (name.isEmpty() || name.length() > 120) {
       throw ApplicationException.validation(
@@ -573,7 +490,7 @@ public final class ProviderHubService {
   public CredentialView validateCredential(UUID actorUserId, UUID workspaceId, UUID credentialId) {
     WorkspaceAccess.requireMember(workspaceService, workspaceId, actorUserId);
     ProviderCredential credential = requireCredential(workspaceId, credentialId);
-    Provider provider = getProvider(credential.providerId());
+    Provider provider = getProvider(workspaceId, credential.providerId());
     ProviderAdapter adapter = requireAdapter(provider);
     CredentialContext context = credentialContext(provider, credential);
     endpointGuard.validateForCall(toUri(provider.baseUrl()));
@@ -663,6 +580,18 @@ public final class ProviderHubService {
             .orElse(BigDecimal.ZERO);
     BigDecimal spent = budgetService.credentialSpentThisMonth(credential.id());
     return new CredentialView(credential, monthlyBudget, spent, validationDetail);
+  }
+
+  /**
+   * True for the built-in adapter catalog entries (as opposed to a custom OpenAI-compatible
+   * endpoint registered by a workspace admin). Built-in removals are tombstoned per workspace so
+   * catalog seeding does not recreate them.
+   */
+  private boolean builtInCatalogEntry(Provider provider) {
+    return adapterRegistry
+        .find(provider.providerCode())
+        .map(adapter -> !adapter.customEndpoint())
+        .orElse(false);
   }
 
   private ProviderAdapter requireAdapter(Provider provider) {

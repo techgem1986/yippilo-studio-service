@@ -1,5 +1,6 @@
 package com.yippilo.studio.adapters.rendering;
 
+import com.yippilo.studio.application.video.TextOverlayRenderer;
 import com.yippilo.studio.application.video.port.MediaRenderer;
 import com.yippilo.studio.domain.video.MotionEffect;
 import com.yippilo.studio.domain.video.RenderQuality;
@@ -10,6 +11,7 @@ import java.math.RoundingMode;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Pure FFmpeg argument construction for video composition (FR-VID-002..014). The filter graph
@@ -30,9 +32,23 @@ public final class FfmpegCommandBuilder {
   private static final BigDecimal MAX_TRANSITION_SECONDS = new BigDecimal("0.5");
   private static final BigDecimal MIN_TRANSITION_SECONDS = new BigDecimal("0.05");
 
+  /**
+   * Total zoom travel of a slow push/zoom across a full scene (18% is clearly visible on a phone).
+   */
+  private static final double ZOOM_RANGE = 0.18;
+
   private FfmpegCommandBuilder() {}
 
   public static Plan videoPlan(MediaRenderer.RenderRequest request) {
+    return videoPlan(request, null);
+  }
+
+  /**
+   * Builds the render command. When {@code loudness} carries a measurement of the mix, the audio is
+   * normalised with a transparent linear gain; otherwise peaks are only limited, so a render never
+   * fails because the optional measurement pass did not run.
+   */
+  public static Plan videoPlan(MediaRenderer.RenderRequest request, LoudnessMeasurement loudness) {
     List<MediaRenderer.SceneInput> scenes = request.scenes();
     if (scenes == null || scenes.isEmpty()) {
       throw new IllegalArgumentException("At least one scene is required to plan a render.");
@@ -42,7 +58,7 @@ public final class FfmpegCommandBuilder {
     args.addAll(List.of("-y", "-nostdin", "-hide_banner", "-loglevel", "error"));
     int inputCount = 0;
     int[] videoInput = new int[scenes.size()];
-    int[] subtitleInput = new int[scenes.size()];
+    int[][] subtitleInputs = new int[scenes.size()][];
     for (int i = 0; i < scenes.size(); i++) {
       MediaRenderer.SceneInput scene = scenes.get(i);
       BigDecimal duration = seconds(scene.durationSeconds());
@@ -53,21 +69,17 @@ public final class FfmpegCommandBuilder {
             List.of("-stream_loop", "-1", "-t", fmt(duration), "-i", scene.file().toString()));
       }
       videoInput[i] = inputCount++;
-      if (scene.subtitleImage() != null) {
-        args.addAll(
-            List.of(
-                "-loop",
-                "1",
-                "-framerate",
-                String.valueOf(fps),
-                "-t",
-                fmt(duration),
-                "-i",
-                scene.subtitleImage().toString()));
-        subtitleInput[i] = inputCount++;
-      } else {
-        subtitleInput[i] = -1;
+      List<MediaRenderer.SubtitleCue> cues = scene.subtitleCues();
+      int[] cueInputs = new int[cues.size()];
+      for (int cue = 0; cue < cues.size(); cue++) {
+        // Each caption still is decoded exactly once: the graph duplicates that frame for the cue's
+        // duration (tpad clones the frame reference). Looping the PNG input at the video frame rate
+        // instead made FFmpeg decode the same image 30 times a second per cue and pushed renders
+        // past the worker container's memory limit.
+        args.addAll(List.of("-threads", "1", "-i", cues.get(cue).image().toString()));
+        cueInputs[cue] = inputCount++;
       }
+      subtitleInputs[i] = cueInputs;
     }
     BigDecimal[] durations = new BigDecimal[scenes.size()];
     for (int i = 0; i < scenes.size(); i++) {
@@ -118,64 +130,111 @@ public final class FfmpegCommandBuilder {
     }
     String width = String.valueOf(request.width());
     String height = String.valueOf(request.height());
+    String captionBandTop = String.valueOf(TextOverlayRenderer.captionBandTop(request.height()));
     List<String> filters = new ArrayList<>();
     for (int i = 0; i < scenes.size(); i++) {
       MediaRenderer.SceneInput scene = scenes.get(i);
       String dur = fmt(durations[i]);
       String sceneLabel = "s" + i;
-      StringBuilder chain = new StringBuilder("[" + videoInput[i] + ":v]");
-      if (scene.visualType() == VisualType.IMAGE && scene.motionEffect() != MotionEffect.NONE) {
-        long frames =
-            Math.max(
-                1L,
-                durations[i]
-                    .multiply(BigDecimal.valueOf(fps))
-                    .setScale(0, RoundingMode.HALF_UP)
-                    .longValue());
-        chain
-            .append("scale=")
-            .append(width)
-            .append(":")
-            .append(height)
-            .append(":force_original_aspect_ratio=increase,crop=")
-            .append(width)
-            .append(":")
-            .append(height)
-            .append(",zoompan=")
-            .append(zoomExpression(scene.motionEffect(), frames, width, height, fps))
-            .append(",fps=")
-            .append(fps)
-            .append(",settb=AVTB,trim=duration=")
-            .append(dur)
-            .append(",setpts=PTS-STARTPTS,format=yuv420p,setsar=1");
+      StringBuilder chain;
+      if (scene.visualType() == VisualType.IMAGE) {
+        // Generated stills rarely match the project frame (model output is square or 16:9), so the
+        // whole picture is fitted inside the frame over a blurred copy of itself instead of being
+        // cropped: nobody's face, prop or on-screen text gets sliced off.
+        String backdrop = "bg" + i;
+        String foreground = "fg" + i;
+        String composed = "comp" + i;
+        filters.add("[" + videoInput[i] + ":v]split=2[" + backdrop + "src][" + foreground + "src]");
+        filters.add(
+            "[" + backdrop + "src]" + blurredBackdrop(width, height) + "[" + backdrop + "]");
+        filters.add("[" + foreground + "src]" + fitInside(width, height) + "[" + foreground + "]");
+        filters.add(
+            "["
+                + backdrop
+                + "]["
+                + foreground
+                + "]overlay=(W-w)/2:(H-h)/2:format=auto:shortest=1["
+                + composed
+                + "]");
+        chain = new StringBuilder("[" + composed + "]");
+        if (scene.motionEffect() != MotionEffect.NONE) {
+          long frames =
+              Math.max(
+                  1L,
+                  durations[i]
+                      .multiply(BigDecimal.valueOf(fps))
+                      .setScale(0, RoundingMode.HALF_UP)
+                      .longValue());
+          chain
+              .append("zoompan=")
+              .append(zoomExpression(scene.motionEffect(), frames, width, height, fps))
+              .append(",fps=")
+              .append(fps)
+              .append(",settb=AVTB,trim=duration=")
+              .append(dur)
+              .append(",setpts=PTS-STARTPTS,format=yuv420p,setsar=1");
+        } else {
+          chain
+              .append("fps=")
+              .append(fps)
+              .append(",format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=")
+              .append(dur)
+              .append(",trim=duration=")
+              .append(dur)
+              .append(",setpts=PTS-STARTPTS,setsar=1");
+        }
       } else {
-        chain
-            .append("scale=")
-            .append(width)
-            .append(":")
-            .append(height)
-            .append(":force_original_aspect_ratio=increase,crop=")
-            .append(width)
-            .append(":")
-            .append(height)
-            .append(",fps=")
-            .append(fps)
-            .append(",format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=")
-            .append(dur)
-            .append(",trim=duration=")
-            .append(dur)
-            .append(",setpts=PTS-STARTPTS,setsar=1");
+        chain =
+            new StringBuilder("[" + videoInput[i] + ":v]")
+                .append(coverCrop(width, height))
+                .append(",fps=")
+                .append(fps)
+                .append(",format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=")
+                .append(dur)
+                .append(",trim=duration=")
+                .append(dur)
+                .append(",setpts=PTS-STARTPTS,setsar=1");
       }
-      if (subtitleInput[i] >= 0) {
+      if (subtitleInputs[i].length > 0) {
         String baseLabel = "vbase" + i;
         filters.add(chain + "[" + baseLabel + "]");
-        filters.add("[" + subtitleInput[i] + ":v]format=rgba[sub" + i + "]");
+        // The scene's cues are concatenated into one caption stream in cue order: FFmpeg then
+        // decodes only the active cue instead of running every cue as a live overlay for the whole
+        // scene, which is what exhausted the worker container's memory on multi-cue scenes.
+        StringBuilder segments = new StringBuilder();
+        List<MediaRenderer.SubtitleCue> cues = scene.subtitleCues();
+        for (int cue = 0; cue < subtitleInputs[i].length; cue++) {
+          String segmentLabel = "cap" + i + "_" + cue;
+          String cueLength = fmt(cueDuration(cues.get(cue), durations[i]));
+          filters.add(
+              "["
+                  + subtitleInputs[i][cue]
+                  + ":v]format=rgba,tpad=stop_mode=clone:stop_duration="
+                  + cueLength
+                  + ",fps="
+                  + fps
+                  + ",trim=duration="
+                  + cueLength
+                  + ",setpts=PTS-STARTPTS["
+                  + segmentLabel
+                  + "]");
+          segments.append('[').append(segmentLabel).append(']');
+        }
+        String captionLabel = "caps" + i;
+        if (subtitleInputs[i].length == 1) {
+          filters.add(segments + "null[" + captionLabel + "]");
+        } else {
+          filters.add(
+              segments + "concat=n=" + subtitleInputs[i].length + ":v=1:a=0[" + captionLabel + "]");
+        }
         filters.add(
             "["
                 + baseLabel
-                + "][sub"
-                + i
-                + "]overlay=0:0:format=auto:shortest=0["
+                + "]["
+                + captionLabel
+                + "]overlay=0:"
+                + captionBandTop
+                + ":format=auto:shortest=0["
                 + sceneLabel
                 + "]");
       } else {
@@ -220,34 +279,7 @@ public final class FfmpegCommandBuilder {
     }
     String audioLabel = null;
     if (narrationInput >= 0 || musicInput >= 0) {
-      if (narrationInput >= 0) {
-        filters.add(
-            "["
-                + narrationInput
-                + ":a]atrim=duration="
-                + fmt(totalDuration)
-                + ",asetpts=PTS-STARTPTS,apad=whole_dur="
-                + fmt(totalDuration)
-                + "[narr]");
-      }
-      if (musicInput >= 0) {
-        BigDecimal fadeStart = totalDuration.subtract(BigDecimal.ONE).max(BigDecimal.ZERO);
-        filters.add(
-            "["
-                + musicInput
-                + ":a]atrim=duration="
-                + fmt(totalDuration)
-                + ",asetpts=PTS-STARTPTS,volume=0.25,afade=t=out:st="
-                + fmt(fadeStart)
-                + ":d=1[mus]");
-      }
-      if (narrationInput >= 0 && musicInput >= 0) {
-        filters.add("[narr][mus]amix=inputs=2:duration=longest:normalize=0[aout]");
-      } else if (narrationInput >= 0) {
-        filters.add("[narr]anull[aout]");
-      } else {
-        filters.add("[mus]anull[aout]");
-      }
+      filters.addAll(audioFilters(narrationInput, musicInput, totalDuration, loudness, false));
       audioLabel = "aout";
     }
     args.addAll(List.of("-filter_complex", String.join(";", filters)));
@@ -275,14 +307,223 @@ public final class FfmpegCommandBuilder {
       }
     }
     args.addAll(List.of("-c:v", "libx264", "-preset", preset, "-crf", crf));
+    // Bounded encoder threads: x264's default thread pool kept several full frames per thread and
+    // was the single largest contributor to the render's peak memory.
+    args.addAll(List.of("-threads", "1"));
     args.addAll(
-        List.of("-pix_fmt", "yuv420p", "-movflags", "+faststart", "-r", String.valueOf(fps)));
+        List.of(
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-movflags",
+            "+faststart",
+            "-r",
+            String.valueOf(fps)));
     if (audioLabel != null) {
-      args.addAll(List.of("-c:a", "aac", "-b:a", "128k", "-ar", "44100"));
+      args.addAll(List.of("-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2"));
     }
     args.addAll(List.of("-t", fmt(totalDuration)));
     args.add(request.outputFile().toString());
     return new Plan(List.copyOf(args), totalDuration);
+  }
+
+  /**
+   * Audio-only pass that measures the loudness of the final mix so the render can normalise with a
+   * transparent linear gain (two-pass loudness normalisation). Returns {@code null} when the
+   * request carries no audio tracks.
+   */
+  public static Plan audioLoudnessPlan(MediaRenderer.RenderRequest request) {
+    List<MediaRenderer.SceneInput> scenes = request.scenes();
+    if (scenes == null || scenes.isEmpty()) {
+      return null;
+    }
+    if (request.musicFile() == null && request.narrationFile() == null) {
+      return null;
+    }
+    BigDecimal totalDuration = timelineDuration(scenes);
+    List<String> args = new ArrayList<>();
+    args.addAll(List.of("-y", "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info"));
+    int inputCount = 0;
+    int musicInput = -1;
+    if (request.musicFile() != null) {
+      args.addAll(
+          List.of(
+              "-stream_loop",
+              "-1",
+              "-t",
+              fmt(totalDuration),
+              "-i",
+              request.musicFile().toString()));
+      musicInput = inputCount++;
+    }
+    int narrationInput = -1;
+    if (request.narrationFile() != null) {
+      args.addAll(List.of("-i", request.narrationFile().toString()));
+      narrationInput = inputCount++;
+    }
+    List<String> filters = audioFilters(narrationInput, musicInput, totalDuration, null, true);
+    args.addAll(
+        List.of(
+            "-filter_complex", String.join(";", filters), "-map", "[ameas]", "-f", "null", "-"));
+    return new Plan(List.copyOf(args), totalDuration);
+  }
+
+  /**
+   * Measurements from {@link #audioLoudnessPlan} (FFmpeg's {@code loudnorm} JSON). Supplying them
+   * lets the render apply a single linear gain instead of dynamic levelling, which would otherwise
+   * pump the music bed up in every pause between sentences.
+   */
+  public record LoudnessMeasurement(
+      BigDecimal inputIntegrated,
+      BigDecimal inputTruePeak,
+      BigDecimal inputLra,
+      BigDecimal inputThreshold,
+      BigDecimal targetOffset) {}
+
+  /** Target loudness for short-form social uploads (platforms normalise down to about this). */
+  private static final String LOUDNESS_TARGET = "I=-14:TP=-1.5:LRA=7";
+
+  private static final String STEREO_AUDIO =
+      "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
+  private static final String MUSIC_GAIN = "0.2";
+  private static final String SIDECHAIN_DUCK =
+      "sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400";
+
+  private static final String COLOUR_CONVERT = "out_color_matrix=bt709:out_range=tv";
+
+  /** Scales and cover-crops to the frame (video clips) while converting to limited-range BT.709. */
+  private static String coverCrop(String width, String height) {
+    return "scale="
+        + width
+        + ":"
+        + height
+        + ":force_original_aspect_ratio=increase:flags=lanczos:"
+        + COLOUR_CONVERT
+        + ",crop="
+        + width
+        + ":"
+        + height;
+  }
+
+  /** Blurred, slightly dimmed backdrop of the same still so fitted images never show bars. */
+  private static String blurredBackdrop(String width, String height) {
+    return coverCrop(width, height) + ",gblur=sigma=24,eq=brightness=-0.08";
+  }
+
+  /** Scales the whole picture inside the frame without cropping any of it. */
+  private static String fitInside(String width, String height) {
+    return "scale="
+        + width
+        + ":"
+        + height
+        + ":force_original_aspect_ratio=decrease:flags=lanczos:"
+        + COLOUR_CONVERT;
+  }
+
+  /** Timeline length of the scene list, including cross-fade overlap reductions. */
+  private static BigDecimal timelineDuration(List<MediaRenderer.SceneInput> scenes) {
+    BigDecimal total = seconds(scenes.get(0).durationSeconds());
+    for (int index = 1; index < scenes.size(); index++) {
+      BigDecimal current = seconds(scenes.get(index).durationSeconds());
+      BigDecimal previous = seconds(scenes.get(index - 1).durationSeconds());
+      BigDecimal transition =
+          scenes.get(index - 1).transition() == TransitionKind.CUT
+              ? BigDecimal.ZERO
+              : transitionDuration(previous, current);
+      total = total.add(current).subtract(transition);
+    }
+    return total;
+  }
+
+  /**
+   * Builds the audio filter chain: narration at full level, the music bed {value MUSIC_GAIN} and
+   * ducked under speech by a sidechain compressor, then loudness normalisation and a stereo,
+   * timeline-length output. In measurement mode the chain stops at {@code loudnorm}'s JSON report.
+   */
+  private static List<String> audioFilters(
+      int narrationInput,
+      int musicInput,
+      BigDecimal totalDuration,
+      LoudnessMeasurement loudness,
+      boolean measurementPass) {
+    List<String> filters = new ArrayList<>();
+    String duration = fmt(totalDuration);
+    boolean hasNarration = narrationInput >= 0;
+    boolean hasMusic = musicInput >= 0;
+    if (hasNarration) {
+      String narration =
+          "["
+              + narrationInput
+              + ":a]"
+              + STEREO_AUDIO
+              + ",atrim=duration="
+              + duration
+              + ",asetpts=PTS-STARTPTS,apad=whole_dur="
+              + duration;
+      filters.add(hasMusic ? narration + ",asplit=2[narrA][narrSC]" : narration + "[premix]");
+    }
+    if (hasMusic) {
+      BigDecimal fadeStart = totalDuration.subtract(BigDecimal.ONE).max(BigDecimal.ZERO);
+      String music =
+          "["
+              + musicInput
+              + ":a]atrim=duration="
+              + duration
+              + ",asetpts=PTS-STARTPTS,"
+              + STEREO_AUDIO
+              + ",volume="
+              + MUSIC_GAIN
+              + ",afade=t=in:d=0.4,afade=t=out:st="
+              + fmt(fadeStart)
+              + ":d=1";
+      filters.add(music + (hasNarration ? "[mus]" : "[premix]"));
+    }
+    if (hasNarration && hasMusic) {
+      filters.add("[mus][narrSC]" + SIDECHAIN_DUCK + "[musduck]");
+      filters.add("[narrA][musduck]amix=inputs=2:duration=longest:normalize=0[premix]");
+    }
+    if (measurementPass) {
+      filters.add("[premix]loudnorm=" + LOUDNESS_TARGET + ":print_format=json[ameas]");
+    } else {
+      filters.add(
+          "[premix]loudnorm="
+              + LOUDNESS_TARGET
+              + loudnessArguments(loudness)
+              + ",aresample=44100,atrim=duration="
+              + duration
+              + ",asetpts=PTS-STARTPTS[aout]");
+    }
+    return filters;
+  }
+
+  /** Extra {@code loudnorm} arguments that switch the filter to a linear (transparent) gain. */
+  private static String loudnessArguments(LoudnessMeasurement loudness) {
+    if (loudness == null
+        || loudness.inputIntegrated() == null
+        || loudness.inputTruePeak() == null
+        || loudness.inputLra() == null
+        || loudness.inputThreshold() == null) {
+      return "";
+    }
+    BigDecimal offset = loudness.targetOffset() == null ? BigDecimal.ZERO : loudness.targetOffset();
+    return ":measured_I="
+        + fmt(loudness.inputIntegrated())
+        + ":measured_TP="
+        + fmt(loudness.inputTruePeak())
+        + ":measured_LRA="
+        + fmt(loudness.inputLra())
+        + ":measured_thresh="
+        + fmt(loudness.inputThreshold())
+        + ":offset="
+        + fmt(offset)
+        + ":linear=true";
   }
 
   /** Extracts a small JPEG thumbnail from the rendered MP4. */
@@ -333,15 +574,29 @@ public final class FfmpegCommandBuilder {
     return capped.compareTo(MIN_TRANSITION_SECONDS) < 0 ? MIN_TRANSITION_SECONDS : capped;
   }
 
+  /**
+   * Zoom/pan expressions. The zoom rate is derived from the scene length so the push-in runs for
+   * the whole scene (a fixed per-frame rate exhausts its 15% budget after ~6s and then freezes).
+   */
   private static String zoomExpression(
       MotionEffect effect, long frames, String width, String height, int fps) {
     String suffix = ":d=" + frames + ":s=" + width + "x" + height + ":fps=" + fps;
+    String step = String.format(Locale.ROOT, "%.6f", ZOOM_RANGE / Math.max(1L, frames));
+    String maxZoom = String.format(Locale.ROOT, "%.2f", 1 + ZOOM_RANGE);
     return switch (effect) {
       case SLOW_ZOOM_IN ->
-          "z='min(zoom+0.0008,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'" + suffix;
+          "z='min(zoom+"
+              + step
+              + ","
+              + maxZoom
+              + ")':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+              + suffix;
       case SLOW_ZOOM_OUT ->
-          "z='if(lte(zoom,1.0),1.15,max(1.001,zoom-0.0008))'"
-              + ":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+          "z='if(lte(zoom,1.0),"
+              + maxZoom
+              + ",max(1.001,zoom-"
+              + step
+              + "))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
               + suffix;
       case PAN_LEFT ->
           "z='1.10':x='(iw-iw/zoom)*(1-on/" + frames + ")':y='ih/2-(ih/zoom/2)'" + suffix;
@@ -349,6 +604,17 @@ public final class FfmpegCommandBuilder {
           "z='1.10':x='(iw-iw/zoom)*(on/" + frames + ")':y='ih/2-(ih/zoom/2)'" + suffix;
       case NONE -> "z='1':x='0':y='0'" + suffix;
     };
+  }
+
+  /** Length of one caption cue; clamped so a cue never runs past the end of its scene. */
+  private static BigDecimal cueDuration(MediaRenderer.SubtitleCue cue, BigDecimal sceneDuration) {
+    BigDecimal start = seconds(cue.startSeconds());
+    BigDecimal remaining = sceneDuration.subtract(start).max(BigDecimal.ZERO);
+    BigDecimal length = seconds(cue.endSeconds()).subtract(start);
+    if (length.signum() <= 0) {
+      return remaining.signum() > 0 ? remaining : sceneDuration;
+    }
+    return remaining.signum() > 0 && length.compareTo(remaining) > 0 ? remaining : length;
   }
 
   private static BigDecimal seconds(BigDecimal value) {

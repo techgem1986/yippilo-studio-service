@@ -87,8 +87,10 @@ public class ProviderController {
 
   @GetMapping("/{id}")
   @Operation(summary = "Provider details")
-  public ProviderResponse get(@PathVariable UUID id) {
-    return ProviderResponse.from(hubService.getProvider(id));
+  public ProviderResponse get(
+      @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
+    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    return ProviderResponse.from(hubService.getProvider(context.workspaceId(), id));
   }
 
   @PatchMapping("/{id}")

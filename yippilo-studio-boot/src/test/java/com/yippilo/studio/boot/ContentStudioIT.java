@@ -168,7 +168,7 @@ class ContentStudioIT extends AbstractIntegrationTest {
     String base = "http://127.0.0.1:" + wireMock.port() + "/v1";
     providerId =
         providerRepository
-            .findByCode("openai_compatible")
+            .findByCode(workspaceId, "openai_compatible")
             .map(Provider::id)
             .orElseGet(() ->
                 hubService

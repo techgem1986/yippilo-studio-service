@@ -22,7 +22,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcModelRepository implements ModelRepository {
 
   private static final String COLUMNS =
-      "id, provider_id, external_model_id, display_name, model_type, capabilities,"
+      "id, workspace_id, provider_id, external_model_id, display_name, model_type, capabilities,"
           + " capabilities_source, pricing_metadata, enabled, latency_ms, discovered_at";
 
   private final JdbcClient jdbc;
@@ -33,57 +33,67 @@ public class JdbcModelRepository implements ModelRepository {
   }
 
   @Override
-  public List<ProviderModel> listAll() {
-    return jdbc.sql(
-            "SELECT " + COLUMNS + " FROM provider_models ORDER BY provider_id, display_name, id")
-        .query(this::map)
-        .list();
-  }
-
-  @Override
-  public List<ProviderModel> listByProvider(UUID providerId) {
+  public List<ProviderModel> listByWorkspace(UUID workspaceId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM provider_models WHERE provider_id = ?"
-                + " ORDER BY display_name, id")
-        .param(providerId)
+                + " FROM provider_models WHERE workspace_id = ?"
+                + " ORDER BY provider_id, display_name, id")
+        .param(workspaceId)
         .query(this::map)
         .list();
   }
 
   @Override
-  public List<ProviderModel> listByIds(Collection<UUID> ids) {
+  public List<ProviderModel> listByProvider(UUID workspaceId, UUID providerId) {
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM provider_models WHERE workspace_id = ? AND provider_id = ?"
+                + " ORDER BY display_name, id")
+        .params(workspaceId, providerId)
+        .query(this::map)
+        .list();
+  }
+
+  @Override
+  public List<ProviderModel> listByIds(UUID workspaceId, Collection<UUID> ids) {
     if (ids == null || ids.isEmpty()) {
       return List.of();
     }
     List<UUID> unique = ids.stream().distinct().toList();
     String placeholders = String.join(", ", java.util.Collections.nCopies(unique.size(), "?"));
-    List<Object> params = new ArrayList<>(unique);
+    List<Object> params = new ArrayList<>();
+    params.add(workspaceId);
+    params.addAll(unique);
     return jdbc.sql(
-            "SELECT " + COLUMNS + " FROM provider_models WHERE id IN (" + placeholders + ")")
+            "SELECT "
+                + COLUMNS
+                + " FROM provider_models WHERE workspace_id = ? AND id IN ("
+                + placeholders
+                + ")")
         .params(params)
         .query(this::map)
         .list();
   }
 
   @Override
-  public Optional<ProviderModel> findById(UUID id) {
-    return jdbc.sql("SELECT " + COLUMNS + " FROM provider_models WHERE id = ?")
-        .param(id)
+  public Optional<ProviderModel> findById(UUID workspaceId, UUID id) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM provider_models WHERE workspace_id = ? AND id = ?")
+        .params(workspaceId, id)
         .query(this::map)
         .optional();
   }
 
   @Override
-  public void upsertDiscovered(UUID providerId, List<ProviderModel> models) {
+  public void upsertDiscovered(UUID workspaceId, UUID providerId, List<ProviderModel> models) {
     for (ProviderModel model : models) {
       jdbc.sql(
-              "INSERT INTO provider_models (id, provider_id, external_model_id, display_name,"
-                  + " model_type, capabilities, capabilities_source, pricing_metadata, enabled,"
-                  + " latency_ms, discovered_at, updated_at) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?,"
-                  + " ?::jsonb, ?, ?, ?::timestamptz, now())"
-                  + " ON CONFLICT (provider_id, external_model_id) DO UPDATE SET"
+              "INSERT INTO provider_models (id, workspace_id, provider_id, external_model_id,"
+                  + " display_name, model_type, capabilities, capabilities_source, pricing_metadata,"
+                  + " enabled, latency_ms, discovered_at, updated_at) VALUES (?, ?, ?, ?, ?, ?,"
+                  + " ?::jsonb, ?, ?::jsonb, ?, ?, ?::timestamptz, now())"
+                  + " ON CONFLICT (workspace_id, provider_id, external_model_id) DO UPDATE SET"
                   + " display_name = EXCLUDED.display_name, model_type = EXCLUDED.model_type,"
                   + " capabilities = EXCLUDED.capabilities,"
                   + " capabilities_source = EXCLUDED.capabilities_source,"
@@ -91,6 +101,7 @@ public class JdbcModelRepository implements ModelRepository {
                   + " latency_ms = EXCLUDED.latency_ms, updated_at = now()")
           .params(
               model.id(),
+              workspaceId,
               providerId,
               model.externalModelId(),
               model.displayName(),
@@ -106,22 +117,26 @@ public class JdbcModelRepository implements ModelRepository {
   }
 
   @Override
-  public void updateEnabled(UUID id, boolean enabled, Instant now) {
-    jdbc.sql("UPDATE provider_models SET enabled = ?, updated_at = ?::timestamptz WHERE id = ?")
-        .params(enabled, JsonCodec.toDb(now), id)
+  public void updateEnabled(UUID workspaceId, UUID id, boolean enabled, Instant now) {
+    jdbc.sql(
+            "UPDATE provider_models SET enabled = ?, updated_at = ?::timestamptz"
+                + " WHERE workspace_id = ? AND id = ?")
+        .params(enabled, JsonCodec.toDb(now), workspaceId, id)
         .update();
   }
 
   @Override
   public void updateCapabilities(
-      UUID id, Capability modelType, List<Capability> capabilities, Instant now) {
+      UUID workspaceId, UUID id, Capability modelType, List<Capability> capabilities, Instant now) {
     jdbc.sql(
             "UPDATE provider_models SET model_type = ?, capabilities = ?::jsonb,"
-                + " capabilities_source = 'CONFIGURED', updated_at = ?::timestamptz WHERE id = ?")
+                + " capabilities_source = 'CONFIGURED', updated_at = ?::timestamptz"
+                + " WHERE workspace_id = ? AND id = ?")
         .params(
             modelType.name(),
             json.write(capabilities.stream().map(Enum::name).toList()),
             JsonCodec.toDb(now),
+            workspaceId,
             id)
         .update();
   }
@@ -138,6 +153,7 @@ public class JdbcModelRepository implements ModelRepository {
     Map<String, Object> pricing = json.readMap(rs.getString("pricing_metadata"));
     return new ProviderModel(
         rs.getObject("id", UUID.class),
+        rs.getObject("workspace_id", UUID.class),
         rs.getObject("provider_id", UUID.class),
         rs.getString("external_model_id"),
         rs.getString("display_name"),

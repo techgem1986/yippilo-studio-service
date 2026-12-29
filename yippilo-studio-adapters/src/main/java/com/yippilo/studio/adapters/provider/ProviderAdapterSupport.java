@@ -43,14 +43,27 @@ final class ProviderAdapterSupport {
           ProviderFailureType.AUTHENTICATION,
           "Provider rejected the credential during " + action + " (HTTP " + status + ").");
     }
+    if (status == 408) {
+      // Some providers (e.g. Cloudflare Workers AI code 3007) report an inference timeout as 408.
+      throw new ProviderCallException(
+          ProviderFailureType.TIMEOUT,
+          true,
+          "Provider timed out during " + action + " (HTTP 408).",
+          response.retryAfter());
+    }
     if (status == 429) {
       throw new ProviderCallException(
-          ProviderFailureType.RATE_LIMITED, "Provider rate-limited " + action + " (HTTP 429).");
+          ProviderFailureType.RATE_LIMITED,
+          true,
+          "Provider rate-limited " + action + " (HTTP 429).",
+          response.retryAfter());
     }
     if (status >= 500) {
       throw new ProviderCallException(
           ProviderFailureType.UNAVAILABLE,
-          "Provider is unavailable during " + action + " (HTTP " + status + ").");
+          true,
+          "Provider is unavailable during " + action + " (HTTP " + status + ").",
+          response.retryAfter());
     }
     throw new ProviderCallException(
         ProviderFailureType.INVALID_REQUEST,

@@ -95,6 +95,13 @@ public class JdbcWorkspaceRepository implements WorkspaceRepository {
     return jdbc.sql("DELETE FROM workspaces WHERE id = ?").param(id).update() > 0;
   }
 
+  @Override
+  public List<UUID> findAllIds() {
+    return jdbc.sql("SELECT id FROM workspaces ORDER BY created_at, id")
+        .query((rs, rowNum) -> rs.getObject("id", UUID.class))
+        .list();
+  }
+
   private Workspace map(ResultSet rs, int rowNum) throws SQLException {
     return new Workspace(
         rs.getObject("id", UUID.class),

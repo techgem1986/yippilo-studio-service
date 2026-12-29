@@ -10,6 +10,11 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import org.springframework.stereotype.Component;
 
@@ -21,8 +26,18 @@ import org.springframework.stereotype.Component;
 @Component
 public class ProviderHttpTransport {
 
-  /** Raw provider response with latency; body may be JSON, binary media or an error payload. */
-  public record Response(int status, String contentType, byte[] body, long latencyMs) {
+  private static final Duration MAX_RETRY_AFTER = Duration.ofSeconds(300);
+
+  /**
+   * Raw provider response with latency and headers; body may be JSON, binary media or an error
+   * payload.
+   */
+  public record Response(
+      int status, String contentType, byte[] body, long latencyMs, Map<String, String> headers) {
+
+    public Response(int status, String contentType, byte[] body, long latencyMs) {
+      this(status, contentType, body, latencyMs, Map.of());
+    }
 
     public boolean success() {
       return status >= 200 && status < 300;
@@ -30,6 +45,52 @@ public class ProviderHttpTransport {
 
     public String text() {
       return body == null ? "" : new String(body, StandardCharsets.UTF_8);
+    }
+
+    /** Case-insensitive response header lookup; {@code null} when the header is absent. */
+    public String header(String name) {
+      if (headers == null || name == null) {
+        return null;
+      }
+      String direct = headers.get(name.toLowerCase(Locale.ROOT));
+      if (direct != null) {
+        return direct;
+      }
+      for (Map.Entry<String, String> entry : headers.entrySet()) {
+        if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)) {
+          return entry.getValue();
+        }
+      }
+      return null;
+    }
+
+    /**
+     * Parsed {@code Retry-After} header (delta-seconds or HTTP date) telling the client how long to
+     * wait before retrying, or {@code null} when the provider sent no usable hint.
+     */
+    public Duration retryAfter() {
+      String value = header("retry-after");
+      if (value == null || value.isBlank()) {
+        return null;
+      }
+      String trimmed = value.trim();
+      try {
+        long seconds = Long.parseLong(trimmed);
+        return seconds <= 0 ? Duration.ZERO : capped(Duration.ofSeconds(seconds));
+      } catch (NumberFormatException ignored) {
+        // Fall through to the HTTP-date form.
+      }
+      try {
+        ZonedDateTime at = ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME);
+        Duration delay = Duration.between(ZonedDateTime.now(at.getZone()), at);
+        return delay.isNegative() ? Duration.ZERO : capped(delay);
+      } catch (DateTimeParseException ignored) {
+        return null;
+      }
+    }
+
+    private static Duration capped(Duration delay) {
+      return delay.compareTo(MAX_RETRY_AFTER) > 0 ? MAX_RETRY_AFTER : delay;
     }
   }
 
@@ -80,7 +141,21 @@ public class ProviderHttpTransport {
           client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
       long latencyMs = (System.nanoTime() - startedNanos) / 1_000_000L;
       String responseContentType = response.headers().firstValue("content-type").orElse("");
-      return new Response(response.statusCode(), responseContentType, response.body(), latencyMs);
+      Map<String, String> responseHeaders = new LinkedHashMap<>();
+      response
+          .headers()
+          .map()
+          .forEach((name, values) -> {
+            if (name != null && values != null && !values.isEmpty()) {
+              responseHeaders.put(name.toLowerCase(Locale.ROOT), values.get(0));
+            }
+          });
+      return new Response(
+          response.statusCode(),
+          responseContentType,
+          response.body(),
+          latencyMs,
+          Map.copyOf(responseHeaders));
     } catch (HttpTimeoutException exception) {
       throw new ProviderCallException(
           ProviderFailureType.TIMEOUT,

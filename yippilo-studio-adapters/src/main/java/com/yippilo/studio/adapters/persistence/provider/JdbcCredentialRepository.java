@@ -140,17 +140,6 @@ public class JdbcCredentialRepository implements CredentialRepository {
         .update();
   }
 
-  @Override
-  public boolean existsForProviderOutsideWorkspace(UUID providerId, UUID workspaceId) {
-    return Boolean.TRUE.equals(
-        jdbc.sql(
-                "SELECT EXISTS (SELECT 1 FROM provider_credentials"
-                    + " WHERE provider_id = ? AND workspace_id <> ?)")
-            .params(providerId, workspaceId)
-            .query(Boolean.class)
-            .single());
-  }
-
   private ProviderCredential map(ResultSet rs, int rowNum) throws SQLException {
     return new ProviderCredential(
         rs.getObject("id", UUID.class),

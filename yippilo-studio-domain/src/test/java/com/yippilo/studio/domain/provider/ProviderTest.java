@@ -11,11 +11,13 @@ import org.junit.jupiter.api.Test;
 class ProviderTest {
 
   private static final UUID ID = UUID.randomUUID();
+  private static final UUID WORKSPACE_ID = UUID.randomUUID();
   private static final Instant NOW = Instant.parse("2026-12-25T10:00:00Z");
 
   private Provider provider() {
     return new Provider(
         ID,
+        WORKSPACE_ID,
         "google_gemini",
         " Google Gemini ",
         "Google",
@@ -46,6 +48,7 @@ class ProviderTest {
     assertThatThrownBy(() ->
             new Provider(
                 ID,
+                WORKSPACE_ID,
                 "Bad Code!",
                 "Name",
                 "",
@@ -63,6 +66,7 @@ class ProviderTest {
     assertThatThrownBy(() ->
             new Provider(
                 ID,
+                WORKSPACE_ID,
                 "valid_code",
                 "Name",
                 "",

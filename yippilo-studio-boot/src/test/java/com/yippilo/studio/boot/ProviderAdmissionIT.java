@@ -109,7 +109,7 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
     String base = "http://127.0.0.1:" + wireMock.port() + "/v1";
     providerId =
         providerRepository
-            .findByCode("openai_compatible")
+            .findByCode(workspaceId, "openai_compatible")
             .map(Provider::id)
             .orElseGet(() ->
                 hubService
@@ -179,19 +179,21 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
         .params(PRICING_JSON, providerId)
         .update();
     jdbc.sql(
-            "INSERT INTO provider_models (id, provider_id, external_model_id, display_name,"
+            "INSERT INTO provider_models (id, workspace_id, provider_id, external_model_id,"
+                + " display_name,"
                 + " model_type, capabilities, capabilities_source, pricing_metadata, enabled,"
-                + " discovered_at, updated_at) VALUES (?, ?, 'gpt-4o-fallback',"
+                + " discovered_at, updated_at) VALUES (?, ?, ?, 'gpt-4o-fallback',"
                 + " 'GPT-4o Fallback', 'TEXT', '[\"TEXT\"]'::jsonb, 'DISCOVERED', ?::jsonb, true,"
-                + " now(), now()) ON CONFLICT (provider_id, external_model_id) DO UPDATE SET"
+                + " now(), now())"
+                + " ON CONFLICT (workspace_id, provider_id, external_model_id) DO UPDATE SET"
                 + " pricing_metadata = EXCLUDED.pricing_metadata, enabled = true")
-        .params(UUID.randomUUID(), providerId, PRICING_JSON)
+        .params(UUID.randomUUID(), workspaceId, providerId, PRICING_JSON)
         .update();
     UUID fallbackModelId =
         jdbc.sql(
-                "SELECT id FROM provider_models WHERE provider_id = ?"
+                "SELECT id FROM provider_models WHERE workspace_id = ? AND provider_id = ?"
                     + " AND external_model_id = 'gpt-4o-fallback'")
-            .param(providerId)
+            .params(workspaceId, providerId)
             .query(UUID.class)
             .single();
     routingService.updateMapping(
@@ -451,13 +453,28 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
                 "UTC",
                 "USD")
             .id();
+    // Provider rows and models are workspace-owned (FR-WS-004): the managed workspace registers
+    // its own OpenAI-compatible endpoint instead of reusing another workspace's provider id.
+    UUID managedProviderId =
+        hubService
+            .registerProvider(
+                adminUserId,
+                managedWorkspaceId,
+                new RegisterProviderCommand(
+                    "openai_compatible",
+                    "WireMock OpenAI-compatible",
+                    "Test",
+                    "http://127.0.0.1:" + wireMock.port() + "/v1",
+                    "API_KEY",
+                    List.of("TEXT", "IMAGE")))
+            .id();
     UUID managedCredentialId =
         hubService
             .addCredential(
                 adminUserId,
                 managedWorkspaceId,
                 new AddCredentialCommand(
-                    providerId,
+                    managedProviderId,
                     "managed-" + UUID.randomUUID(),
                     BillingMode.MANAGED,
                     RAW_API_KEY,
@@ -465,7 +482,7 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
             .credential()
             .id();
     hubService.validateCredential(adminUserId, managedWorkspaceId, managedCredentialId);
-    var discovery = hubService.discoverModels(adminUserId, managedWorkspaceId, providerId);
+    var discovery = hubService.discoverModels(adminUserId, managedWorkspaceId, managedProviderId);
     UUID textModelId =
         discovery.models().stream()
             .filter(model -> "gpt-4o-mini".equals(model.externalModelId()))
@@ -474,8 +491,9 @@ class ProviderAdmissionIT extends AbstractIntegrationTest {
             .id();
     jdbc.sql(
             "UPDATE provider_models SET pricing_metadata = ?::jsonb"
-                + " WHERE provider_id = ? AND external_model_id = 'gpt-4o-mini'")
-        .params(PRICING_JSON, providerId)
+                + " WHERE workspace_id = ? AND provider_id = ?"
+                + " AND external_model_id = 'gpt-4o-mini'")
+        .params(PRICING_JSON, managedWorkspaceId, managedProviderId)
         .update();
     routingService.updateMapping(
         adminUserId,

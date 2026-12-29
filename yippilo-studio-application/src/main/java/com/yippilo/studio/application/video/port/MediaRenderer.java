@@ -15,14 +15,28 @@ import java.util.List;
  */
 public interface MediaRenderer {
 
-  /** One scene input: the visual source, timing, effects and optional burned-in subtitle image. */
+  /**
+   * One burned-in caption: a full-frame overlay PNG plus the window inside its scene, in seconds.
+   * Cues are timed so captions change with the narration instead of freezing for the scene.
+   */
+  record SubtitleCue(Path image, BigDecimal startSeconds, BigDecimal endSeconds) {}
+
+  /** A stretch of silence measured in the narration track (seconds from the start of the track). */
+  record SpeechPause(BigDecimal startSeconds, BigDecimal endSeconds) {}
+
+  /** One scene input: the visual source, timing, effects and optional burned-in caption cues. */
   record SceneInput(
       Path file,
       VisualType visualType,
       BigDecimal durationSeconds,
       MotionEffect motionEffect,
       TransitionKind transition,
-      Path subtitleImage) {}
+      List<SubtitleCue> subtitleCues) {
+
+    public SceneInput {
+      subtitleCues = subtitleCues == null ? List.of() : List.copyOf(subtitleCues);
+    }
+  }
 
   /** Everything the renderer needs; all paths are server-generated inside the render work dir. */
   record RenderRequest(
@@ -48,4 +62,10 @@ public interface MediaRenderer {
       boolean hasAudio) {}
 
   RenderResult render(RenderRequest request);
+
+  /** Duration of an audio file in seconds, used to align the scene timeline to the voiceover. */
+  BigDecimal audioDurationSeconds(Path audioFile);
+
+  /** Long silences in an audio file, used to snap scene cuts to speech pauses. */
+  List<SpeechPause> speechPauses(Path audioFile);
 }

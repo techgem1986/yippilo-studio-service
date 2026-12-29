@@ -13,6 +13,7 @@ import com.yippilo.studio.application.provider.ai.ModelDiscovery;
 import com.yippilo.studio.application.provider.ai.MusicGenerationProvider;
 import com.yippilo.studio.application.provider.ai.ProviderAdapter;
 import com.yippilo.studio.application.provider.ai.ProviderCallException;
+import com.yippilo.studio.application.provider.ai.ProviderFailureType;
 import com.yippilo.studio.application.provider.ai.SpeechGenerationProvider;
 import com.yippilo.studio.application.provider.ai.TokenUsage;
 import com.yippilo.studio.domain.provider.CapabilitiesSource;
@@ -83,8 +84,8 @@ public class ElevenLabsProviderAdapter
                 "note", "static catalog snapshot; verify current pricing"),
             null),
         model(
-            "eleven_music",
-            "Eleven Music",
+            "music_v1",
+            "Eleven Music v1",
             Capability.MUSIC,
             CapabilitiesSource.STATIC_CATALOG,
             Map.of(
@@ -174,6 +175,17 @@ public class ElevenLabsProviderAdapter
           }
           DiscoveredModel entry =
               catalogEntry(modelId, capability, ProviderJson.text(item, "name"));
+          models.add(entry);
+        }
+      }
+      // ElevenLabs' /v1/models listing never reports the Music models (they are only reachable
+      // through POST /v1/music with an explicit model_id), so the static music entries are merged
+      // in — otherwise MUSIC_GENERATION could never be routed.
+      for (DiscoveredModel entry : staticCatalogModels()) {
+        if (entry.modelType() == Capability.MUSIC
+            && models.stream()
+                .noneMatch(
+                    candidate -> candidate.externalModelId().equals(entry.externalModelId()))) {
           models.add(entry);
         }
       }
@@ -278,8 +290,8 @@ public class ElevenLabsProviderAdapter
     CredentialContext context = request.context();
     String voice =
         request.voice() == null || request.voice().isBlank()
-            ? request.externalModelId()
-            : request.voice();
+            ? resolveDefaultVoice(context)
+            : request.voice().trim();
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("text", request.text());
     payload.put("model_id", request.externalModelId());
@@ -303,12 +315,41 @@ public class ElevenLabsProviderAdapter
         response.latencyMs());
   }
 
+  /**
+   * ElevenLabs expects a voice id in the {@code /text-to-speech/{voice_id}} path — a model id there
+   * is rejected. When the caller does not pin a voice, the account's first voice is used.
+   */
+  private String resolveDefaultVoice(CredentialContext context) {
+    ProviderHttpTransport.Response response =
+        transport.get(
+            resolve(context, "/voices"),
+            authHeaders(context.apiKey(), "application/json"),
+            timeout(context));
+    requireSuccess(response, "voice lookup");
+    JsonNode root = ProviderJson.parse(response.text());
+    JsonNode voices = ProviderJson.node(root, "voices");
+    if (voices != null && voices.isArray()) {
+      for (JsonNode voice : voices) {
+        String voiceId = ProviderJson.text(voice, "voice_id");
+        if (voiceId != null && !voiceId.isBlank()) {
+          return voiceId;
+        }
+      }
+    }
+    throw new ProviderCallException(
+        ProviderFailureType.CONFIGURATION,
+        "No ElevenLabs voice is available; add a voice to the account or pass an explicit voice id.");
+  }
+
   @Override
   public MusicGenerationResult generate(MusicGenerationRequest request) {
     CredentialContext context = request.context();
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("prompt", request.prompt());
-    payload.put("music_length_ms", Math.max(1, request.durationSeconds()) * 1000);
+    // ElevenLabs accepts 3000–600000 ms; shorter requests are clamped up rather than rejected.
+    payload.put(
+        "music_length_ms",
+        Math.min(600_000, Math.max(3_000, Math.max(1, request.durationSeconds()) * 1000)));
     payload.put("model_id", request.externalModelId());
     ProviderHttpTransport.Response response =
         transport.postJson(

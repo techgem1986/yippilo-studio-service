@@ -8,10 +8,13 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -51,7 +54,8 @@ public class FfmpegMediaRenderer implements MediaRenderer {
 
   @Override
   public RenderResult render(RenderRequest request) {
-    FfmpegCommandBuilder.Plan plan = FfmpegCommandBuilder.videoPlan(request);
+    FfmpegCommandBuilder.Plan plan =
+        FfmpegCommandBuilder.videoPlan(request, measureLoudness(request));
     List<String> command = new ArrayList<>();
     command.add(settings.ffmpegPath());
     command.addAll(plan.arguments());
@@ -82,6 +86,113 @@ public class FfmpegMediaRenderer implements MediaRenderer {
         probed.width(),
         probed.height(),
         probed.hasAudio());
+  }
+
+  /**
+   * Measures the loudness of the final mix (pass 1 of two-pass loudness normalisation). Returns
+   * {@code null} when the request has no audio or the measurement pass cannot be read, in which
+   * case the render falls back to peak limiting only.
+   */
+  private FfmpegCommandBuilder.LoudnessMeasurement measureLoudness(RenderRequest request) {
+    FfmpegCommandBuilder.Plan measurementPlan;
+    try {
+      measurementPlan = FfmpegCommandBuilder.audioLoudnessPlan(request);
+    } catch (RuntimeException exception) {
+      return null;
+    }
+    if (measurementPlan == null) {
+      return null;
+    }
+    List<String> command = new ArrayList<>();
+    command.add(settings.ffmpegPath());
+    command.addAll(measurementPlan.arguments());
+    try {
+      return parseLoudness(runProcess(command, "loudness measurement").output());
+    } catch (RenderException exception) {
+      return null;
+    }
+  }
+
+  private FfmpegCommandBuilder.LoudnessMeasurement parseLoudness(String output) {
+    Matcher matcher = Pattern.compile("\\{[^{}]*\"input_i\"[^{}]*\\}").matcher(output);
+    if (!matcher.find()) {
+      return null;
+    }
+    try {
+      JsonNode node = json.readTree(matcher.group());
+      FfmpegCommandBuilder.LoudnessMeasurement measurement =
+          new FfmpegCommandBuilder.LoudnessMeasurement(
+              decimal(text(node, "input_i")),
+              decimal(text(node, "input_tp")),
+              decimal(text(node, "input_lra")),
+              decimal(text(node, "input_thresh")),
+              decimal(text(node, "target_offset")));
+      return measurement.inputIntegrated() == null ? null : measurement;
+    } catch (RuntimeException exception) {
+      return null;
+    }
+  }
+
+  @Override
+  public BigDecimal audioDurationSeconds(Path audioFile) {
+    ProcessResult result =
+        runProcess(
+            List.of(
+                settings.ffprobePath(),
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                audioFile.toString()),
+            "audio duration probe");
+    BigDecimal duration = decimal(result.output().trim());
+    if (duration == null || duration.signum() <= 0) {
+      throw new RenderException(
+          "RENDER_AUDIO_UNREADABLE", "The narration track has no readable duration.");
+    }
+    return duration;
+  }
+
+  @Override
+  public List<SpeechPause> speechPauses(Path audioFile) {
+    ProcessResult result =
+        runProcess(
+            List.of(
+                settings.ffmpegPath(),
+                "-nostdin",
+                "-hide_banner",
+                "-nostats",
+                "-loglevel",
+                "info",
+                "-i",
+                audioFile.toString(),
+                "-af",
+                "silencedetect=noise=-35dB:d=0.25",
+                "-f",
+                "null",
+                "-"),
+            "speech pause detection");
+    List<SpeechPause> pauses = new ArrayList<>();
+    Matcher matcher =
+        Pattern.compile("silence_(start|end):\\s*(-?[0-9.]+)").matcher(result.output());
+    BigDecimal start = null;
+    while (matcher.find()) {
+      BigDecimal value = decimal(matcher.group(2));
+      if (value == null || value.signum() < 0) {
+        continue;
+      }
+      if ("start".equals(matcher.group(1))) {
+        start = value;
+      } else if (start != null) {
+        if (value.compareTo(start) > 0) {
+          pauses.add(new SpeechPause(start, value));
+        }
+        start = null;
+      }
+    }
+    return pauses;
   }
 
   private ProbedVideo probe(RenderRequest request, BigDecimal expectedDurationSeconds) {
@@ -227,6 +338,17 @@ public class FfmpegMediaRenderer implements MediaRenderer {
       text = output.toString().replaceAll("\\s+", " ").trim();
     }
     if (exitCode != 0) {
+      if (exitCode == 137 || exitCode == 134 || exitCode == 9) {
+        // SIGKILL/SIGABRT: in a container this is the kernel OOM killer reaping FFmpeg.
+        throw new RenderException(
+            "RENDER_OUT_OF_MEMORY",
+            "FFmpeg was killed while "
+                + action
+                + " (exit "
+                + exitCode
+                + "), which usually means the render exceeded the container memory limit."
+                + " Lower the render quality/resolution or give the worker more memory.");
+      }
       String tail = text.length() > 240 ? text.substring(text.length() - 240) : text;
       throw new RenderException(
           "FFMPEG_FAILED",

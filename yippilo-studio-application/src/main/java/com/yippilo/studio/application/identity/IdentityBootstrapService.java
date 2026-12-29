@@ -8,6 +8,7 @@ import com.yippilo.studio.application.shared.port.PasswordHasher;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.workspace.port.MembershipRepository;
 import com.yippilo.studio.application.workspace.port.ProjectRepository;
+import com.yippilo.studio.application.workspace.port.WorkspaceProvisioner;
 import com.yippilo.studio.application.workspace.port.WorkspaceRepository;
 import com.yippilo.studio.domain.identity.UserAccount;
 import com.yippilo.studio.domain.identity.UserRole;
@@ -17,6 +18,7 @@ import com.yippilo.studio.domain.workspace.WorkspaceMember;
 import com.yippilo.studio.domain.workspace.WorkspaceType;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 /** Local single-user bootstrap (FR-AUTH-003): creates the first admin, workspace and project. */
@@ -34,6 +36,7 @@ public final class IdentityBootstrapService {
   private final WorkspaceRepository workspaceRepository;
   private final MembershipRepository membershipRepository;
   private final ProjectRepository projectRepository;
+  private final List<WorkspaceProvisioner> provisioners;
   private final PasswordHasher passwordHasher;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
@@ -45,6 +48,7 @@ public final class IdentityBootstrapService {
       WorkspaceRepository workspaceRepository,
       MembershipRepository membershipRepository,
       ProjectRepository projectRepository,
+      List<WorkspaceProvisioner> provisioners,
       PasswordHasher passwordHasher,
       AuditPort auditPort,
       TransactionRunner transactions,
@@ -54,6 +58,7 @@ public final class IdentityBootstrapService {
     this.workspaceRepository = workspaceRepository;
     this.membershipRepository = membershipRepository;
     this.projectRepository = projectRepository;
+    this.provisioners = List.copyOf(provisioners);
     this.passwordHasher = passwordHasher;
     this.auditPort = auditPort;
     this.transactions = transactions;
@@ -111,6 +116,7 @@ public final class IdentityBootstrapService {
       membershipRepository.upsert(
           new WorkspaceMember(workspace.id(), admin.id(), UserRole.ADMIN, "ACTIVE", now));
       projectRepository.insert(new Project(idGenerator.nextId(), workspace.id(), "Core", now));
+      provisioners.forEach(provisioner -> provisioner.provision(workspace.id()));
       auditPort.record(
           new AuditEntry(
               workspace.id(),

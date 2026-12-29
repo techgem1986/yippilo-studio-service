@@ -26,10 +26,11 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Task-to-model routing and model enablement (FR-AI-006..009). Routing only accepts enabled models
- * whose provider declares the task's capability and whose workspace credential has been validated:
- * the user must test a key before it becomes a default (SRS §8.2). Fallbacks are explicit and are
- * never applied silently.
+ * Task-to-model routing and model enablement (FR-AI-006..009, FR-WS-004). Models are owned by the
+ * workspace that discovered them, so every lookup here is workspace-scoped. Routing only accepts
+ * enabled models whose provider declares the task's capability and whose workspace credential has
+ * been validated: the user must test a key before it becomes a default (SRS §8.2). Fallbacks are
+ * explicit and are never applied silently.
  */
 public final class ModelRoutingService {
 
@@ -88,20 +89,18 @@ public final class ModelRoutingService {
                 "No adapter is registered for provider code " + provider.providerCode() + "."));
   }
 
-  public List<ProviderModel> listModels() {
-    return modelRepository.listAll();
+  /** Models discovered inside the workspace; other workspaces' models are never listed. */
+  public List<ProviderModel> listModels(UUID actorUserId, UUID workspaceId) {
+    WorkspaceAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    return modelRepository.listByWorkspace(workspaceId);
   }
 
   public ProviderModel setModelEnabled(
       UUID actorUserId, UUID workspaceId, UUID modelId, boolean enabled) {
     WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    ProviderModel model =
-        modelRepository
-            .findById(modelId)
-            .orElseThrow(
-                () -> ApplicationException.notFound("MODEL_NOT_FOUND", "Model not found."));
+    ProviderModel model = requireModel(workspaceId, modelId);
     transactions.inTransaction(() -> {
-      modelRepository.updateEnabled(modelId, enabled, clock.instant());
+      modelRepository.updateEnabled(workspaceId, modelId, enabled, clock.instant());
       auditPort.record(
           new AuditEntry(
               workspaceId,
@@ -123,16 +122,8 @@ public final class ModelRoutingService {
   public ProviderModel setModelCapabilities(
       UUID actorUserId, UUID workspaceId, UUID modelId, List<Capability> requested) {
     WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    ProviderModel model =
-        modelRepository
-            .findById(modelId)
-            .orElseThrow(
-                () -> ApplicationException.notFound("MODEL_NOT_FOUND", "Model not found."));
-    Provider provider =
-        providerRepository
-            .findById(model.providerId())
-            .orElseThrow(
-                () -> ApplicationException.notFound("PROVIDER_NOT_FOUND", "Provider not found."));
+    ProviderModel model = requireModel(workspaceId, modelId);
+    Provider provider = requireProvider(workspaceId, model.providerId());
     ProviderAdapter adapter = requireAdapter(provider);
     if (requested == null || requested.isEmpty()) {
       throw ApplicationException.validation(
@@ -150,7 +141,7 @@ public final class ModelRoutingService {
     }
     Capability primary = distinct.contains(model.modelType()) ? model.modelType() : distinct.get(0);
     transactions.inTransaction(() -> {
-      modelRepository.updateCapabilities(modelId, primary, distinct, clock.instant());
+      modelRepository.updateCapabilities(workspaceId, modelId, primary, distinct, clock.instant());
       auditPort.record(
           new AuditEntry(
               workspaceId,
@@ -164,6 +155,7 @@ public final class ModelRoutingService {
     });
     return new ProviderModel(
         model.id(),
+        model.workspaceId(),
         model.providerId(),
         model.externalModelId(),
         model.displayName(),
@@ -188,7 +180,7 @@ public final class ModelRoutingService {
             .filter(Objects::nonNull)
             .toList();
     Map<UUID, ProviderModel> models = new HashMap<>();
-    for (ProviderModel model : modelRepository.listByIds(modelIds)) {
+    for (ProviderModel model : modelRepository.listByIds(workspaceId, modelIds)) {
       models.put(model.id(), model);
     }
     List<TaskMapping> result = new ArrayList<>();
@@ -240,11 +232,11 @@ public final class ModelRoutingService {
           null);
     }
 
-    ProviderModel primaryModel = requireModel(command.modelId());
+    ProviderModel primaryModel = requireModel(workspaceId, command.modelId());
     Provider primaryProvider = validateRouteTarget(task, primaryModel, workspaceId);
     ProviderModel fallbackModel = null;
     if (command.fallbackModelId() != null) {
-      fallbackModel = requireModel(command.fallbackModelId());
+      fallbackModel = requireModel(workspaceId, command.fallbackModelId());
       validateRouteTarget(task, fallbackModel, workspaceId);
     }
     UUID fallbackId = fallbackModel == null ? null : fallbackModel.id();
@@ -310,10 +302,17 @@ public final class ModelRoutingService {
     return stored;
   }
 
-  private ProviderModel requireModel(UUID modelId) {
+  private ProviderModel requireModel(UUID workspaceId, UUID modelId) {
     return modelRepository
-        .findById(modelId)
+        .findById(workspaceId, modelId)
         .orElseThrow(() -> ApplicationException.notFound("MODEL_NOT_FOUND", "Model not found."));
+  }
+
+  private Provider requireProvider(UUID workspaceId, UUID providerId) {
+    return providerRepository
+        .findById(workspaceId, providerId)
+        .orElseThrow(
+            () -> ApplicationException.notFound("PROVIDER_NOT_FOUND", "Provider not found."));
   }
 
   private Provider validateRouteTarget(TaskType task, ProviderModel model, UUID workspaceId) {
@@ -327,11 +326,7 @@ public final class ModelRoutingService {
           "MODEL_CAPABILITY_MISMATCH",
           "Model " + model.externalModelId() + " does not support " + capability + ".");
     }
-    Provider provider =
-        providerRepository
-            .findById(model.providerId())
-            .orElseThrow(
-                () -> ApplicationException.notFound("PROVIDER_NOT_FOUND", "Provider not found."));
+    Provider provider = requireProvider(workspaceId, model.providerId());
     if (!provider.enabled()) {
       throw ApplicationException.validation(
           "PROVIDER_DISABLED", "Provider " + provider.providerName() + " is disabled.");
@@ -370,21 +365,22 @@ public final class ModelRoutingService {
               + task
               + ". Configure routing in the provider hub.");
     }
-    RouteTarget primary = resolveTarget(mapping.modelId());
-    RouteTarget fallback = mapping.hasFallback() ? resolveTarget(mapping.fallbackModelId()) : null;
+    RouteTarget primary = resolveTarget(workspaceId, mapping.modelId());
+    RouteTarget fallback =
+        mapping.hasFallback() ? resolveTarget(workspaceId, mapping.fallbackModelId()) : null;
     return new ResolvedRoute(task, mapping, primary, fallback);
   }
 
-  private RouteTarget resolveTarget(UUID modelId) {
+  private RouteTarget resolveTarget(UUID workspaceId, UUID modelId) {
     ProviderModel model =
         modelRepository
-            .findById(modelId)
+            .findById(workspaceId, modelId)
             .orElseThrow(() ->
                 ApplicationException.conflict(
                     "MODEL_NOT_FOUND", "Routed model no longer exists: " + modelId));
     Provider provider =
         providerRepository
-            .findById(model.providerId())
+            .findById(workspaceId, model.providerId())
             .orElseThrow(() ->
                 ApplicationException.conflict(
                     "PROVIDER_NOT_FOUND", "Routed provider no longer exists."));

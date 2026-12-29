@@ -6,26 +6,28 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * Workspace-owned provider registry (FR-WS-004). Every query is scoped to one workspace: provider
+ * rows, health snapshots and catalog registrations are never shared between workspaces.
+ */
 public interface ProviderRepository {
-
-  List<Provider> findAll();
 
   List<Provider> findAllForWorkspace(UUID workspaceId);
 
-  Optional<Provider> findById(UUID id);
+  Optional<Provider> findById(UUID workspaceId, UUID id);
 
-  Optional<Provider> findByCode(String providerCode);
+  Optional<Provider> findByCode(UUID workspaceId, String providerCode);
 
-  boolean existsByCode(String providerCode);
+  boolean existsByCode(UUID workspaceId, String providerCode);
 
   void insert(Provider provider);
 
   void update(Provider provider);
 
-  /** Deletes the provider row; credentials and discovered models cascade in the database. */
-  boolean deleteById(UUID id);
+  /** Deletes the workspace's provider row; its credentials and discovered models cascade. */
+  boolean deleteById(UUID workspaceId, UUID id);
 
-  /** True when a user explicitly removed this provider code from the seeded catalog. */
+  /** True when this workspace explicitly removed a built-in provider code from its registry. */
   boolean existsRemoval(UUID workspaceId, String providerCode);
 
   void recordRemoval(UUID workspaceId, String providerCode, Instant now);

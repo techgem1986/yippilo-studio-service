@@ -1,6 +1,7 @@
 package com.yippilo.studio.application.video;
 
 import com.yippilo.studio.application.content.ScriptService;
+import com.yippilo.studio.application.content.ScriptTextAnalyzer;
 import com.yippilo.studio.application.content.port.ContentSeriesRepository;
 import com.yippilo.studio.application.media.port.MediaAssetRepository;
 import com.yippilo.studio.application.media.port.ObjectStorageException;
@@ -97,6 +98,7 @@ public final class VideoProjectService {
       String subtitle) {}
 
   private static final BigDecimal DEFAULT_ADDED_SCENE_DURATION = new BigDecimal("6.00");
+  private static final TransitionKind DEFAULT_TRANSITION = TransitionKind.FADE;
 
   private final VideoProjectRepository projectRepository;
   private final VideoSceneRepository sceneRepository;
@@ -237,15 +239,23 @@ public final class VideoProjectService {
           VisualType.IMAGE,
           null,
           duration,
-          MotionEffect.NONE,
-          TransitionKind.CUT,
+          defaultMotion(sceneNumber),
+          DEFAULT_TRANSITION,
           scriptScene.narration(),
-          "",
+          ScriptTextAnalyzer.captionFor(scriptScene.narration()),
           now,
           now);
     } catch (IllegalArgumentException exception) {
       throw ApplicationException.validation("INVALID_SCENE", exception.getMessage());
     }
+  }
+
+  /**
+   * Alternating slow zoom keeps a still-image scene alive instead of freezing on one frame; scenes
+   * cross-fade into each other rather than snapping. Both are editable per scene in the editor.
+   */
+  private static MotionEffect defaultMotion(int sceneNumber) {
+    return sceneNumber % 2 == 1 ? MotionEffect.SLOW_ZOOM_IN : MotionEffect.SLOW_ZOOM_OUT;
   }
 
   private ProjectDetail detail(VideoProject project) {
@@ -528,8 +538,8 @@ public final class VideoProjectService {
                 visualType,
                 asset.id(),
                 duration,
-                MotionEffect.NONE,
-                TransitionKind.CUT,
+                defaultMotion(sceneNumber),
+                DEFAULT_TRANSITION,
                 "",
                 command.subtitle() == null ? "" : command.subtitle(),
                 now,

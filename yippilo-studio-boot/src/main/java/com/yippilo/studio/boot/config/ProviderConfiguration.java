@@ -1,5 +1,6 @@
 package com.yippilo.studio.boot.config;
 
+import com.yippilo.studio.adapters.provider.CloudflareWorkersAiThrottle;
 import com.yippilo.studio.application.billing.BillingLedgerService;
 import com.yippilo.studio.application.billing.port.BillingAccountRepository;
 import com.yippilo.studio.application.billing.port.CreditTransactionRepository;
@@ -8,6 +9,7 @@ import com.yippilo.studio.application.provider.BudgetService;
 import com.yippilo.studio.application.provider.EncryptionRotationService;
 import com.yippilo.studio.application.provider.ModelRoutingService;
 import com.yippilo.studio.application.provider.ProviderAdmissionService;
+import com.yippilo.studio.application.provider.ProviderCatalogSeeder;
 import com.yippilo.studio.application.provider.ProviderHubService;
 import com.yippilo.studio.application.provider.ProviderInvocationService;
 import com.yippilo.studio.application.provider.ProviderLimits;
@@ -29,13 +31,17 @@ import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.workspace.WorkspaceService;
+import com.yippilo.studio.application.workspace.port.WorkspaceProvisioner;
+import com.yippilo.studio.application.workspace.port.WorkspaceRepository;
 import java.time.Clock;
 import java.util.List;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 
 /** Wires the provider-hub use cases to adapter ports and seeds the static provider catalog. */
 @Configuration
@@ -49,6 +55,18 @@ public class ProviderConfiguration {
         properties.getMaxInputTokens(),
         properties.getMaxOutputTokens(),
         properties.getRetryBackoff());
+  }
+
+  /** Pacing/capacity-retry policy consumed by the Cloudflare Workers AI adapter (FR-AI-014). */
+  @Bean
+  public CloudflareWorkersAiThrottle cloudflareWorkersAiThrottle(
+      CloudflareThrottleProperties properties) {
+    return new CloudflareWorkersAiThrottle(
+        properties.getRequestsPerMinute(),
+        properties.getImageRequestsPerMinute(),
+        properties.getImageMinInterval(),
+        properties.getCapacityRetries(),
+        properties.getCapacityBackoff());
   }
 
   @Bean
@@ -223,15 +241,36 @@ public class ProviderConfiguration {
   }
 
   @Bean
+  public ProviderCatalogSeeder providerCatalogSeeder(
+      ProviderRepository providerRepository,
+      ProviderAdapterRegistry adapterRegistry,
+      IdGenerator idGenerator,
+      Clock clock) {
+    return new ProviderCatalogSeeder(providerRepository, adapterRegistry, idGenerator, clock);
+  }
+
+  /** New workspaces get their own copy of the built-in provider catalog (FR-WS-004). */
+  @Bean
+  public WorkspaceProvisioner providerCatalogProvisioner(ProviderCatalogSeeder catalogSeeder) {
+    return catalogSeeder::seedForWorkspace;
+  }
+
+  @Bean
+  @Order(2)
   public ApplicationRunner providerCatalogBootstrapRunner(
-      ProviderHubService providerHubService, ProviderProperties properties) {
+      ProviderCatalogSeeder catalogSeeder,
+      WorkspaceRepository workspaceRepository,
+      ProviderProperties properties) {
     return args -> {
       if (!properties.isSeedCatalog()) {
         return;
       }
-      int inserted = providerHubService.seedCatalog();
+      int inserted = 0;
+      for (UUID workspaceId : workspaceRepository.findAllIds()) {
+        inserted += catalogSeeder.seedForWorkspace(workspaceId);
+      }
       if (inserted > 0) {
-        log.info("Seeded {} built-in provider catalog entries", inserted);
+        log.info("Seeded {} built-in provider catalog entries across workspaces", inserted);
       }
     };
   }

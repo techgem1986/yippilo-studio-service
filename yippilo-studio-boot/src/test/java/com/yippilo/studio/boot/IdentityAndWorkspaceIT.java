@@ -684,6 +684,7 @@ class IdentityAndWorkspaceIT extends AbstractIntegrationTest {
               new JdbcWorkspaceRepository(scopedJdbc),
               new JdbcMembershipRepository(scopedJdbc),
               new JdbcProjectRepository(scopedJdbc),
+              java.util.List.of(),
               new SpringPasswordHasher(passwordEncoder),
               new JdbcAuditAdapter(scopedJdbc, ids, Clock.systemUTC()),
               new SpringTransactionRunner(new DataSourceTransactionManager(scopedDataSource)),
