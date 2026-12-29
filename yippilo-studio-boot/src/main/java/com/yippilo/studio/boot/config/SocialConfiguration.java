@@ -18,13 +18,17 @@ import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.PublishingSchedulerService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.social.SocialAnalyticsService;
+import com.yippilo.studio.application.social.SocialOAuthAppService;
 import com.yippilo.studio.application.social.SocialTokenCipher;
 import com.yippilo.studio.application.social.port.EngagementRepository;
 import com.yippilo.studio.application.social.port.MediaDeliveryConfigRepository;
 import com.yippilo.studio.application.social.port.MediaDeliveryPort;
+import com.yippilo.studio.application.social.port.OAuthAppCredentials;
 import com.yippilo.studio.application.social.port.PublishingAttemptRepository;
 import com.yippilo.studio.application.social.port.PublishingJobRepository;
 import com.yippilo.studio.application.social.port.SocialAccountRepository;
+import com.yippilo.studio.application.social.port.SocialOAuthAppRepository;
+import com.yippilo.studio.application.social.port.SocialOAuthCredentialSource;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider;
 import com.yippilo.studio.application.social.port.SocialPublishingProvider;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
@@ -32,6 +36,7 @@ import com.yippilo.studio.application.video.port.VideoRenderRepository;
 import com.yippilo.studio.application.workspace.WorkspaceService;
 import java.time.Clock;
 import java.util.List;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
@@ -60,32 +65,73 @@ public class SocialConfiguration {
 
   // ---- OAuth providers ----
 
+  /**
+   * Deployment-level OAuth app credentials (environment variables). When present they take
+   * precedence over the admin-managed app settings, so a hosted deployment can lock the platform
+   * OAuth app and tenants cannot change it.
+   */
+  @Bean
+  public SocialOAuthCredentialSource socialOAuthCredentialSource(SocialProperties properties) {
+    return provider -> {
+      SocialProperties.Google google = properties.getGoogle();
+      SocialProperties.Meta meta = properties.getMeta();
+      OAuthAppCredentials credentials =
+          switch (provider) {
+            case "google" ->
+                new OAuthAppCredentials(google.getClientId(), google.getClientSecret());
+            case "meta" -> new OAuthAppCredentials(meta.getClientId(), meta.getClientSecret());
+            default -> null;
+          };
+      return Optional.ofNullable(credentials).filter(OAuthAppCredentials::complete);
+    };
+  }
+
+  @Bean
+  public SocialOAuthAppService socialOAuthAppService(
+      SocialOAuthAppRepository appRepository,
+      SocialOAuthCredentialSource environmentCredentials,
+      SecretCipher secretCipher,
+      WorkspaceService workspaceService,
+      TransactionRunner transactions,
+      AuditPort auditPort,
+      Clock clock) {
+    return new SocialOAuthAppService(
+        appRepository,
+        environmentCredentials,
+        secretCipher,
+        workspaceService,
+        transactions,
+        auditPort,
+        clock);
+  }
+
   @Bean
   public SocialOAuthProvider googleOAuthProvider(
-      SocialProperties properties, SocialHttpTransport transport) {
+      SocialProperties properties, SocialHttpTransport transport, SocialOAuthAppService oauthApps) {
     SocialProperties.Google google = properties.getGoogle();
     return new GoogleOAuthProvider(
         new GoogleOAuthProvider.Settings(
             google.getAuthBaseUrl(),
             google.getTokenBaseUrl(),
             google.getApiBaseUrl(),
-            google.getClientId(),
-            google.getClientSecret(),
-            google.getScopes()),
+            google.getScopes(),
+            () -> oauthApps.effectiveCredentials("google"),
+            () -> oauthApps.credentialSource("google")),
         transport);
   }
 
   @Bean
   public SocialOAuthProvider metaOAuthProvider(
-      SocialProperties properties, SocialHttpTransport transport) {
+      SocialProperties properties, SocialHttpTransport transport, SocialOAuthAppService oauthApps) {
     SocialProperties.Meta meta = properties.getMeta();
     return new MetaOAuthProvider(
         new MetaOAuthProvider.Settings(
             meta.getAuthBaseUrl(),
             meta.getGraphBaseUrl(),
             meta.getApiVersion(),
-            meta.getClientId(),
-            meta.getClientSecret()),
+            () -> oauthApps.effectiveCredentials("meta"),
+            () -> oauthApps.credentialSource("meta"),
+            meta.isInstagramInsights()),
         transport);
   }
 

@@ -400,7 +400,7 @@ paths:
         '400': { $ref: '#/components/responses/Problem' }
     delete:
       tags: [Providers]
-      summary: Deregister/delete a provider; removes its catalog entry, models and the active workspace's credentials/routes (ADMIN)
+      summary: Deregister/delete the workspace's provider; removes its models, this workspace's credentials and routes (ADMIN; other workspaces keep their own registry)
       responses:
         '204': { description: Deleted }
         '403': { $ref: '#/components/responses/Problem' }
@@ -498,7 +498,7 @@ paths:
   /api/v1/models:
     get:
       tags: [Providers]
-      summary: List provider models and capabilities (FR-AI-005, FR-AI-006)
+      summary: List provider models and capabilities discovered in the workspace (FR-AI-005, FR-AI-006; workspace-scoped per FR-WS-004)
       responses:
         '200': { description: Models, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ProviderModel' } } } } }
   /api/v1/models/{id}:
@@ -838,6 +838,27 @@ paths:
       tags: [Social]
       summary: List connected accounts with token status (FR-SOC-010, FR-SOC-011)
       responses: { '200': { description: Accounts, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/SocialAccount' } } } } } }
+  /api/v1/social/platforms:
+    get:
+      tags: [Social]
+      summary: OAuth readiness per platform for the connect onboarding (FR-SOC-001, FR-SOC-004, FR-SOC-007)
+      responses: { '200': { description: Platform readiness, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/PlatformReadiness' } } } } } }
+  /api/v1/social/oauth-apps:
+    get:
+      tags: [Social]
+      summary: List platform OAuth app settings (masked, ADMIN) — one Google/Meta app serves every workspace
+      responses: { '200': { description: OAuth app settings, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/SocialOAuthApp' } } } } } }
+  /api/v1/social/oauth-apps/{provider}:
+    parameters: [{ name: provider, in: path, required: true, schema: { type: string, enum: [google, meta] } }]
+    put:
+      tags: [Social]
+      summary: Configure the platform OAuth app for a provider (ADMIN; client secret is write-only)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SocialOAuthAppRequest' } } } }
+      responses: { '200': { description: Stored app (masked), content: { application/json: { schema: { $ref: '#/components/schemas/SocialOAuthApp' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+    delete:
+      tags: [Social]
+      summary: Remove the stored OAuth app for a provider (ADMIN)
+      responses: { '200': { description: Remaining app settings, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/SocialOAuthApp' } } } } } }
   /api/v1/social/{platform}/connect:
     parameters: [{ name: platform, in: path, required: true, schema: { type: string, enum: [youtube, facebook, instagram] } }]
     post:
@@ -1639,6 +1660,16 @@ components:
     OAuthStartResponse:
       type: object
       properties: { platform: { type: string }, authorizationUrl: { type: string, format: uri }, stateExpiresAt: { type: string, format: date-time }, scopes: { type: array, items: { type: string } } }
+    PlatformReadiness:
+      type: object
+      properties: { platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, provider: { type: string, nullable: true }, configured: { type: boolean }, credentialSource: { type: string, enum: [ENVIRONMENT, APP_SETTINGS, NONE] }, redirectUri: { type: string, format: uri }, authorizationEndpoint: { type: string, format: uri, nullable: true }, scopes: { type: array, items: { type: string } } }
+    SocialOAuthApp:
+      type: object
+      properties: { provider: { type: string, enum: [google, meta] }, clientId: { type: string, nullable: true }, secretConfigured: { type: boolean }, source: { type: string, enum: [ENVIRONMENT, APP_SETTINGS, NONE] }, updatedAt: { type: string, format: date-time, nullable: true } }
+    SocialOAuthAppRequest:
+      type: object
+      required: [clientId, clientSecret]
+      properties: { clientId: { type: string, maxLength: 255 }, clientSecret: { type: string, writeOnly: true } }
     MediaDeliveryConfig:
       type: object
       properties: { mode: { type: string, enum: [DIRECT_PUBLIC_HTTPS, TEMPORARY_SIGNED_HOSTING, HOSTED_RELAY] }, publicBaseUrl: { type: string, format: uri, nullable: true }, signedUrlTtlSeconds: { type: integer, minimum: 60, maximum: 86400 }, reachabilityVerifiedAt: { type: string, format: date-time, nullable: true } }

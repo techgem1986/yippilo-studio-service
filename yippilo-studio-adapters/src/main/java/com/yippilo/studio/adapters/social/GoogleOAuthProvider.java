@@ -1,5 +1,6 @@
 package com.yippilo.studio.adapters.social;
 
+import com.yippilo.studio.application.social.port.OAuthAppCredentials;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider;
 import com.yippilo.studio.domain.social.SocialPlatform;
 import java.net.URI;
@@ -10,6 +11,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Supplier;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -17,28 +20,37 @@ import tools.jackson.databind.json.JsonMapper;
  * Google OAuth 2.0 adapter for YouTube (FR-SOC-001, T050). Authorization code + PKCE (S256); the
  * account identity is the authorized YouTube channel; scopes request read + upload. Tokens are
  * returned to the application layer, encrypted there and never logged here.
+ *
+ * <p>Developer-app credentials are resolved per call so an administrator can configure or rotate
+ * the platform-wide Google app in-app without a restart (environment configuration still wins when
+ * the deployment sets it).
  */
 public class GoogleOAuthProvider implements SocialOAuthProvider {
 
-  /** Endpoints and client credentials for the Google OAuth app (operator-configured). */
+  /** Endpoints, scopes and credential resolution for the Google OAuth app. */
   public record Settings(
       String authBaseUrl,
       String tokenBaseUrl,
       String apiBaseUrl,
-      String clientId,
-      String clientSecret,
-      List<String> scopes) {
+      List<String> scopes,
+      Supplier<Optional<OAuthAppCredentials>> credentials,
+      Supplier<String> credentialSource) {
     public Settings {
       authBaseUrl = trim(authBaseUrl, "https://accounts.google.com");
       tokenBaseUrl = trim(tokenBaseUrl, "https://oauth2.googleapis.com");
       apiBaseUrl = trim(apiBaseUrl, "https://www.googleapis.com");
-      clientId = clientId == null ? "" : clientId.trim();
-      clientSecret = clientSecret == null ? "" : clientSecret.trim();
+      credentials = credentials == null ? Optional::empty : credentials;
+      credentialSource = credentialSource == null ? () -> "NONE" : credentialSource;
     }
 
-    /** True when both client id and secret are configured. */
+    /** Credentials available right now (app settings or environment); empty when unset. */
+    public Optional<OAuthAppCredentials> currentCredentials() {
+      return credentials.get().filter(OAuthAppCredentials::complete);
+    }
+
+    /** True when both client id and secret are available. */
     public boolean configured() {
-      return !clientId.isBlank() && !clientSecret.isBlank();
+      return currentCredentials().isPresent();
     }
   }
 
@@ -79,11 +91,26 @@ public class GoogleOAuthProvider implements SocialOAuthProvider {
   }
 
   @Override
+  public boolean configured(SocialPlatform platform) {
+    return settings.configured();
+  }
+
+  @Override
+  public String credentialSource(SocialPlatform platform) {
+    return settings.credentialSource().get();
+  }
+
+  @Override
+  public String authorizationEndpoint(SocialPlatform platform) {
+    return settings.authBaseUrl();
+  }
+
+  @Override
   public String authorizationUrl(
       SocialPlatform platform, String state, String codeChallenge, String redirectUri) {
-    requireConfigured();
+    OAuthAppCredentials app = requireConfigured();
     Map<String, String> params = new LinkedHashMap<>();
-    params.put("client_id", settings.clientId());
+    params.put("client_id", app.clientId());
     params.put("redirect_uri", redirectUri);
     params.put("response_type", "code");
     params.put("scope", String.join(" ", scopes(platform)));
@@ -100,10 +127,11 @@ public class GoogleOAuthProvider implements SocialOAuthProvider {
   @Override
   public OAuthTokenResponse exchangeCode(
       SocialPlatform platform, String code, String codeVerifier, String redirectUri) {
+    OAuthAppCredentials app = requireConfigured();
     Map<String, String> form = new LinkedHashMap<>();
     form.put("code", code);
-    form.put("client_id", settings.clientId());
-    form.put("client_secret", settings.clientSecret());
+    form.put("client_id", app.clientId());
+    form.put("client_secret", app.clientSecret());
     form.put("redirect_uri", redirectUri);
     form.put("grant_type", "authorization_code");
     if (codeVerifier != null) {
@@ -114,20 +142,23 @@ public class GoogleOAuthProvider implements SocialOAuthProvider {
 
   @Override
   public OAuthTokenResponse refresh(SocialPlatform platform, String refreshToken) {
+    OAuthAppCredentials app = requireConfigured();
     Map<String, String> form = new LinkedHashMap<>();
     form.put("refresh_token", refreshToken);
-    form.put("client_id", settings.clientId());
-    form.put("client_secret", settings.clientSecret());
+    form.put("client_id", app.clientId());
+    form.put("client_secret", app.clientSecret());
     form.put("grant_type", "refresh_token");
     return requestToken(form);
   }
 
-  private void requireConfigured() {
-    if (!settings.configured()) {
-      throw new OAuthProviderException(
-          "OAUTH_PROVIDER_NOT_CONFIGURED",
-          "Google OAuth is not configured (set YIPPILO_SOCIAL_GOOGLE_CLIENT_ID/SECRET).");
-    }
+  private OAuthAppCredentials requireConfigured() {
+    return settings
+        .currentCredentials()
+        .orElseThrow(() ->
+            new OAuthProviderException(
+                "OAUTH_PROVIDER_NOT_CONFIGURED",
+                "Google OAuth is not configured. Add the Google OAuth app in"
+                    + " Social accounts (or set YIPPILO_SOCIAL_GOOGLE_CLIENT_ID/SECRET)."));
   }
 
   private OAuthTokenResponse requestToken(Map<String, String> form) {

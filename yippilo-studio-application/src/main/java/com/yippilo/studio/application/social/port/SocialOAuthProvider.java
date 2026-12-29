@@ -22,6 +22,31 @@ public interface SocialOAuthProvider {
 
   boolean supportsPkce(SocialPlatform platform);
 
+  /**
+   * True when the operator has configured usable developer-app credentials for the platform, so a
+   * connection can be started. Drives the onboarding readiness view (no secrets are exposed).
+   */
+  default boolean configured(SocialPlatform platform) {
+    return true;
+  }
+
+  /**
+   * Where the effective app credentials come from: {@code ENVIRONMENT} (deployment variables),
+   * {@code APP_SETTINGS} (stored in-app by an administrator) or {@code NONE}.
+   */
+  default String credentialSource(SocialPlatform platform) {
+    return configured(platform) ? "ENVIRONMENT" : "NONE";
+  }
+
+  /**
+   * Authorization endpoint base URL the provider will redirect to (for example {@code
+   * https://accounts.google.com}). Exposed by the readiness endpoint so the UI can flag a
+   * deployment pointed at a local OAuth stub instead of the real provider.
+   */
+  default String authorizationEndpoint(SocialPlatform platform) {
+    return null;
+  }
+
   /** Builds the authorization URL with state + code_challenge. */
   String authorizationUrl(
       SocialPlatform platform, String state, String codeChallenge, String redirectUri);

@@ -3,6 +3,7 @@ package com.yippilo.studio.api.social;
 import com.yippilo.studio.application.social.MediaDeliveryService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.social.SocialAnalyticsService;
+import com.yippilo.studio.application.social.SocialOAuthAppService;
 import com.yippilo.studio.domain.social.MediaDeliveryConfig;
 import com.yippilo.studio.domain.social.SocialAccount;
 import java.math.BigDecimal;
@@ -46,6 +47,48 @@ public final class SocialDtos {
   }
 
   public record ConnectAccountRequest(String mode, String accountName) {}
+
+  /** OAuth readiness per platform for the connect onboarding (no secrets). */
+  public record PlatformReadinessResponse(
+      String platform,
+      String provider,
+      boolean configured,
+      String credentialSource,
+      String redirectUri,
+      String authorizationEndpoint,
+      List<String> scopes) {
+
+    public static PlatformReadinessResponse from(SocialAccountService.PlatformReadiness readiness) {
+      return new PlatformReadinessResponse(
+          readiness.platform().name(),
+          readiness.provider(),
+          readiness.configured(),
+          readiness.credentialSource(),
+          readiness.redirectUri(),
+          readiness.authorizationEndpoint(),
+          readiness.scopes());
+    }
+  }
+
+  /** Platform OAuth app settings: the client secret is write-only and never returned. */
+  public record OAuthAppResponse(
+      String provider,
+      String clientId,
+      boolean secretConfigured,
+      String source,
+      Instant updatedAt) {
+
+    public static OAuthAppResponse from(SocialOAuthAppService.OAuthAppView view) {
+      return new OAuthAppResponse(
+          view.provider(),
+          view.clientId(),
+          view.secretConfigured(),
+          view.source(),
+          view.updatedAt());
+    }
+  }
+
+  public record OAuthAppRequest(String clientId, String clientSecret) {}
 
   public record OAuthStartResponse(
       String platform, String authorizationUrl, Instant stateExpiresAt, List<String> scopes) {

@@ -35,6 +35,7 @@ import com.yippilo.studio.application.social.SocialAnalyticsService;
 import com.yippilo.studio.application.social.SocialTokenCipher;
 import com.yippilo.studio.application.social.port.EngagementRepository;
 import com.yippilo.studio.application.social.port.MediaDeliveryConfigRepository;
+import com.yippilo.studio.application.social.port.OAuthAppCredentials;
 import com.yippilo.studio.application.social.port.PublishingAttemptRepository;
 import com.yippilo.studio.application.social.port.PublishingJobRepository;
 import com.yippilo.studio.application.social.port.SocialAccountRepository;
@@ -62,6 +63,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -161,13 +163,17 @@ class SocialPublishingIT extends AbstractIntegrationTest {
                     base() + "/google-auth",
                     base() + "/google",
                     base() + "/google-api",
-                    "google-client",
-                    "google-secret",
-                    List.of()),
+                    List.of(),
+                    () -> Optional.of(new OAuthAppCredentials("google-client", "google-secret")),
+                    () -> "ENVIRONMENT"),
                 transport),
             new MetaOAuthProvider(
                 new MetaOAuthProvider.Settings(
-                    base() + "/meta-auth", base() + "/meta", "v23.0", "meta-client", "meta-secret"),
+                    base() + "/meta-auth",
+                    base() + "/meta",
+                    "v23.0",
+                    () -> Optional.of(new OAuthAppCredentials("meta-client", "meta-secret")),
+                    () -> "ENVIRONMENT"),
                 transport));
     accountService =
         new SocialAccountService(

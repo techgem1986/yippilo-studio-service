@@ -1,5 +1,6 @@
 package com.yippilo.studio.adapters.social;
 
+import com.yippilo.studio.application.social.port.OAuthAppCredentials;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider;
 import com.yippilo.studio.domain.social.SocialPlatform;
 import java.net.URI;
@@ -9,6 +10,8 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Supplier;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -17,26 +20,46 @@ import tools.jackson.databind.json.JsonMapper;
  * T050). Facebook uses the authorization code flow (Meta does not support PKCE); Instagram accounts
  * are resolved through the linked Page's professional account id. Scopes request page publishing
  * and Instagram content publishing.
+ *
+ * <p>Developer-app credentials are resolved per call so an administrator can configure or rotate
+ * the platform-wide Meta app in-app without a restart (environment configuration still wins when
+ * the deployment sets it).
  */
 public class MetaOAuthProvider implements SocialOAuthProvider {
 
-  /** Graph API + OAuth endpoints and app credentials (operator-configured). */
+  /** Graph API + OAuth endpoints and credential resolution for the Meta app. */
   public record Settings(
       String authBaseUrl,
       String graphBaseUrl,
       String apiVersion,
-      String clientId,
-      String clientSecret) {
+      Supplier<Optional<OAuthAppCredentials>> credentials,
+      Supplier<String> credentialSource,
+      boolean instagramInsights) {
     public Settings {
       authBaseUrl = trim(authBaseUrl, "https://www.facebook.com");
       graphBaseUrl = trim(graphBaseUrl, "https://graph.facebook.com");
       apiVersion = apiVersion == null || apiVersion.isBlank() ? "23.0" : apiVersion.trim();
-      clientId = clientId == null ? "" : clientId.trim();
-      clientSecret = clientSecret == null ? "" : clientSecret.trim();
+      credentials = credentials == null ? Optional::empty : credentials;
+      credentialSource = credentialSource == null ? () -> "NONE" : credentialSource;
+    }
+
+    /** Convenience for callers/tests that do not request Instagram insights. */
+    public Settings(
+        String authBaseUrl,
+        String graphBaseUrl,
+        String apiVersion,
+        Supplier<Optional<OAuthAppCredentials>> credentials,
+        Supplier<String> credentialSource) {
+      this(authBaseUrl, graphBaseUrl, apiVersion, credentials, credentialSource, false);
+    }
+
+    /** Credentials available right now (app settings or environment); empty when unset. */
+    public Optional<OAuthAppCredentials> currentCredentials() {
+      return credentials.get().filter(OAuthAppCredentials::complete);
     }
 
     public boolean configured() {
-      return !clientId.isBlank() && !clientSecret.isBlank();
+      return currentCredentials().isPresent();
     }
   }
 
@@ -47,7 +70,23 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
           "pages_manage_posts",
           "pages_manage_metadata",
           "business_management");
+
+  /**
+   * Scopes requested for Instagram content publishing (Instagram API with Facebook Login). Meta
+   * rejects the whole dialog with "Invalid Scopes" when a requested permission is not added to the
+   * app's use case, so {@code instagram_manage_insights} is only requested when the operator opts
+   * in via {@code yippilo.social.meta.instagram-insights} — engagement snapshots degrade gracefully
+   * (they are simply unavailable without it).
+   */
   private static final List<String> INSTAGRAM_SCOPES =
+      List.of(
+          "instagram_basic",
+          "instagram_content_publish",
+          "pages_show_list",
+          "pages_read_engagement",
+          "business_management");
+
+  private static final List<String> INSTAGRAM_INSIGHTS_SCOPES =
       List.of(
           "instagram_basic",
           "instagram_content_publish",
@@ -77,7 +116,9 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
 
   @Override
   public List<String> scopes(SocialPlatform platform) {
-    return platform == SocialPlatform.INSTAGRAM ? INSTAGRAM_SCOPES : FACEBOOK_SCOPES;
+    return platform == SocialPlatform.INSTAGRAM
+        ? (settings.instagramInsights() ? INSTAGRAM_INSIGHTS_SCOPES : INSTAGRAM_SCOPES)
+        : FACEBOOK_SCOPES;
   }
 
   @Override
@@ -86,11 +127,26 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
   }
 
   @Override
+  public boolean configured(SocialPlatform platform) {
+    return settings.configured();
+  }
+
+  @Override
+  public String credentialSource(SocialPlatform platform) {
+    return settings.credentialSource().get();
+  }
+
+  @Override
+  public String authorizationEndpoint(SocialPlatform platform) {
+    return settings.authBaseUrl();
+  }
+
+  @Override
   public String authorizationUrl(
       SocialPlatform platform, String state, String codeChallenge, String redirectUri) {
-    requireConfigured();
+    OAuthAppCredentials app = requireConfigured();
     Map<String, String> params = new LinkedHashMap<>();
-    params.put("client_id", settings.clientId());
+    params.put("client_id", app.clientId());
     params.put("redirect_uri", redirectUri);
     params.put("response_type", "code");
     params.put("scope", String.join(",", scopes(platform)));
@@ -101,12 +157,13 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
   @Override
   public OAuthTokenResponse exchangeCode(
       SocialPlatform platform, String code, String codeVerifier, String redirectUri) {
+    OAuthAppCredentials app = requireConfigured();
     return token(
         Map.of(
             "client_id",
-            settings.clientId(),
+            app.clientId(),
             "client_secret",
-            settings.clientSecret(),
+            app.clientSecret(),
             "redirect_uri",
             redirectUri,
             "code",
@@ -115,25 +172,28 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
 
   @Override
   public OAuthTokenResponse refresh(SocialPlatform platform, String refreshToken) {
+    OAuthAppCredentials app = requireConfigured();
     // Meta long-lived user tokens are refreshed by exchanging a valid long-lived token.
     return token(
         Map.of(
             "grant_type",
             "fb_exchange_token",
             "client_id",
-            settings.clientId(),
+            app.clientId(),
             "client_secret",
-            settings.clientSecret(),
+            app.clientSecret(),
             "fb_exchange_token",
             refreshToken));
   }
 
-  private void requireConfigured() {
-    if (!settings.configured()) {
-      throw new OAuthProviderException(
-          "OAUTH_PROVIDER_NOT_CONFIGURED",
-          "Meta OAuth is not configured (set YIPPILO_SOCIAL_META_CLIENT_ID/SECRET).");
-    }
+  private OAuthAppCredentials requireConfigured() {
+    return settings
+        .currentCredentials()
+        .orElseThrow(() ->
+            new OAuthProviderException(
+                "OAUTH_PROVIDER_NOT_CONFIGURED",
+                "Meta OAuth is not configured. Add the Meta OAuth app in Social accounts"
+                    + " (or set YIPPILO_SOCIAL_META_CLIENT_ID/SECRET)."));
   }
 
   private OAuthTokenResponse token(Map<String, String> params) {
@@ -177,13 +237,16 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
 
   private OAuthAccountInfo fetchFacebookPage(String accessToken) {
     try {
-      SocialHttpTransport.Response pages =
-          graphGet("/me/accounts?fields=id,name,access_token,category", accessToken);
+      // Only the two fields needed to identify the Page: `access_token` and `category` are not
+      // required by the publisher and requesting them only adds failure modes.
+      SocialHttpTransport.Response pages = graphGet("/me/accounts?fields=id,name", accessToken);
       JsonNode data = JSON.readTree(pages.text()).get("data");
       if (data == null || !data.isArray() || data.isEmpty()) {
         throw new OAuthProviderException(
             "OAUTH_ACCOUNT_UNRESOLVED",
-            "No Facebook Page is available for this account; Page access is required to publish.");
+            "No Facebook Page is available for this account; Page access is required to publish. "
+                + "Sign in with a Facebook account that manages a Page and approve the Page"
+                + " permissions on the consent screen.");
       }
       JsonNode page = data.get(0);
       String pageId = text(page, "id");
@@ -205,7 +268,7 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
     try {
       SocialHttpTransport.Response pages =
           graphGet(
-              "/me/accounts?fields=id,name,instagram_business_account%7Bid,username,account_type%7D",
+              "/me/accounts?fields=id,name,instagram_business_account%7Bid,username%7D",
               accessToken);
       JsonNode data = JSON.readTree(pages.text()).get("data");
       if (data != null && data.isArray()) {
@@ -215,15 +278,10 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
           if (ig != null && !ig.isNull()) {
             String igId = text(ig, "id");
             String username = text(ig, "username");
-            String accountType = text(ig, "account_type");
-            String type =
-                accountType == null || accountType.isBlank()
-                    ? "BUSINESS"
-                    : accountType.toUpperCase(java.util.Locale.ROOT);
             return new OAuthAccountInfo(
                 igId,
                 username == null ? "Instagram " + igId : "@" + username,
-                type,
+                instagramAccountType(igId, accessToken),
                 scopes(SocialPlatform.INSTAGRAM),
                 "Instagram professional account resolved");
           }
@@ -231,11 +289,24 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
       }
       throw new OAuthProviderException(
           "OAUTH_ACCOUNT_UNRESOLVED",
-          "No Instagram professional account is linked to a Facebook Page for this account.");
+          "No Instagram professional account is linked to a Facebook Page for this account. Link a"
+              + " Business/Creator Instagram account to a Page you manage, then reconnect.");
     } catch (OAuthProviderException exception) {
       throw exception;
     } catch (RuntimeException exception) {
       throw new OAuthProviderException("OAUTH_ACCOUNT_FETCH_FAILED", exception.getMessage());
+    }
+  }
+
+  /** Best-effort professional account type (BUSINESS / MEDIA_CREATOR); defaults to BUSINESS. */
+  private String instagramAccountType(String igId, String accessToken) {
+    try {
+      SocialHttpTransport.Response response =
+          graphGet("/" + igId + "?fields=account_type", accessToken);
+      String type = text(JSON.readTree(response.text()), "account_type");
+      return type == null || type.isBlank() ? "BUSINESS" : type.toUpperCase(java.util.Locale.ROOT);
+    } catch (RuntimeException ignored) {
+      return "BUSINESS";
     }
   }
 
@@ -245,16 +316,47 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
             URI.create(settings.graphBaseUrl() + "/" + settings.apiVersion() + path),
             Map.of("Authorization", "Bearer " + accessToken, "Accept", "application/json"),
             java.time.Duration.ofSeconds(20));
-    if (response.status() == 401 || response.status() == 403) {
-      throw new OAuthProviderException(
-          "OAUTH_ACCOUNT_FETCH_FAILED",
-          "Meta rejected the access token (HTTP " + response.status() + ").");
+    if (response.success()) {
+      return response;
     }
-    if (!response.success()) {
-      throw new OAuthProviderException(
-          "OAUTH_ACCOUNT_FETCH_FAILED", "Meta returned HTTP " + response.status() + ".");
+    throw graphFailure(response);
+  }
+
+  /**
+   * Turns a Graph API error body into an actionable failure: missing Page permissions (error 200 /
+   * 10 / 283) and rejected tokens (190) get their own codes so the UI can explain what to do.
+   */
+  private OAuthProviderException graphFailure(SocialHttpTransport.Response response) {
+    JsonNode error = null;
+    try {
+      JsonNode parsed = JSON.readTree(response.text()).get("error");
+      if (parsed != null && !parsed.isNull()) {
+        error = parsed;
+      }
+    } catch (RuntimeException ignored) {
+      // Non-JSON error body: fall through to the generic message.
     }
-    return response;
+    int code = error == null ? -1 : error.path("code").asInt(-1);
+    String message = error == null ? "" : error.path("message").asText("");
+    String detail = message.length() > 240 ? message.substring(0, 240) + "…" : message;
+    if (code == 200 || code == 10 || code == 283) {
+      return new OAuthProviderException(
+          "OAUTH_PERMISSION_DENIED",
+          "Meta denied the Page permissions (pages_show_list / pages_read_engagement): "
+              + detail
+              + " Add them to your Meta app and approve the Page access on the consent screen.");
+    }
+    if (code == 190) {
+      return new OAuthProviderException(
+          "OAUTH_TOKEN_REJECTED", "Meta rejected the access token: " + detail);
+    }
+    String codePart = code > 0 ? " (code " + code + ")" : "";
+    return new OAuthProviderException(
+        "OAUTH_ACCOUNT_FETCH_FAILED",
+        "Meta returned HTTP "
+            + response.status()
+            + codePart
+            + (detail.isBlank() ? "." : ": " + detail));
   }
 
   @Override

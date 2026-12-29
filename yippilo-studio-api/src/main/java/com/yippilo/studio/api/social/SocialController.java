@@ -3,7 +3,10 @@ package com.yippilo.studio.api.social;
 import static com.yippilo.studio.api.social.SocialDtos.ConnectAccountRequest;
 import static com.yippilo.studio.api.social.SocialDtos.MediaDeliveryConfigResponse;
 import static com.yippilo.studio.api.social.SocialDtos.MediaDeliveryRequest;
+import static com.yippilo.studio.api.social.SocialDtos.OAuthAppRequest;
+import static com.yippilo.studio.api.social.SocialDtos.OAuthAppResponse;
 import static com.yippilo.studio.api.social.SocialDtos.OAuthStartResponse;
+import static com.yippilo.studio.api.social.SocialDtos.PlatformReadinessResponse;
 import static com.yippilo.studio.api.social.SocialDtos.SocialAccountResponse;
 
 import com.yippilo.studio.api.web.WorkspaceContextResolver;
@@ -11,6 +14,7 @@ import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.social.MediaDeliveryService;
 import com.yippilo.studio.application.social.SocialAccountService;
+import com.yippilo.studio.application.social.SocialOAuthAppService;
 import com.yippilo.studio.domain.social.SocialAccount;
 import com.yippilo.studio.domain.social.SocialPlatform;
 import io.swagger.v3.oas.annotations.Operation;
@@ -19,6 +23,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.util.List;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -39,17 +45,22 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "Social")
 public class SocialController {
 
+  private static final Logger log = LoggerFactory.getLogger(SocialController.class);
+
   private final SocialAccountService accountService;
+  private final SocialOAuthAppService oauthAppService;
   private final MediaDeliveryService mediaDeliveryService;
   private final WorkspaceContextResolver contextResolver;
   private final String frontendBaseUrl;
 
   public SocialController(
       SocialAccountService accountService,
+      SocialOAuthAppService oauthAppService,
       MediaDeliveryService mediaDeliveryService,
       WorkspaceContextResolver contextResolver,
       @Value("${yippilo.social.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.accountService = accountService;
+    this.oauthAppService = oauthAppService;
     this.mediaDeliveryService = mediaDeliveryService;
     this.contextResolver = contextResolver;
     this.frontendBaseUrl = frontendBaseUrl;
@@ -62,6 +73,52 @@ public class SocialController {
     WorkspaceContext context = contextResolver.resolve(authentication, request);
     return accountService.list(context.userId(), context.workspaceId()).stream()
         .map(SocialAccountResponse::from)
+        .toList();
+  }
+
+  @GetMapping("/platforms")
+  @Operation(summary = "OAuth readiness per platform for the connect onboarding")
+  public List<PlatformReadinessResponse> platforms() {
+    return accountService.platformReadiness().stream()
+        .map(PlatformReadinessResponse::from)
+        .toList();
+  }
+
+  @GetMapping("/oauth-apps")
+  @Operation(summary = "List platform OAuth app settings (masked, ADMIN)")
+  public List<OAuthAppResponse> oauthApps(
+      Authentication authentication, HttpServletRequest request) {
+    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    return oauthAppService.list(context.userId(), context.workspaceId()).stream()
+        .map(OAuthAppResponse::from)
+        .toList();
+  }
+
+  /** Stores the platform-wide Google/Meta app credentials once so every tenant can just connect. */
+  @PutMapping("/oauth-apps/{provider}")
+  @Operation(summary = "Configure the platform OAuth app for a provider (ADMIN, write-only secret)")
+  public OAuthAppResponse saveOAuthApp(
+      @PathVariable String provider,
+      @RequestBody OAuthAppRequest body,
+      Authentication authentication,
+      HttpServletRequest request) {
+    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    return OAuthAppResponse.from(
+        oauthAppService.save(
+            context.userId(),
+            context.workspaceId(),
+            provider,
+            body.clientId(),
+            body.clientSecret()));
+  }
+
+  @DeleteMapping("/oauth-apps/{provider}")
+  @Operation(summary = "Remove the stored OAuth app for a provider (ADMIN)")
+  public List<OAuthAppResponse> clearOAuthApp(
+      @PathVariable String provider, Authentication authentication, HttpServletRequest request) {
+    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    return oauthAppService.clear(context.userId(), context.workspaceId(), provider).stream()
+        .map(OAuthAppResponse::from)
         .toList();
   }
 
@@ -101,6 +158,13 @@ public class SocialController {
       SocialAccount account = accountService.completeCallback(parsed, code, state);
       return redirect("connected=" + account.id());
     } catch (ApplicationException exception) {
+      // The SPA only receives the error code; log the provider's reason (never a token) so the
+      // operator can see why the account lookup/consent failed.
+      log.warn(
+          "OAuth callback failed for {}: {} — {}",
+          parsed.wire(),
+          exception.code(),
+          exception.getMessage());
       return redirect("error=" + exception.code().toLowerCase(java.util.Locale.ROOT));
     }
   }

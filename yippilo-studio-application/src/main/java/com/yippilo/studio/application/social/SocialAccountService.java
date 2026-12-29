@@ -18,6 +18,7 @@ import com.yippilo.studio.domain.social.SocialAccount;
 import com.yippilo.studio.domain.social.SocialPlatform;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -35,6 +36,20 @@ public final class SocialAccountService {
       SocialPlatform platform,
       String authorizationUrl,
       Instant stateExpiresAt,
+      List<String> scopes) {}
+
+  /**
+   * Per-platform OAuth readiness for the connect onboarding (no secrets): whether the platform's
+   * developer app is configured, where those credentials come from, the exact redirect URI the
+   * provider must have registered and which scopes are requested.
+   */
+  public record PlatformReadiness(
+      SocialPlatform platform,
+      String provider,
+      boolean configured,
+      String credentialSource,
+      String redirectUri,
+      String authorizationEndpoint,
       List<String> scopes) {}
 
   private final SocialAccountRepository accountRepository;
@@ -77,6 +92,38 @@ public final class SocialAccountService {
     return accountRepository.listByWorkspace(workspaceId);
   }
 
+  /**
+   * OAuth readiness for every publish destination, so the connect onboarding can tell a connectable
+   * platform from one whose developer app the operator has not configured yet (FR-SOC-001/004/007).
+   * Server capability only: no workspace data and no secrets are returned.
+   */
+  public List<PlatformReadiness> platformReadiness() {
+    return Arrays.stream(SocialPlatform.values())
+        .map(platform ->
+            oauthProviders.stream()
+                .filter(provider -> provider.platforms().contains(platform))
+                .findFirst()
+                .map(provider ->
+                    new PlatformReadiness(
+                        platform,
+                        provider.providerKey(),
+                        provider.configured(platform),
+                        provider.credentialSource(platform),
+                        redirectUri(platform),
+                        provider.authorizationEndpoint(platform),
+                        provider.scopes(platform)))
+                .orElseGet(() ->
+                    new PlatformReadiness(
+                        platform,
+                        null,
+                        false,
+                        SocialOAuthAppService.SOURCE_NONE,
+                        redirectUri(platform),
+                        null,
+                        List.of())))
+        .toList();
+  }
+
   /** Starts an OAuth redirect for a platform (state + PKCE); returns the authorization URL. */
   public OAuthStart startConnect(
       UUID actorUserId, UUID workspaceId, SocialPlatform platform, String lookup) {
@@ -88,7 +135,15 @@ public final class SocialAccountService {
       accountRepository.updateOAuthStateLookup(created.state(), lookup.trim());
     }
     String challenge = provider.supportsPkce(platform) ? created.codeChallenge() : null;
-    String url = provider.authorizationUrl(platform, created.state(), challenge, redirectUri);
+    String url;
+    try {
+      url = provider.authorizationUrl(platform, created.state(), challenge, redirectUri);
+    } catch (OAuthProviderException exception) {
+      // Missing or invalid OAuth app credentials are an operator configuration problem, not an
+      // unexpected failure: surface the provider's actionable message as a 503 instead of a 500.
+      throw ApplicationException.serviceUnavailable(
+          exception.failureCode(), exception.getMessage());
+    }
     return new OAuthStart(platform, url, created.expiresAt(), provider.scopes(platform));
   }
 
@@ -126,8 +181,12 @@ public final class SocialAccountService {
     UUID accountId = existing == null ? idGenerator.nextId() : existing.id();
     SocialTokenCipher.EncryptedSecret access =
         tokenCipher.encrypt(oauthState.workspaceId(), accountId, tokens.accessToken());
+    // Refresh tokens are persisted for YouTube (Google offline access) only: Google renews expired
+    // access tokens with them, while Meta long-lived tokens are re-acquired by reconnecting.
     SocialTokenCipher.EncryptedSecret refresh =
-        tokens.refreshToken() == null || tokens.refreshToken().isBlank()
+        !keepsRefreshToken(platform)
+                || tokens.refreshToken() == null
+                || tokens.refreshToken().isBlank()
             ? null
             : tokenCipher.encrypt(oauthState.workspaceId(), accountId, tokens.refreshToken());
     List<String> scopes =
@@ -239,6 +298,13 @@ public final class SocialAccountService {
                 "No OAuth provider is configured for " + platform.wire() + "."));
   }
 
+  /**
+   * Refresh tokens are stored for YouTube only (Google offline access); Meta reconnects instead.
+   */
+  static boolean keepsRefreshToken(SocialPlatform platform) {
+    return platform == SocialPlatform.YOUTUBE;
+  }
+
   private String redirectUri(SocialPlatform platform) {
     return oauthCallbackBaseUrl + "/api/v1/social/" + platform.wire() + "/callback";
   }
@@ -260,7 +326,9 @@ public final class SocialAccountService {
         decryptQuietly(account, account.encryptedRefreshToken(), account.tokenKeyVersion());
     if (refreshToken == null) {
       throw new OAuthProviderException(
-          "REFRESH_TOKEN_MISSING", "No refresh token is stored for this account.");
+          "REFRESH_TOKEN_MISSING",
+          "No refresh token is stored for this account (refresh tokens are kept for YouTube only);"
+              + " reconnect it to authorize again.");
     }
     OAuthTokenResponse tokens;
     try {

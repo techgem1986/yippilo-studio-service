@@ -129,6 +129,16 @@ yippilo:
     max-input-tokens: ${YIPPILO_PROVIDERS_MAX_INPUT_TOKENS:8000}
     max-output-tokens: ${YIPPILO_PROVIDERS_MAX_OUTPUT_TOKENS:2000}
     retry-backoff: ${YIPPILO_PROVIDERS_RETRY_BACKOFF:200ms}
+    cloudflare:
+      # Client-side pacing for Cloudflare Workers AI, kept below the documented per-task limits
+      # (300 text requests/min and 720 text-to-image requests/min per account). Bursts above what
+      # the FLUX pool sustains are rejected with error 3040 "Out of capacity" (HTTP 429).
+      requests-per-minute: ${YIPPILO_CLOUDFLARE_REQUESTS_PER_MINUTE:120}
+      image-requests-per-minute: ${YIPPILO_CLOUDFLARE_IMAGE_REQUESTS_PER_MINUTE:20}
+      image-min-interval: ${YIPPILO_CLOUDFLARE_IMAGE_MIN_INTERVAL:3s}
+      # Retries for transient capacity rejections, and the base backoff between them.
+      capacity-retries: ${YIPPILO_CLOUDFLARE_CAPACITY_RETRIES:2}
+      capacity-backoff: ${YIPPILO_CLOUDFLARE_CAPACITY_BACKOFF:1500ms}
   rendering:
     ffmpeg-path: ${FFMPEG_PATH:ffmpeg}
     ffprobe-path: ${FFPROBE_PATH:ffprobe}
@@ -151,6 +161,8 @@ yippilo:
       auth-base-url: ${YIPPILO_SOCIAL_META_AUTH_BASE_URL:https://www.facebook.com}
       graph-base-url: ${YIPPILO_SOCIAL_META_GRAPH_BASE_URL:https://graph.facebook.com}
       api-version: ${YIPPILO_SOCIAL_META_API_VERSION:v23.0}
+      # Request instagram_manage_insights on Instagram connect (only if your Meta app has it added).
+      instagram-insights: ${YIPPILO_SOCIAL_META_INSTAGRAM_INSIGHTS:false}
       client-id: ${YIPPILO_SOCIAL_META_CLIENT_ID:}
       client-secret: ${YIPPILO_SOCIAL_META_CLIENT_SECRET:}
     instagram:

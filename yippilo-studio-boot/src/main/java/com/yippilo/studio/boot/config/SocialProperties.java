@@ -84,6 +84,21 @@ public class SocialProperties {
     private String clientId = "";
     private String clientSecret = "";
 
+    /**
+     * Request {@code instagram_manage_insights} when connecting Instagram. Off by default: Meta
+     * rejects the OAuth dialog with "Invalid Scopes" unless that permission is added to the app's
+     * use case, and publishing does not need it.
+     */
+    private boolean instagramInsights = false;
+
+    public boolean isInstagramInsights() {
+      return instagramInsights;
+    }
+
+    public void setInstagramInsights(boolean instagramInsights) {
+      this.instagramInsights = instagramInsights;
+    }
+
     public String getAuthBaseUrl() {
       return authBaseUrl;
     }

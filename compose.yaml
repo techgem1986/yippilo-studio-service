@@ -104,6 +104,21 @@ services:
       YIPPILO_ALLOW_REGISTRATION: ${YIPPILO_ALLOW_REGISTRATION:-false}
       # Loopback provider endpoints stay disabled by default; enable only for local-model/dev stacks.
       YIPPILO_PROVIDERS_ALLOW_LOOPBACK_ENDPOINTS: ${YIPPILO_PROVIDERS_ALLOW_LOOPBACK_ENDPOINTS:-false}
+      # Social OAuth developer apps (FR-SOC-001/004/007). Blank credentials keep Connect answering
+      # 503 OAUTH_PROVIDER_NOT_CONFIGURED; set real Google/Meta app credentials to connect accounts.
+      YIPPILO_SOCIAL_GOOGLE_CLIENT_ID: ${YIPPILO_SOCIAL_GOOGLE_CLIENT_ID:-}
+      YIPPILO_SOCIAL_GOOGLE_CLIENT_SECRET: ${YIPPILO_SOCIAL_GOOGLE_CLIENT_SECRET:-}
+      YIPPILO_SOCIAL_META_CLIENT_ID: ${YIPPILO_SOCIAL_META_CLIENT_ID:-}
+      YIPPILO_SOCIAL_META_CLIENT_SECRET: ${YIPPILO_SOCIAL_META_CLIENT_SECRET:-}
+      # Only request instagram_manage_insights when your Meta app has that permission added.
+      YIPPILO_SOCIAL_META_INSTAGRAM_INSIGHTS: ${YIPPILO_SOCIAL_META_INSTAGRAM_INSIGHTS:-false}
+      # Browser-reachable API origin (provider redirect URI) and SPA origin (post-callback landing).
+      YIPPILO_OAUTH_CALLBACK_BASE_URL: ${YIPPILO_OAUTH_CALLBACK_BASE_URL:-http://localhost:8080}
+      YIPPILO_FRONTEND_BASE_URL: ${YIPPILO_FRONTEND_BASE_URL:-http://localhost:3000}
+      # Google OAuth/API endpoints; override to point at a local stub (scripts/social-stub.sh).
+      YIPPILO_SOCIAL_GOOGLE_AUTH_BASE_URL: ${YIPPILO_SOCIAL_GOOGLE_AUTH_BASE_URL:-https://accounts.google.com}
+      YIPPILO_SOCIAL_GOOGLE_TOKEN_BASE_URL: ${YIPPILO_SOCIAL_GOOGLE_TOKEN_BASE_URL:-https://oauth2.googleapis.com}
+      YIPPILO_SOCIAL_GOOGLE_API_BASE_URL: ${YIPPILO_SOCIAL_GOOGLE_API_BASE_URL:-https://www.googleapis.com}
       MAIL_CAPTURE_DIR: /var/lib/yippilo/mail
       SERVER_PORT: 8080
     volumes:
@@ -138,7 +153,9 @@ services:
     environment:
       <<: *app-environment
       SPRING_PROFILES_ACTIVE: worker
-      RENDER_MAX_CONCURRENT: ${RENDER_MAX_CONCURRENT:-2}
+      # Each FFmpeg render peaks around 1.1 GB (caption cues, blurred backdrop, zoompan). Keep one
+      # render at a time by default so two renders cannot exhaust the container's memory.
+      RENDER_MAX_CONCURRENT: ${RENDER_MAX_CONCURRENT:-1}
     depends_on:
       postgres:
         condition: service_healthy
@@ -156,7 +173,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2G
+          memory: 3G
           cpus: "4.0"
     restart: unless-stopped
 
