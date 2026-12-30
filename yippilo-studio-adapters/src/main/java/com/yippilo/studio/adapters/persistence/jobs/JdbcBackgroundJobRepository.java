@@ -86,6 +86,17 @@ public class JdbcBackgroundJobRepository implements BackgroundJobRepository {
   }
 
   @Override
+  public boolean requeueForRun(UUID id, Instant now) {
+    return jdbc.sql(
+                "UPDATE background_jobs SET status = 'QUEUED', progress = 0,"
+                    + " error_detail = NULL, message = NULL, updated_at = ?::timestamptz"
+                    + " WHERE id = ? AND status = 'FAILED'")
+            .params(JsonCodec.toDb(now), id)
+            .update()
+        > 0;
+  }
+
+  @Override
   public boolean updateProgress(UUID id, int progress, String message, Instant now) {
     return jdbc.sql(
                 "UPDATE background_jobs SET progress = ?, message = ?, updated_at = ?::timestamptz"

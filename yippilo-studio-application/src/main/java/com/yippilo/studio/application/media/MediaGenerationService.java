@@ -4,6 +4,7 @@ import com.yippilo.studio.application.content.ScriptTextAnalyzer;
 import com.yippilo.studio.application.content.port.ContentSeriesRepository;
 import com.yippilo.studio.application.content.port.ScriptRepository;
 import com.yippilo.studio.application.jobs.JobService;
+import com.yippilo.studio.application.jobs.port.GenerationJobPublisher;
 import com.yippilo.studio.application.media.port.MediaAssetRepository;
 import com.yippilo.studio.application.media.port.ObjectStorageException;
 import com.yippilo.studio.application.media.port.ObjectStoragePort;
@@ -143,12 +144,13 @@ public final class MediaGenerationService {
       UUID scriptId,
       UUID sceneId) {}
 
-  private static final String QUEUE = "media-generation";
+  private static final String QUEUE = GenerationJobPublisher.MEDIA_QUEUE;
 
   private final MediaAssetRepository assetRepository;
   private final ObjectStoragePort storage;
   private final ProviderInvocationService invocationService;
   private final JobService jobService;
+  private final GenerationJobPublisher jobPublisher;
   private final WorkspaceService workspaceService;
   private final ScriptRepository scriptRepository;
   private final ContentSeriesRepository seriesRepository;
@@ -162,6 +164,7 @@ public final class MediaGenerationService {
       ObjectStoragePort storage,
       ProviderInvocationService invocationService,
       JobService jobService,
+      GenerationJobPublisher jobPublisher,
       WorkspaceService workspaceService,
       ScriptRepository scriptRepository,
       ContentSeriesRepository seriesRepository,
@@ -173,6 +176,7 @@ public final class MediaGenerationService {
     this.storage = storage;
     this.invocationService = invocationService;
     this.jobService = jobService;
+    this.jobPublisher = jobPublisher;
     this.workspaceService = workspaceService;
     this.scriptRepository = scriptRepository;
     this.seriesRepository = seriesRepository;
@@ -180,6 +184,618 @@ public final class MediaGenerationService {
     this.transactions = transactions;
     this.idGenerator = idGenerator;
     this.clock = clock;
+  }
+
+  public BackgroundJob enqueueImage(
+      UUID actorUserId, UUID workspaceId, GenerateImageCommand command) {
+    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    SceneContext context =
+        resolveSceneContext(workspaceId, command.seriesId(), command.scriptId(), command.sceneId());
+    resolveVisualPrompt(command.prompt(), context);
+    int width = command.width() == null ? 1024 : command.width();
+    int height = command.height() == null ? 1024 : command.height();
+    if (width < 64 || width > 4096 || height < 64 || height > 4096) {
+      throw ApplicationException.validation(
+          "INVALID_IMAGE_SIZE", "width and height must be between 64 and 4096.");
+    }
+    return enqueueMedia(
+        actorUserId,
+        workspaceId,
+        "IMAGE_GENERATION",
+        entityHint(context),
+        command.idempotencyKey(),
+        job ->
+            new GenerationJobPublisher.MediaMessage(
+                job.id(),
+                workspaceId,
+                actorUserId,
+                "IMAGE",
+                command.seriesId(),
+                command.scriptId(),
+                command.sceneId(),
+                null,
+                null,
+                command.prompt(),
+                null,
+                command.style(),
+                null,
+                null,
+                null,
+                width,
+                height,
+                null,
+                command.idempotencyKey(),
+                command.requestId()));
+  }
+
+  public BackgroundJob enqueueVideoClip(
+      UUID actorUserId, UUID workspaceId, GenerateVideoClipCommand command) {
+    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    SceneContext context =
+        resolveSceneContext(workspaceId, command.seriesId(), command.scriptId(), command.sceneId());
+    resolveVisualPrompt(command.prompt(), context);
+    int duration =
+        command.durationSeconds() != null
+            ? command.durationSeconds()
+            : context.scene() != null ? context.scene().durationSeconds() : 5;
+    if (duration < 1 || duration > 300) {
+      throw ApplicationException.validation(
+          "INVALID_VIDEO_DURATION", "durationSeconds must be between 1 and 300.");
+    }
+    return enqueueMedia(
+        actorUserId,
+        workspaceId,
+        "VIDEO_GENERATION",
+        entityHint(context),
+        command.idempotencyKey(),
+        job ->
+            new GenerationJobPublisher.MediaMessage(
+                job.id(),
+                workspaceId,
+                actorUserId,
+                "VIDEO_CLIP",
+                command.seriesId(),
+                command.scriptId(),
+                command.sceneId(),
+                null,
+                null,
+                command.prompt(),
+                null,
+                command.style(),
+                null,
+                null,
+                command.aspectRatio(),
+                null,
+                null,
+                duration,
+                command.idempotencyKey(),
+                command.requestId()));
+  }
+
+  public BackgroundJob enqueueNarration(
+      UUID actorUserId, UUID workspaceId, GenerateNarrationCommand command) {
+    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    SceneContext context =
+        resolveSceneContext(workspaceId, command.seriesId(), command.scriptId(), command.sceneId());
+    String text = trimToNull(command.text());
+    if (text == null && context.scene() != null) {
+      text = trimToNull(context.scene().narration());
+    }
+    if (text == null) {
+      throw ApplicationException.validation(
+          "NARRATION_TEXT_REQUIRED",
+          "Narration text is required (or provide a script/scene with narration).");
+    }
+    String narrationText = text;
+    return enqueueMedia(
+        actorUserId,
+        workspaceId,
+        "VOICE_GENERATION",
+        entityHint(context),
+        command.idempotencyKey(),
+        job ->
+            new GenerationJobPublisher.MediaMessage(
+                job.id(),
+                workspaceId,
+                actorUserId,
+                "NARRATION",
+                command.seriesId(),
+                command.scriptId(),
+                command.sceneId(),
+                null,
+                null,
+                null,
+                narrationText,
+                command.style(),
+                command.voice(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                command.idempotencyKey(),
+                command.requestId()));
+  }
+
+  public BackgroundJob enqueueMusic(
+      UUID actorUserId, UUID workspaceId, GenerateMusicCommand command) {
+    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    SceneContext context =
+        resolveSceneContext(workspaceId, command.seriesId(), command.scriptId(), command.sceneId());
+    String prompt = trimToNull(command.prompt());
+    if (prompt == null && context.scene() != null) {
+      prompt = trimToNull(context.scene().visualPrompt());
+    }
+    if (prompt == null) {
+      throw ApplicationException.validation("INVALID_PROMPT", "A music prompt is required.");
+    }
+    int duration = command.durationSeconds() == null ? 30 : command.durationSeconds();
+    if (duration < 1 || duration > 300) {
+      throw ApplicationException.validation(
+          "INVALID_MUSIC_DURATION", "durationSeconds must be between 1 and 300.");
+    }
+    String musicPrompt = prompt;
+    return enqueueMedia(
+        actorUserId,
+        workspaceId,
+        "MUSIC_GENERATION",
+        entityHint(context),
+        command.idempotencyKey(),
+        job ->
+            new GenerationJobPublisher.MediaMessage(
+                job.id(),
+                workspaceId,
+                actorUserId,
+                "MUSIC",
+                command.seriesId(),
+                command.scriptId(),
+                command.sceneId(),
+                null,
+                null,
+                musicPrompt,
+                null,
+                command.style(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                duration,
+                command.idempotencyKey(),
+                command.requestId()));
+  }
+
+  public BackgroundJob enqueueSubtitles(
+      UUID actorUserId, UUID workspaceId, GenerateSubtitleCommand command) {
+    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    SceneContext context =
+        resolveSceneContext(workspaceId, command.seriesId(), command.scriptId(), command.sceneId());
+    UUID sourceAssetId = command.sourceAssetId();
+    String providedText = trimToNull(command.text());
+    boolean hasSceneNarration =
+        context.scene() != null && trimToNull(context.scene().narration()) != null;
+    if (sourceAssetId == null && providedText == null && !hasSceneNarration) {
+      throw ApplicationException.validation(
+          "SUBTITLE_SOURCE_REQUIRED", "Provide narration text or an audio asset to transcribe.");
+    }
+    return enqueueMedia(
+        actorUserId,
+        workspaceId,
+        "SUBTITLE_GENERATION",
+        entityHint(context),
+        command.idempotencyKey(),
+        job ->
+            new GenerationJobPublisher.MediaMessage(
+                job.id(),
+                workspaceId,
+                actorUserId,
+                "SUBTITLE",
+                command.seriesId(),
+                command.scriptId(),
+                command.sceneId(),
+                sourceAssetId,
+                null,
+                null,
+                providedText,
+                null,
+                null,
+                command.language(),
+                null,
+                null,
+                null,
+                null,
+                command.idempotencyKey(),
+                command.requestId()));
+  }
+
+  public BackgroundJob enqueueRegenerate(
+      UUID actorUserId, UUID workspaceId, UUID assetId, RegenerateCommand command) {
+    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    MediaAsset asset = MediaAccess.requireAsset(assetRepository, workspaceId, assetId);
+    if (asset.source() != AssetSource.AI) {
+      throw ApplicationException.conflict(
+          "ASSET_NOT_REGENERABLE",
+          "Only AI-generated assets can be regenerated; upload a new file instead.");
+    }
+    assetRepository
+        .findVersion(asset.id(), asset.currentVersion())
+        .orElseThrow(() ->
+            ApplicationException.notFound(
+                "MEDIA_VERSION_NOT_FOUND", "The current media version was not found."));
+    return enqueueMedia(
+        actorUserId,
+        workspaceId,
+        "MEDIA_REGENERATION",
+        asset.id(),
+        command.idempotencyKey(),
+        job ->
+            new GenerationJobPublisher.MediaMessage(
+                job.id(),
+                workspaceId,
+                actorUserId,
+                "REGENERATE",
+                asset.seriesId(),
+                asset.scriptId(),
+                asset.sceneId(),
+                null,
+                asset.id(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                command.idempotencyKey(),
+                command.requestId()));
+  }
+
+  private BackgroundJob enqueueMedia(
+      UUID actorUserId,
+      UUID workspaceId,
+      String jobType,
+      UUID entityHint,
+      String idempotencyKey,
+      java.util.function.Function<BackgroundJob, GenerationJobPublisher.MediaMessage> builder) {
+    JobService.JobClaim claim =
+        jobService.enqueue(
+            new JobService.JobStartCommand(
+                workspaceId, actorUserId, jobType, QUEUE, entityHint, idempotencyKey));
+    if (claim.replayed()) {
+      return claim.job();
+    }
+    try {
+      jobPublisher.publishMedia(builder.apply(claim.job()));
+    } catch (RuntimeException exception) {
+      jobService.fail(claim.job().id(), "QUEUE_DISPATCH_FAILED");
+      throw ApplicationException.serviceUnavailable(
+          "QUEUE_DISPATCH_FAILED", "Could not queue the media generation job.");
+    }
+    return claim.job();
+  }
+
+  /** Worker entry point for queued media generation and regeneration messages. */
+  public void executeQueued(GenerationJobPublisher.MediaMessage message) {
+    java.util.Optional<BackgroundJob> claimed = jobService.claimQueuedOrFailed(message.jobId());
+    if (claimed.isEmpty()) {
+      return;
+    }
+    BackgroundJob job = claimed.get();
+    try {
+      jobService.progress(job.id(), 25, "Calling provider");
+      JobOutcome outcome = runQueuedMediaWork(message, job);
+      jobService.complete(job.id(), outcome.entityId(), outcome.message());
+    } catch (ApplicationException exception) {
+      jobService.fail(job.id(), exception.code());
+    } catch (RuntimeException exception) {
+      jobService.fail(job.id(), "UNEXPECTED_ERROR");
+    }
+  }
+
+  private JobOutcome runQueuedMediaWork(
+      GenerationJobPublisher.MediaMessage message, BackgroundJob job) {
+    UUID actor = message.actorUserId();
+    UUID workspaceId = message.workspaceId();
+    return switch (message.operation().toUpperCase(Locale.ROOT)) {
+      case "IMAGE" -> {
+        SceneContext context =
+            resolveSceneContext(
+                workspaceId, message.seriesId(), message.scriptId(), message.sceneId());
+        String prompt = resolveVisualPrompt(message.prompt(), context);
+        String style = resolveStyle(message.style(), context);
+        String composed = composeVisualPrompt(prompt, style);
+        int width = message.width() == null ? 1024 : message.width();
+        int height = message.height() == null ? 1024 : message.height();
+        MediaInvocationOutcome<ImageGenerationProvider.ImageGenerationResult> outcome =
+            invocationService.generateImage(
+                new ProviderInvocationService.GenerateImageCommand(
+                    workspaceId,
+                    actor,
+                    composed,
+                    width,
+                    height,
+                    providerKey(job, message.idempotencyKey()),
+                    seriesId(context),
+                    message.requestId()));
+        ImageGenerationProvider.ImageGenerationResult result = outcome.result();
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("task", TaskType.IMAGE_GENERATION.name());
+        metadata.put("prompt", prompt);
+        metadata.put("composedPrompt", composed);
+        if (style != null) {
+          metadata.put("style", style);
+        }
+        metadata.put("width", width);
+        metadata.put("height", height);
+        metadata.put("aspectRatio", aspectRatio(context));
+        putOutcomeMetadata(metadata, outcome);
+        yield storeGeneratedAsset(
+            actor,
+            workspaceId,
+            new GeneratedAsset(
+                MediaKind.IMAGE,
+                labelFor("Image", prompt),
+                composed,
+                result.imageBytes(),
+                defaultIfBlank(result.mimeType(), "image/png"),
+                MediaObjectKeys.extensionForContentType(result.mimeType()),
+                result.width() == null ? width : result.width(),
+                result.height() == null ? height : result.height(),
+                null,
+                outcome.providerId(),
+                outcome.modelId(),
+                outcome.cost(),
+                outcome.costType(),
+                outcome.currency(),
+                "AI-generated image; provider terms apply",
+                null,
+                provenance("Generated image", outcome, "prompt: " + abridge(prompt, 400)),
+                metadata,
+                seriesId(context),
+                scriptId(context),
+                sceneId(context)));
+      }
+      case "VIDEO_CLIP" -> {
+        SceneContext context =
+            resolveSceneContext(
+                workspaceId, message.seriesId(), message.scriptId(), message.sceneId());
+        String prompt = resolveVisualPrompt(message.prompt(), context);
+        String style = resolveStyle(message.style(), context);
+        String composed = composeVisualPrompt(prompt, style);
+        int duration =
+            message.durationSeconds() != null
+                ? message.durationSeconds()
+                : context.scene() != null ? context.scene().durationSeconds() : 5;
+        String ratio =
+            message.aspectRatio() != null && !message.aspectRatio().isBlank()
+                ? message.aspectRatio().trim()
+                : aspectRatio(context);
+        MediaInvocationOutcome<VideoGenerationProvider.VideoGenerationResult> outcome =
+            invocationService.generateVideoClip(
+                new ProviderInvocationService.GenerateVideoClipCommand(
+                    workspaceId,
+                    actor,
+                    composed,
+                    duration,
+                    ratio,
+                    providerKey(job, message.idempotencyKey()),
+                    seriesId(context),
+                    message.requestId()));
+        VideoGenerationProvider.VideoGenerationResult result = outcome.result();
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("task", TaskType.VIDEO_GENERATION.name());
+        metadata.put("prompt", prompt);
+        metadata.put("composedPrompt", composed);
+        metadata.put("durationSeconds", duration);
+        metadata.put("aspectRatio", ratio);
+        if (style != null) {
+          metadata.put("style", style);
+        }
+        putOutcomeMetadata(metadata, outcome);
+        BigDecimal actualDuration =
+            result.durationSeconds() == null
+                ? BigDecimal.valueOf(duration)
+                : BigDecimal.valueOf(result.durationSeconds());
+        yield storeGeneratedAsset(
+            actor,
+            workspaceId,
+            new GeneratedAsset(
+                MediaKind.VIDEO_CLIP,
+                labelFor("Video clip", prompt),
+                composed,
+                result.videoBytes(),
+                defaultIfBlank(result.mimeType(), "video/mp4"),
+                MediaObjectKeys.extensionForContentType(result.mimeType()),
+                null,
+                null,
+                actualDuration,
+                outcome.providerId(),
+                outcome.modelId(),
+                outcome.cost(),
+                outcome.costType(),
+                outcome.currency(),
+                "AI-generated video clip; provider terms apply",
+                null,
+                provenance("Generated video clip", outcome, "prompt: " + abridge(prompt, 400)),
+                metadata,
+                seriesId(context),
+                scriptId(context),
+                sceneId(context)));
+      }
+      case "NARRATION" -> {
+        SceneContext context =
+            resolveSceneContext(
+                workspaceId, message.seriesId(), message.scriptId(), message.sceneId());
+        String narrationText = trimToNull(message.text());
+        if (narrationText == null && context.scene() != null) {
+          narrationText = trimToNull(context.scene().narration());
+        }
+        String style = resolveStyle(message.style(), context);
+        MediaInvocationOutcome<SpeechGenerationProvider.SpeechGenerationResult> outcome =
+            invocationService.generateSpeech(
+                new ProviderInvocationService.GenerateSpeechCommand(
+                    workspaceId,
+                    actor,
+                    narrationText,
+                    trimToNull(message.voice()),
+                    providerKey(job, message.idempotencyKey()),
+                    seriesId(context),
+                    message.requestId()));
+        SpeechGenerationProvider.SpeechGenerationResult result = outcome.result();
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("task", TaskType.VOICE_GENERATION.name());
+        metadata.put("text", narrationText);
+        if (message.voice() != null && !message.voice().isBlank()) {
+          metadata.put("voice", message.voice().trim());
+        }
+        if (style != null) {
+          metadata.put("style", style);
+        }
+        putOutcomeMetadata(metadata, outcome);
+        yield storeGeneratedAsset(
+            actor,
+            workspaceId,
+            new GeneratedAsset(
+                MediaKind.AUDIO,
+                labelFor("Narration", narrationText),
+                narrationText,
+                result.audioBytes(),
+                defaultIfBlank(result.mimeType(), "audio/mpeg"),
+                MediaObjectKeys.extensionForContentType(result.mimeType()),
+                null,
+                null,
+                null,
+                outcome.providerId(),
+                outcome.modelId(),
+                outcome.cost(),
+                outcome.costType(),
+                outcome.currency(),
+                "AI-generated voice narration; provider terms apply",
+                null,
+                provenance("Generated narration", outcome, "text: " + abridge(narrationText, 300)),
+                metadata,
+                seriesId(context),
+                scriptId(context),
+                sceneId(context)));
+      }
+      case "MUSIC" -> {
+        SceneContext context =
+            resolveSceneContext(
+                workspaceId, message.seriesId(), message.scriptId(), message.sceneId());
+        String musicPrompt = trimToNull(message.prompt());
+        if (musicPrompt == null && context.scene() != null) {
+          musicPrompt = trimToNull(context.scene().visualPrompt());
+        }
+        int duration = message.durationSeconds() == null ? 30 : message.durationSeconds();
+        String style = resolveStyle(message.style(), context);
+        MediaInvocationOutcome<MusicGenerationProvider.MusicGenerationResult> outcome =
+            invocationService.generateMusic(
+                new ProviderInvocationService.GenerateMusicCommand(
+                    workspaceId,
+                    actor,
+                    musicPrompt,
+                    duration,
+                    providerKey(job, message.idempotencyKey()),
+                    seriesId(context),
+                    message.requestId()));
+        MusicGenerationProvider.MusicGenerationResult result = outcome.result();
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("task", TaskType.MUSIC_GENERATION.name());
+        metadata.put("prompt", musicPrompt);
+        metadata.put("durationSeconds", duration);
+        if (style != null) {
+          metadata.put("style", style);
+        }
+        putOutcomeMetadata(metadata, outcome);
+        BigDecimal actualDuration =
+            result.durationSeconds() == null
+                ? BigDecimal.valueOf(duration)
+                : BigDecimal.valueOf(result.durationSeconds());
+        yield storeGeneratedAsset(
+            actor,
+            workspaceId,
+            new GeneratedAsset(
+                MediaKind.MUSIC,
+                labelFor("Music", musicPrompt),
+                musicPrompt,
+                result.audioBytes(),
+                defaultIfBlank(result.mimeType(), "audio/mpeg"),
+                MediaObjectKeys.extensionForContentType(result.mimeType()),
+                null,
+                null,
+                actualDuration,
+                outcome.providerId(),
+                outcome.modelId(),
+                outcome.cost(),
+                outcome.costType(),
+                outcome.currency(),
+                "AI-generated background music; provider terms apply",
+                null,
+                provenance(
+                    "Generated background music", outcome, "prompt: " + abridge(musicPrompt, 300)),
+                metadata,
+                seriesId(context),
+                scriptId(context),
+                sceneId(context)));
+      }
+      case "SUBTITLE" -> {
+        SceneContext context =
+            resolveSceneContext(
+                workspaceId, message.seriesId(), message.scriptId(), message.sceneId());
+        GeneratedAsset generated;
+        if (message.sourceAssetId() != null) {
+          generated =
+              subtitleFromAudio(
+                  actor,
+                  workspaceId,
+                  seriesId(context),
+                  scriptId(context),
+                  sceneId(context),
+                  message.sourceAssetId(),
+                  trimToNull(message.language()),
+                  message.idempotencyKey(),
+                  message.requestId(),
+                  job);
+        } else {
+          String text =
+              trimToNull(message.text()) != null
+                  ? message.text().trim()
+                  : context.scene().narration().trim();
+          generated =
+              subtitleFromText(seriesId(context), scriptId(context), sceneId(context), text);
+        }
+        yield storeGeneratedAsset(actor, workspaceId, generated);
+      }
+      case "REGENERATE" -> {
+        MediaAsset asset =
+            MediaAccess.requireAsset(assetRepository, workspaceId, message.targetAssetId());
+        MediaAssetVersion current =
+            assetRepository
+                .findVersion(asset.id(), asset.currentVersion())
+                .orElseThrow(() ->
+                    ApplicationException.notFound(
+                        "MEDIA_VERSION_NOT_FOUND", "The current media version was not found."));
+        RegenerateCommand command =
+            new RegenerateCommand(message.idempotencyKey(), message.requestId());
+        Map<String, Object> metadata = current.metadata();
+        GeneratedAsset generated =
+            switch (asset.kind()) {
+              case IMAGE -> regenerateImage(actor, workspaceId, asset, metadata, command, job);
+              case VIDEO_CLIP ->
+                  regenerateVideoClip(actor, workspaceId, asset, metadata, command, job);
+              case AUDIO -> regenerateNarration(actor, workspaceId, asset, metadata, command, job);
+              case MUSIC -> regenerateMusic(actor, workspaceId, asset, metadata, command, job);
+              case SUBTITLE ->
+                  regenerateSubtitles(actor, workspaceId, asset, metadata, command, job);
+            };
+        yield appendVersion(actor, workspaceId, asset.id(), generated, job);
+      }
+      default ->
+          throw ApplicationException.validation(
+              "INVALID_MEDIA_OPERATION", "Unknown media job operation: " + message.operation());
+    };
   }
 
   public BackgroundJob generateImage(

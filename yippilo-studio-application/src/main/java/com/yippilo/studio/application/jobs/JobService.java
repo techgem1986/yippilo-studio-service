@@ -113,6 +113,90 @@ public final class JobService {
             + " and cannot be claimed again.");
   }
 
+  /**
+   * Inserts a QUEUED job (or requeues a FAILED job) without marking it RUNNING, so a RabbitMQ
+   * worker consumer can claim and execute it asynchronously. Already-succeeded, queued, or running
+   * jobs return {@code replayed=true} to avoid duplicate queue deliveries.
+   */
+  public JobClaim enqueue(JobStartCommand command) {
+    if (command.workspaceId() == null) {
+      throw ApplicationException.validation("INVALID_WORKSPACE", "Workspace is required.");
+    }
+    if (command.jobType() == null || command.jobType().isBlank()) {
+      throw ApplicationException.validation("INVALID_JOB_TYPE", "Job type is required.");
+    }
+    String jobType = command.jobType().trim();
+    String key = namespacedKey(command);
+    Instant now = clock.instant();
+    Optional<BackgroundJob> existing = jobRepository.findByIdempotencyKey(key);
+    if (existing.isPresent()) {
+      return handleExistingForEnqueue(existing.get(), command, now);
+    }
+    BackgroundJob fresh;
+    try {
+      fresh =
+          new BackgroundJob(
+              idGenerator.nextId(),
+              command.workspaceId(),
+              jobType,
+              command.queue(),
+              JobStatus.QUEUED,
+              0,
+              command.entityId(),
+              key,
+              null,
+              null,
+              0,
+              now,
+              now);
+    } catch (IllegalArgumentException exception) {
+      throw ApplicationException.validation("INVALID_JOB", exception.getMessage());
+    }
+    Optional<BackgroundJob> clash = jobRepository.insertIfAbsent(fresh);
+    if (clash.isPresent()) {
+      return handleExistingForEnqueue(clash.get(), command, now);
+    }
+    return new JobClaim(reload(fresh.id()), false);
+  }
+
+  private JobClaim handleExistingForEnqueue(
+      BackgroundJob existing, JobStartCommand command, Instant now) {
+    if (!existing.workspaceId().equals(command.workspaceId())
+        || !existing.jobType().equals(command.jobType().trim())) {
+      throw ApplicationException.conflict(
+          "IDEMPOTENCY_KEY_REUSED", "This idempotency key was already used for a different job.");
+    }
+    if (existing.status() == JobStatus.SUCCEEDED
+        || existing.status() == JobStatus.QUEUED
+        || existing.status() == JobStatus.RUNNING) {
+      return new JobClaim(existing, true);
+    }
+    if (existing.status() == JobStatus.FAILED) {
+      if (!jobRepository.requeueForRun(existing.id(), now)) {
+        return new JobClaim(reload(existing.id()), true);
+      }
+      return new JobClaim(reload(existing.id()), false);
+    }
+    throw ApplicationException.conflict(
+        "JOB_IN_PROGRESS",
+        "Job "
+            + existing.id()
+            + " is "
+            + existing.status().name().toLowerCase(Locale.ROOT)
+            + " and cannot be queued again.");
+  }
+
+  /**
+   * Atomically claims a QUEUED or FAILED job for execution by a worker consumer. Returns empty when
+   * another worker already claimed or completed the job (making duplicate deliveries safe).
+   */
+  public Optional<BackgroundJob> claimQueuedOrFailed(UUID jobId) {
+    if (jobId == null || !jobRepository.claimForRun(jobId, clock.instant())) {
+      return Optional.empty();
+    }
+    return jobRepository.findById(jobId);
+  }
+
   public BackgroundJob progress(UUID jobId, int progress, String message) {
     Instant now = clock.instant();
     if (!jobRepository.updateProgress(jobId, progress, message, now)) {

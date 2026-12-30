@@ -12,13 +12,16 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /**
- * Local capture mail adapter. Messages are written to a capture directory or retained in memory
- * when explicitly configured for tests; message bodies are never logged.
+ * Local capture mail adapter. Active when {@code yippilo.mail.enabled=false} (the default).
+ * Messages are written to a capture directory or retained in memory when explicitly configured for
+ * tests; message bodies are never logged.
  */
 @Component
+@ConditionalOnProperty(name = "yippilo.mail.enabled", havingValue = "false", matchIfMissing = true)
 public class CapturingMailAdapter implements MailPort {
 
   private static final Logger log = LoggerFactory.getLogger(CapturingMailAdapter.class);

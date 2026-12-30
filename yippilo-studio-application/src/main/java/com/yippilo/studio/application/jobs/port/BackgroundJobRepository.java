@@ -21,6 +21,9 @@ public interface BackgroundJobRepository {
   /** Atomically moves a QUEUED or FAILED job to RUNNING, incrementing attempts. */
   boolean claimForRun(UUID id, Instant now);
 
+  /** Atomically moves a FAILED job back to QUEUED so a worker consumer can pick it up. */
+  boolean requeueForRun(UUID id, Instant now);
+
   boolean updateProgress(UUID id, int progress, String message, Instant now);
 
   boolean succeed(UUID id, UUID entityId, String message, Instant now);

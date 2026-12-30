@@ -59,7 +59,7 @@ public class TopicController {
     return ResponseEntity.status(HttpStatus.ACCEPTED)
         .body(
             JobResponse.from(
-                topicService.generate(
+                topicService.enqueueGenerate(
                     context.userId(),
                     context.workspaceId(),
                     body.seriesId(),

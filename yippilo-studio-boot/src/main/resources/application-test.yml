@@ -24,7 +24,9 @@ yippilo:
       admin-display-name: Test Administrator
       workspace-name: Test Workspace
   mail:
-    enabled: true
+    # Integration tests assert on captured messages, so keep the local capture adapter active
+    # (yippilo.mail.enabled=true selects the SMTP adapter). capture-dir "" retains mail in memory.
+    enabled: false
     capture-dir: ""
   security:
     encryption-key: ${APP_ENCRYPTION_KEY:k1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}

@@ -6,6 +6,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -39,6 +40,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -59,6 +61,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -69,11 +72,13 @@ import tools.jackson.databind.json.JsonMapper;
  * Phase 5 gate: media uploads, SeaweedFS S3 object storage, signed downloads, provenance,
  * capability-backed generation (images, narration, music, transcription/subtitles), immutable
  * versions, regeneration, budget admission, SSE job progress, stale-job recovery and tenant
- * isolation. External providers are deterministic WireMock stubs; no paid provider is called.
+ * isolation. External providers are deterministic WireMock stubs; no paid provider is called. Media
+ * generation dispatches over RabbitMQ, so the listener is enabled for this context.
  */
 @Tag("integration")
 @Tag("phase-5")
 @AutoConfigureMockMvc
+@TestPropertySource(properties = "spring.rabbitmq.listener.simple.auto-startup=true")
 class MediaAssetIT extends AbstractIntegrationTest {
   private static final String ADMIN_EMAIL = "admin@yippilo.local";
   private static final String ADMIN_PASSWORD = "yippilo-test-pass-123";
@@ -430,7 +435,7 @@ class MediaAssetIT extends AbstractIntegrationTest {
                     .content(json.writeValueAsString(payload)))
             .andExpect(status().isAccepted())
             .andReturn();
-    JsonNode job = body(generated);
+    JsonNode job = awaitJob(auth, body(generated));
     assertThat(job.get("status").asText()).isEqualTo("SUCCEEDED");
     assertThat(job.get("progress").asInt()).isEqualTo(100);
     UUID assetId = UUID.fromString(job.get("entityId").asText());
@@ -501,7 +506,7 @@ class MediaAssetIT extends AbstractIntegrationTest {
                     .content("{\"idempotencyKey\":\"regen-1\"}"))
             .andExpect(status().isAccepted())
             .andReturn();
-    JsonNode regenJob = body(regenerated);
+    JsonNode regenJob = awaitJob(auth, body(regenerated));
     assertThat(regenJob.get("status").asText()).isEqualTo("SUCCEEDED");
     assertThat(regenJob.get("entityId").asText()).isEqualTo(assetId.toString());
     assertThat(imageCalls()).isEqualTo(2);
@@ -577,9 +582,11 @@ class MediaAssetIT extends AbstractIntegrationTest {
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(
                         "{\"prompt\":\"Unknown cost image\",\"idempotencyKey\":\"cost-unknown\"}"))
-            .andExpect(status().isBadRequest())
+            .andExpect(status().isAccepted())
             .andReturn();
-    assertThat(problemCode(unknownCost)).isEqualTo("COST_UNKNOWN_FOR_BUDGET");
+    JsonNode unknownCostJob = awaitJob(auth, body(unknownCost));
+    assertThat(unknownCostJob.get("status").asText()).isEqualTo("FAILED");
+    assertThat(unknownCostJob.get("error").asText()).isEqualTo("COST_UNKNOWN_FOR_BUDGET");
     assertThat(imageCalls()).isZero();
 
     jdbc.sql("UPDATE provider_models SET pricing_metadata = ?::jsonb WHERE id = ?")
@@ -591,9 +598,11 @@ class MediaAssetIT extends AbstractIntegrationTest {
                 authed(post("/api/v1/media/images/generate"), auth, true)
                     .contentType(MediaType.APPLICATION_JSON)
                     .content("{\"prompt\":\"Too expensive\",\"idempotencyKey\":\"budget-block\"}"))
-            .andExpect(status().isPaymentRequired())
+            .andExpect(status().isAccepted())
             .andReturn();
-    assertThat(problemCode(blocked)).isEqualTo("BUDGET_EXHAUSTED");
+    JsonNode blockedJob = awaitJob(auth, body(blocked));
+    assertThat(blockedJob.get("status").asText()).isEqualTo("FAILED");
+    assertThat(blockedJob.get("error").asText()).isEqualTo("BUDGET_EXHAUSTED");
     assertThat(imageCalls()).isZero();
     Map<String, Object> failedJob =
         jdbc.sql(
@@ -757,6 +766,7 @@ class MediaAssetIT extends AbstractIntegrationTest {
 
     Map<String, Object> narrationPayload = audioPayload("AUDIO", "voice-sub-1");
     narrationPayload.put("text", "Hello from the narration studio");
+    narrationPayload.put("voice", "aria");
     JsonNode narrationJob = generateAudio(auth, narrationPayload);
     UUID audioAssetId = UUID.fromString(narrationJob.get("entityId").asText());
 
@@ -981,15 +991,35 @@ class MediaAssetIT extends AbstractIntegrationTest {
     return payload;
   }
 
+  private JsonNode awaitJob(Auth auth, JsonNode initial) throws Exception {
+    String jobId = initial.get("id").asText();
+    JsonNode[] latest = new JsonNode[] {initial};
+    await()
+        .atMost(Duration.ofSeconds(30))
+        .pollInterval(Duration.ofMillis(100))
+        .until(() -> {
+          MvcResult res =
+              mockMvc.perform(authed(get("/api/v1/jobs/" + jobId), auth, false)).andReturn();
+          latest[0] = body(res);
+          String status = latest[0].get("status").asText();
+          return "SUCCEEDED".equals(status)
+              || "FAILED".equals(status)
+              || "CANCELLED".equals(status);
+        });
+    return latest[0];
+  }
+
   private JsonNode generateAudio(Auth auth, Map<String, Object> payload) throws Exception {
-    return body(
-        mockMvc
-            .perform(
-                authed(post("/api/v1/media/audio/generate"), auth, true)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(json.writeValueAsString(payload)))
-            .andExpect(status().isAccepted())
-            .andReturn());
+    JsonNode queued =
+        body(
+            mockMvc
+                .perform(
+                    authed(post("/api/v1/media/audio/generate"), auth, true)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(payload)))
+                .andExpect(status().isAccepted())
+                .andReturn());
+    return awaitJob(auth, queued);
   }
 
   private String fetchDownloadedText(Auth auth, UUID assetId) throws Exception {

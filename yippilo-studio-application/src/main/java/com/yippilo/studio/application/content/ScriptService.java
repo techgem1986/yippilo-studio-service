@@ -4,6 +4,7 @@ import com.yippilo.studio.application.content.port.ContentSeriesRepository;
 import com.yippilo.studio.application.content.port.ScriptRepository;
 import com.yippilo.studio.application.content.port.TopicRepository;
 import com.yippilo.studio.application.jobs.JobService;
+import com.yippilo.studio.application.jobs.port.GenerationJobPublisher;
 import com.yippilo.studio.application.provider.ProviderInvocationService;
 import com.yippilo.studio.application.provider.ProviderInvocationService.TextGenerationCommand;
 import com.yippilo.studio.application.shared.ApplicationException;
@@ -48,6 +49,7 @@ public final class ScriptService {
   private final PromptTemplateService promptTemplateService;
   private final ProviderInvocationService invocationService;
   private final JobService jobService;
+  private final GenerationJobPublisher jobPublisher;
   private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
@@ -61,6 +63,7 @@ public final class ScriptService {
       PromptTemplateService promptTemplateService,
       ProviderInvocationService invocationService,
       JobService jobService,
+      GenerationJobPublisher jobPublisher,
       WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
@@ -72,6 +75,7 @@ public final class ScriptService {
     this.promptTemplateService = promptTemplateService;
     this.invocationService = invocationService;
     this.jobService = jobService;
+    this.jobPublisher = jobPublisher;
     this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
@@ -113,6 +117,83 @@ public final class ScriptService {
     return scriptRepository.listVersions(scriptId);
   }
 
+  /** Validates preconditions, persists a QUEUED job, and dispatches it to RabbitMQ. */
+  public BackgroundJob enqueueGenerate(
+      UUID actorUserId, UUID workspaceId, UUID topicId, String idempotencyKey, String requestId) {
+    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    Topic topic =
+        topicRepository
+            .findById(topicId)
+            .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+            .orElseThrow(
+                () -> ApplicationException.notFound("TOPIC_NOT_FOUND", "Topic not found."));
+    requireSeries(workspaceId, topic.seriesId());
+    if (scriptRepository.findByTopicId(topic.id()).isPresent()) {
+      // Allow idempotent replay if the same key already completed for this topic.
+      JobService.JobClaim check =
+          jobService.enqueue(
+              new JobService.JobStartCommand(
+                  workspaceId,
+                  actorUserId,
+                  "SCRIPT_GENERATION",
+                  GenerationJobPublisher.SCRIPT_QUEUE,
+                  topic.id(),
+                  idempotencyKey));
+      if (check.replayed()) {
+        return check.job();
+      }
+      jobService.fail(check.job().id(), "SCRIPT_ALREADY_EXISTS");
+      throw ApplicationException.conflict(
+          "SCRIPT_ALREADY_EXISTS", "A script already exists for this topic.");
+    }
+    JobService.JobClaim claim =
+        jobService.enqueue(
+            new JobService.JobStartCommand(
+                workspaceId,
+                actorUserId,
+                "SCRIPT_GENERATION",
+                GenerationJobPublisher.SCRIPT_QUEUE,
+                topic.id(),
+                idempotencyKey));
+    if (claim.replayed()) {
+      return claim.job();
+    }
+    try {
+      jobPublisher.publishScript(
+          new GenerationJobPublisher.ScriptMessage(
+              claim.job().id(), workspaceId, actorUserId, topic.id(), requestId));
+    } catch (RuntimeException exception) {
+      jobService.fail(claim.job().id(), "QUEUE_DISPATCH_FAILED");
+      throw ApplicationException.serviceUnavailable(
+          "QUEUE_DISPATCH_FAILED", "Could not queue the script generation job.");
+    }
+    return claim.job();
+  }
+
+  /** Worker entry point for a queued script generation message. */
+  public void executeQueued(GenerationJobPublisher.ScriptMessage message) {
+    java.util.Optional<BackgroundJob> claimed = jobService.claimQueuedOrFailed(message.jobId());
+    if (claimed.isEmpty()) {
+      return;
+    }
+    BackgroundJob job = claimed.get();
+    try {
+      Topic topic =
+          topicRepository
+              .findById(message.topicId())
+              .filter(candidate -> candidate.workspaceId().equals(message.workspaceId()))
+              .orElseThrow(
+                  () -> ApplicationException.notFound("TOPIC_NOT_FOUND", "Topic not found."));
+      ContentSeries series = requireSeries(message.workspaceId(), topic.seriesId());
+      runGeneration(
+          message.actorUserId(), message.workspaceId(), series, topic, job, message.requestId());
+    } catch (ApplicationException exception) {
+      jobService.fail(job.id(), exception.code());
+    } catch (RuntimeException exception) {
+      jobService.fail(job.id(), "UNEXPECTED_ERROR");
+    }
+  }
+
   public BackgroundJob generate(
       UUID actorUserId, UUID workspaceId, UUID topicId, String idempotencyKey, String requestId) {
     ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
@@ -129,41 +210,14 @@ public final class ScriptService {
                 workspaceId,
                 actorUserId,
                 "SCRIPT_GENERATION",
-                "script-generation",
+                GenerationJobPublisher.SCRIPT_QUEUE,
                 topic.id(),
                 idempotencyKey));
     if (claim.replayed()) {
       return claim.job();
     }
     try {
-      if (scriptRepository.findByTopicId(topic.id()).isPresent()) {
-        throw ApplicationException.conflict(
-            "SCRIPT_ALREADY_EXISTS", "A script already exists for this topic.");
-      }
-      String template =
-          promptTemplateService.resolveContent(workspaceId, BuiltinPrompts.SCRIPT_KEY);
-      String prompt =
-          PromptRenderer.render(
-              template, ContentPromptContext.topicValues(series, topic.title(), topic.angle()));
-      BuiltinPrompts.Builtin builtin = BuiltinPrompts.script();
-      ProviderInvocationService.TextInvocationOutcome outcome =
-          invocationService.generateText(
-              new TextGenerationCommand(
-                  workspaceId,
-                  actorUserId,
-                  TaskType.SCRIPT_GENERATION,
-                  builtin.systemPrompt(),
-                  prompt,
-                  builtin.maxOutputTokens(),
-                  ContentPromptContext.providerIdempotencyKey(claim.job()),
-                  series.id(),
-                  requestId));
-      String body = requireScriptBody(outcome.result().text(), "SCRIPT_GENERATION_EMPTY");
-      ScriptDetail stored =
-          transactions.inTransaction(
-              () -> persistGeneratedScript(actorUserId, workspaceId, series, topic, body));
-      return jobService.complete(
-          claim.job().id(), stored.script().id(), "Script generated for " + topic.title());
+      return runGeneration(actorUserId, workspaceId, series, topic, claim.job(), requestId);
     } catch (ApplicationException exception) {
       jobService.fail(claim.job().id(), exception.code());
       throw exception;
@@ -171,6 +225,43 @@ public final class ScriptService {
       jobService.fail(claim.job().id(), "UNEXPECTED_ERROR");
       throw exception;
     }
+  }
+
+  private BackgroundJob runGeneration(
+      UUID actorUserId,
+      UUID workspaceId,
+      ContentSeries series,
+      Topic topic,
+      BackgroundJob job,
+      String requestId) {
+    if (scriptRepository.findByTopicId(topic.id()).isPresent()) {
+      throw ApplicationException.conflict(
+          "SCRIPT_ALREADY_EXISTS", "A script already exists for this topic.");
+    }
+    jobService.progress(job.id(), 25, "Generating script");
+    String template = promptTemplateService.resolveContent(workspaceId, BuiltinPrompts.SCRIPT_KEY);
+    String prompt =
+        PromptRenderer.render(
+            template, ContentPromptContext.topicValues(series, topic.title(), topic.angle()));
+    BuiltinPrompts.Builtin builtin = BuiltinPrompts.script();
+    ProviderInvocationService.TextInvocationOutcome outcome =
+        invocationService.generateText(
+            new TextGenerationCommand(
+                workspaceId,
+                actorUserId,
+                TaskType.SCRIPT_GENERATION,
+                builtin.systemPrompt(),
+                prompt,
+                builtin.maxOutputTokens(),
+                ContentPromptContext.providerIdempotencyKey(job),
+                series.id(),
+                requestId));
+    String body = requireScriptBody(outcome.result().text(), "SCRIPT_GENERATION_EMPTY");
+    ScriptDetail stored =
+        transactions.inTransaction(
+            () -> persistGeneratedScript(actorUserId, workspaceId, series, topic, body));
+    return jobService.complete(
+        job.id(), stored.script().id(), "Script generated for " + topic.title());
   }
 
   private ScriptDetail persistGeneratedScript(

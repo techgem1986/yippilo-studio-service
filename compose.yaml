@@ -119,7 +119,16 @@ services:
       YIPPILO_SOCIAL_GOOGLE_AUTH_BASE_URL: ${YIPPILO_SOCIAL_GOOGLE_AUTH_BASE_URL:-https://accounts.google.com}
       YIPPILO_SOCIAL_GOOGLE_TOKEN_BASE_URL: ${YIPPILO_SOCIAL_GOOGLE_TOKEN_BASE_URL:-https://oauth2.googleapis.com}
       YIPPILO_SOCIAL_GOOGLE_API_BASE_URL: ${YIPPILO_SOCIAL_GOOGLE_API_BASE_URL:-https://www.googleapis.com}
+      MAIL_ENABLED: ${MAIL_ENABLED:-false}
+      MAIL_FROM: ${MAIL_FROM:-no-reply@yippilo.local}
       MAIL_CAPTURE_DIR: /var/lib/yippilo/mail
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_AUTH: ${SMTP_AUTH:-false}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
+      GENERATION_MAX_CONCURRENT: ${GENERATION_MAX_CONCURRENT:-4}
       SERVER_PORT: 8080
     volumes:
       - yippilo-mail:/var/lib/yippilo/mail

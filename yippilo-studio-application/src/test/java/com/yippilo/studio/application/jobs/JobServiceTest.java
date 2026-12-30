@@ -167,6 +167,59 @@ class JobServiceTest {
   }
 
   @Test
+  void enqueueInsertsQueuedJobWithoutRunningAndReplaysInProgress() {
+    when(repository.findByIdempotencyKey(anyString())).thenReturn(Optional.empty());
+    when(repository.insertIfAbsent(any())).thenReturn(Optional.empty());
+    BackgroundJob queued =
+        new BackgroundJob(
+            new UUID(0, 101),
+            WORKSPACE_ID,
+            "TOPIC_GENERATION",
+            "yippilo.topic.jobs",
+            JobStatus.QUEUED,
+            0,
+            null,
+            "TOPIC_GENERATION:" + WORKSPACE_ID + ":key-q",
+            null,
+            null,
+            0,
+            NOW,
+            NOW);
+    when(repository.findById(new UUID(0, 101))).thenReturn(Optional.of(queued));
+
+    JobService.JobClaim first = service.enqueue(command("key-q"));
+    assertThat(first.replayed()).isFalse();
+    assertThat(first.job().status()).isEqualTo(JobStatus.QUEUED);
+    verify(repository, never()).claimForRun(any(), any());
+
+    when(repository.findByIdempotencyKey(anyString())).thenReturn(Optional.of(queued));
+    JobService.JobClaim replay = service.enqueue(command("key-q"));
+    assertThat(replay.replayed()).isTrue();
+    assertThat(replay.job().id()).isEqualTo(queued.id());
+  }
+
+  @Test
+  void enqueueRequeuesFailedJobsAndClaimQueuedOrFailedTransitionsToRunning() {
+    BackgroundJob failed = job(JobStatus.FAILED, 1);
+    BackgroundJob requeued = job(JobStatus.QUEUED, 1);
+    when(repository.findByIdempotencyKey(anyString())).thenReturn(Optional.of(failed));
+    when(repository.requeueForRun(failed.id(), NOW)).thenReturn(true);
+    when(repository.findById(failed.id())).thenReturn(Optional.of(requeued));
+
+    JobService.JobClaim retry = service.enqueue(command("key-1"));
+    assertThat(retry.replayed()).isFalse();
+    assertThat(retry.job().status()).isEqualTo(JobStatus.QUEUED);
+
+    BackgroundJob running = job(JobStatus.RUNNING, 2);
+    when(repository.claimForRun(failed.id(), NOW)).thenReturn(true);
+    when(repository.findById(failed.id())).thenReturn(Optional.of(running));
+    assertThat(service.claimQueuedOrFailed(failed.id())).contains(running);
+
+    when(repository.claimForRun(failed.id(), NOW)).thenReturn(false);
+    assertThat(service.claimQueuedOrFailed(failed.id())).isEmpty();
+  }
+
+  @Test
   void recoverStaleRunningDelegatesWithThresholdAndCode() {
     when(repository.failStaleRunning(any(), anyString(), any())).thenReturn(2);
 

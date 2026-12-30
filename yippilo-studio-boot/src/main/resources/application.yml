@@ -34,6 +34,17 @@ spring:
         # A failed delivery is never requeued endlessly; the domain job records the failure and
         # the explicit retry endpoints decide whether a retry is safe (FR-AUTO-011).
         default-requeue-rejected: false
+  mail:
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:1025}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    properties:
+      mail:
+        smtp:
+          auth: ${SMTP_AUTH:false}
+          starttls:
+            enable: ${SMTP_STARTTLS:false}
   main:
     banner-mode: "off"
 
@@ -107,6 +118,8 @@ yippilo:
     enabled: ${MAIL_ENABLED:false}
     from: ${MAIL_FROM:no-reply@yippilo.local}
     capture-dir: ${MAIL_CAPTURE_DIR:./capture/mail}
+  jobs:
+    generation-max-concurrent: ${GENERATION_MAX_CONCURRENT:4}
   storage:
     endpoint: ${STORAGE_ENDPOINT:http://localhost:8333}
     # Endpoint used inside presigned download URLs. Leave empty to reuse STORAGE_ENDPOINT;

@@ -3,6 +3,7 @@ package com.yippilo.studio.application.content;
 import com.yippilo.studio.application.content.port.ContentSeriesRepository;
 import com.yippilo.studio.application.content.port.TopicRepository;
 import com.yippilo.studio.application.jobs.JobService;
+import com.yippilo.studio.application.jobs.port.GenerationJobPublisher;
 import com.yippilo.studio.application.provider.ProviderInvocationService;
 import com.yippilo.studio.application.provider.ProviderInvocationService.TextGenerationCommand;
 import com.yippilo.studio.application.shared.ApplicationException;
@@ -41,6 +42,7 @@ public final class TopicService {
   private final PromptTemplateService promptTemplateService;
   private final ProviderInvocationService invocationService;
   private final JobService jobService;
+  private final GenerationJobPublisher jobPublisher;
   private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
@@ -53,6 +55,7 @@ public final class TopicService {
       PromptTemplateService promptTemplateService,
       ProviderInvocationService invocationService,
       JobService jobService,
+      GenerationJobPublisher jobPublisher,
       WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
@@ -63,6 +66,7 @@ public final class TopicService {
     this.promptTemplateService = promptTemplateService;
     this.invocationService = invocationService;
     this.jobService = jobService;
+    this.jobPublisher = jobPublisher;
     this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
@@ -74,6 +78,68 @@ public final class TopicService {
     ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
     requireSeries(workspaceId, seriesId);
     return topicRepository.listBySeries(seriesId);
+  }
+
+  /** Validates preconditions, persists a QUEUED job, and dispatches it to RabbitMQ. */
+  public BackgroundJob enqueueGenerate(
+      UUID actorUserId,
+      UUID workspaceId,
+      UUID seriesId,
+      Integer count,
+      String idempotencyKey,
+      String requestId) {
+    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    requireSeries(workspaceId, seriesId);
+    int requested = count == null ? DEFAULT_TOPIC_COUNT : count;
+    if (requested < 1 || requested > MAX_TOPIC_COUNT) {
+      throw ApplicationException.validation(
+          "INVALID_TOPIC_COUNT", "count must be between 1 and " + MAX_TOPIC_COUNT + ".");
+    }
+    JobService.JobClaim claim =
+        jobService.enqueue(
+            new JobService.JobStartCommand(
+                workspaceId,
+                actorUserId,
+                "TOPIC_GENERATION",
+                GenerationJobPublisher.TOPIC_QUEUE,
+                seriesId,
+                idempotencyKey));
+    if (claim.replayed()) {
+      return claim.job();
+    }
+    try {
+      jobPublisher.publishTopic(
+          new GenerationJobPublisher.TopicMessage(
+              claim.job().id(), workspaceId, actorUserId, seriesId, requested, requestId));
+    } catch (RuntimeException exception) {
+      jobService.fail(claim.job().id(), "QUEUE_DISPATCH_FAILED");
+      throw ApplicationException.serviceUnavailable(
+          "QUEUE_DISPATCH_FAILED", "Could not queue the topic generation job.");
+    }
+    return claim.job();
+  }
+
+  /** Worker entry point for a queued topic generation message. */
+  public void executeQueued(GenerationJobPublisher.TopicMessage message) {
+    java.util.Optional<BackgroundJob> claimed = jobService.claimQueuedOrFailed(message.jobId());
+    if (claimed.isEmpty()) {
+      return;
+    }
+    BackgroundJob job = claimed.get();
+    try {
+      ContentSeries series = requireSeries(message.workspaceId(), message.seriesId());
+      runGeneration(
+          message.actorUserId(),
+          message.workspaceId(),
+          series,
+          message.count(),
+          job,
+          message.requestId());
+    } catch (ApplicationException exception) {
+      jobService.fail(job.id(), exception.code());
+    } catch (RuntimeException exception) {
+      jobService.fail(job.id(), "UNEXPECTED_ERROR");
+    }
   }
 
   public BackgroundJob generate(
@@ -96,36 +162,14 @@ public final class TopicService {
                 workspaceId,
                 actorUserId,
                 "TOPIC_GENERATION",
-                "topic-generation",
+                GenerationJobPublisher.TOPIC_QUEUE,
                 seriesId,
                 idempotencyKey));
     if (claim.replayed()) {
       return claim.job();
     }
     try {
-      String template = promptTemplateService.resolveContent(workspaceId, BuiltinPrompts.TOPIC_KEY);
-      Map<String, String> values = ContentPromptContext.seriesValues(series);
-      values.put("count", String.valueOf(requested));
-      String prompt = PromptRenderer.render(template, values);
-      BuiltinPrompts.Builtin builtin = BuiltinPrompts.topic();
-      ProviderInvocationService.TextInvocationOutcome outcome =
-          invocationService.generateText(
-              new TextGenerationCommand(
-                  workspaceId,
-                  actorUserId,
-                  TaskType.TOPIC_IDEATION,
-                  builtin.systemPrompt(),
-                  prompt,
-                  builtin.maxOutputTokens(),
-                  ContentPromptContext.providerIdempotencyKey(claim.job()),
-                  seriesId,
-                  requestId));
-      List<TopicIdeaParser.TopicIdea> ideas = TopicIdeaParser.parseOrThrow(outcome.result().text());
-      int inserted =
-          transactions.inTransaction(
-              () -> persistTopics(actorUserId, workspaceId, series, requested, ideas, claim.job()));
-      String message = inserted + (inserted == 1 ? " topic generated" : " topics generated");
-      return jobService.complete(claim.job().id(), seriesId, message);
+      return runGeneration(actorUserId, workspaceId, series, requested, claim.job(), requestId);
     } catch (ApplicationException exception) {
       jobService.fail(claim.job().id(), exception.code());
       throw exception;
@@ -133,6 +177,39 @@ public final class TopicService {
       jobService.fail(claim.job().id(), "UNEXPECTED_ERROR");
       throw exception;
     }
+  }
+
+  private BackgroundJob runGeneration(
+      UUID actorUserId,
+      UUID workspaceId,
+      ContentSeries series,
+      int requested,
+      BackgroundJob job,
+      String requestId) {
+    jobService.progress(job.id(), 25, "Generating topic ideas");
+    String template = promptTemplateService.resolveContent(workspaceId, BuiltinPrompts.TOPIC_KEY);
+    Map<String, String> values = ContentPromptContext.seriesValues(series);
+    values.put("count", String.valueOf(requested));
+    String prompt = PromptRenderer.render(template, values);
+    BuiltinPrompts.Builtin builtin = BuiltinPrompts.topic();
+    ProviderInvocationService.TextInvocationOutcome outcome =
+        invocationService.generateText(
+            new TextGenerationCommand(
+                workspaceId,
+                actorUserId,
+                TaskType.TOPIC_IDEATION,
+                builtin.systemPrompt(),
+                prompt,
+                builtin.maxOutputTokens(),
+                ContentPromptContext.providerIdempotencyKey(job),
+                series.id(),
+                requestId));
+    List<TopicIdeaParser.TopicIdea> ideas = TopicIdeaParser.parseOrThrow(outcome.result().text());
+    int inserted =
+        transactions.inTransaction(
+            () -> persistTopics(actorUserId, workspaceId, series, requested, ideas, job));
+    String message = inserted + (inserted == 1 ? " topic generated" : " topics generated");
+    return jobService.complete(job.id(), series.id(), message);
   }
 
   private int persistTopics(

@@ -5,6 +5,7 @@ import com.yippilo.studio.adapters.storage.S3StorageSettings;
 import com.yippilo.studio.application.content.port.ContentSeriesRepository;
 import com.yippilo.studio.application.content.port.ScriptRepository;
 import com.yippilo.studio.application.jobs.JobService;
+import com.yippilo.studio.application.jobs.port.GenerationJobPublisher;
 import com.yippilo.studio.application.media.MediaAssetService;
 import com.yippilo.studio.application.media.MediaContentPolicy;
 import com.yippilo.studio.application.media.MediaGenerationService;
@@ -78,6 +79,7 @@ public class MediaConfiguration {
       ObjectStoragePort objectStoragePort,
       ProviderInvocationService providerInvocationService,
       JobService jobService,
+      GenerationJobPublisher generationJobPublisher,
       WorkspaceService workspaceService,
       ScriptRepository scriptRepository,
       ContentSeriesRepository contentSeriesRepository,
@@ -90,6 +92,7 @@ public class MediaConfiguration {
         objectStoragePort,
         providerInvocationService,
         jobService,
+        generationJobPublisher,
         workspaceService,
         scriptRepository,
         contentSeriesRepository,

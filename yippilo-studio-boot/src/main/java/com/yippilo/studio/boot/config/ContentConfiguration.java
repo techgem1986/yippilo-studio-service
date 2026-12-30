@@ -11,13 +11,16 @@ import com.yippilo.studio.application.content.port.ScriptRepository;
 import com.yippilo.studio.application.content.port.TopicRepository;
 import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.application.jobs.port.BackgroundJobRepository;
+import com.yippilo.studio.application.jobs.port.GenerationJobPublisher;
 import com.yippilo.studio.application.provider.ProviderInvocationService;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.application.workspace.port.ProjectRepository;
+import com.yippilo.studio.worker.concurrency.ConcurrencyLimiter;
 import java.time.Clock;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -64,6 +67,12 @@ public class ContentConfiguration {
         clock);
   }
 
+  @Bean(name = "generationConcurrencyLimiter")
+  public ConcurrencyLimiter generationConcurrencyLimiter(
+      @Value("${yippilo.jobs.generation-max-concurrent:4}") int maxConcurrent) {
+    return new ConcurrencyLimiter(maxConcurrent);
+  }
+
   @Bean
   public TopicService topicService(
       TopicRepository topicRepository,
@@ -71,6 +80,7 @@ public class ContentConfiguration {
       PromptTemplateService promptTemplateService,
       ProviderInvocationService providerInvocationService,
       JobService jobService,
+      GenerationJobPublisher generationJobPublisher,
       WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
@@ -82,6 +92,7 @@ public class ContentConfiguration {
         promptTemplateService,
         providerInvocationService,
         jobService,
+        generationJobPublisher,
         workspaceService,
         auditPort,
         transactions,
@@ -97,6 +108,7 @@ public class ContentConfiguration {
       PromptTemplateService promptTemplateService,
       ProviderInvocationService providerInvocationService,
       JobService jobService,
+      GenerationJobPublisher generationJobPublisher,
       WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
@@ -109,6 +121,7 @@ public class ContentConfiguration {
         promptTemplateService,
         providerInvocationService,
         jobService,
+        generationJobPublisher,
         workspaceService,
         auditPort,
         transactions,

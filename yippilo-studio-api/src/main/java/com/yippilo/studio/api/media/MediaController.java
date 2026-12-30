@@ -157,7 +157,7 @@ public class MediaController {
       HttpServletRequest request) {
     WorkspaceContext context = contextResolver.resolve(authentication, request);
     return accepted(
-        generationService.generateImage(
+        generationService.enqueueImage(
             context.userId(),
             context.workspaceId(),
             new MediaGenerationService.GenerateImageCommand(
@@ -180,7 +180,7 @@ public class MediaController {
       HttpServletRequest request) {
     WorkspaceContext context = contextResolver.resolve(authentication, request);
     return accepted(
-        generationService.generateVideoClip(
+        generationService.enqueueVideoClip(
             context.userId(),
             context.workspaceId(),
             new MediaGenerationService.GenerateVideoClipCommand(
@@ -207,7 +207,7 @@ public class MediaController {
     BackgroundJob job =
         switch (kind) {
           case "AUDIO", "NARRATION", "VOICE" ->
-              generationService.generateNarration(
+              generationService.enqueueNarration(
                   context.userId(),
                   context.workspaceId(),
                   new MediaGenerationService.GenerateNarrationCommand(
@@ -220,7 +220,7 @@ public class MediaController {
                       body.idempotencyKey(),
                       requestId));
           case "MUSIC" ->
-              generationService.generateMusic(
+              generationService.enqueueMusic(
                   context.userId(),
                   context.workspaceId(),
                   new MediaGenerationService.GenerateMusicCommand(
@@ -233,7 +233,7 @@ public class MediaController {
                       body.idempotencyKey(),
                       requestId));
           case "SUBTITLE", "SUBTITLES" ->
-              generationService.generateSubtitles(
+              generationService.enqueueSubtitles(
                   context.userId(),
                   context.workspaceId(),
                   new MediaGenerationService.GenerateSubtitleCommand(
@@ -262,7 +262,7 @@ public class MediaController {
     WorkspaceContext context = contextResolver.resolve(authentication, request);
     String idempotencyKey = body == null ? null : body.idempotencyKey();
     return accepted(
-        generationService.regenerate(
+        generationService.enqueueRegenerate(
             context.userId(),
             context.workspaceId(),
             id,

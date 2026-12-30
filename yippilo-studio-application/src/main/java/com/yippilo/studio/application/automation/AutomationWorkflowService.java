@@ -19,6 +19,7 @@ import com.yippilo.studio.domain.automation.AutomationConfig;
 import com.yippilo.studio.domain.automation.AutomationRun;
 import com.yippilo.studio.domain.automation.AutomationStage;
 import com.yippilo.studio.domain.automation.RunOutcome;
+import com.yippilo.studio.domain.content.ScriptScene;
 import com.yippilo.studio.domain.content.Topic;
 import com.yippilo.studio.domain.content.TopicStatus;
 import com.yippilo.studio.domain.jobs.BackgroundJob;
@@ -27,11 +28,15 @@ import com.yippilo.studio.domain.notification.NotificationLevel;
 import com.yippilo.studio.domain.social.SocialAccount;
 import com.yippilo.studio.domain.social.SocialPlatform;
 import com.yippilo.studio.domain.video.VideoScene;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Automation workflow orchestration (FR-AUTO-002..009): topic → script → approval gate → video
@@ -236,6 +241,7 @@ public final class AutomationWorkflowService {
           scene.id(),
           new VideoProjectService.UpdateSceneCommand(null, assetId, null, null, null, null));
     }
+    List<String> audioNotices = generateAudioTracks(run, config, actor, scriptId, project);
     run = persist(run, AutomationStage.VIDEO_APPROVAL, scriptId, projectId);
 
     if (config.videoApproval() == AutomationApprovalMode.MANUAL) {
@@ -243,7 +249,8 @@ public final class AutomationWorkflowService {
           run,
           RunOutcome.SUCCEEDED,
           AutomationStage.VIDEO_APPROVAL,
-          "Awaiting manual video approval before rendering (FR-AUTO-007).",
+          withNotices(
+              "Awaiting manual video approval before rendering (FR-AUTO-007).", audioNotices),
           scriptId,
           projectId);
     }
@@ -258,21 +265,141 @@ public final class AutomationWorkflowService {
     requireRenderFinished(workspaceId, renderJob, "RENDERING");
     run = persist(run, AutomationStage.PUBLISHING, scriptId, projectId);
 
-    return publish(run, config, actor, scriptId, projectId);
+    return publish(run, config, actor, scriptId, projectId, audioNotices);
+  }
+
+  /**
+   * Generates best-effort voiceover narration and background music matching the guided video
+   * journey (/journey). A missing route or transient provider error is recorded as a run notice
+   * instead of blocking rendering.
+   */
+  private List<String> generateAudioTracks(
+      AutomationRun run,
+      AutomationConfig config,
+      UUID actor,
+      UUID scriptId,
+      VideoProjectService.ProjectDetail project) {
+    UUID workspaceId = config.workspaceId();
+    UUID projectId = project.project().id();
+    List<String> notices = new ArrayList<>();
+
+    String narrationText = resolveNarrationText(actor, workspaceId, scriptId, project.scenes());
+    if (project.project().narrationTrackId() == null && !narrationText.isEmpty()) {
+      try {
+        BackgroundJob narrationJob =
+            mediaGenerationService.generateNarration(
+                actor,
+                workspaceId,
+                new MediaGenerationService.GenerateNarrationCommand(
+                    config.seriesId(),
+                    scriptId,
+                    null,
+                    narrationText,
+                    null,
+                    null,
+                    key(run, "narration"),
+                    key(run, "narration")));
+        UUID narrationAssetId = requireSucceeded(narrationJob, "VOICE_GENERATION");
+        videoProjectService.updateSettings(
+            actor,
+            workspaceId,
+            projectId,
+            new VideoProjectService.UpdateSettingsCommand(
+                null, null, null, null, null, null, null, false, narrationAssetId, false));
+      } catch (ApplicationException exception) {
+        notices.add("Voiceover skipped: " + exception.code());
+      } catch (RuntimeException exception) {
+        notices.add("Voiceover skipped: " + exception.getMessage());
+      }
+    }
+
+    if (project.project().musicTrackId() == null) {
+      int totalSeconds =
+          project.scenes().stream()
+              .map(VideoScene::durationSeconds)
+              .reduce(BigDecimal.ZERO, BigDecimal::add)
+              .intValue();
+      int clampedSeconds = Math.max(3, Math.min(300, totalSeconds));
+      String musicPrompt =
+          "Background music bed for a short-form social video: " + project.project().title();
+      try {
+        BackgroundJob musicJob =
+            mediaGenerationService.generateMusic(
+                actor,
+                workspaceId,
+                new MediaGenerationService.GenerateMusicCommand(
+                    config.seriesId(),
+                    scriptId,
+                    null,
+                    musicPrompt,
+                    null,
+                    clampedSeconds,
+                    key(run, "music"),
+                    key(run, "music")));
+        UUID musicAssetId = requireSucceeded(musicJob, "MUSIC_GENERATION");
+        videoProjectService.updateSettings(
+            actor,
+            workspaceId,
+            projectId,
+            new VideoProjectService.UpdateSettingsCommand(
+                null, null, null, null, null, null, musicAssetId, false, null, false));
+      } catch (ApplicationException exception) {
+        notices.add("Background music skipped: " + exception.code());
+      } catch (RuntimeException exception) {
+        notices.add("Background music skipped: " + exception.getMessage());
+      }
+    }
+
+    return notices;
+  }
+
+  private String resolveNarrationText(
+      UUID actor, UUID workspaceId, UUID scriptId, List<VideoScene> scenes) {
+    List<String> lines = List.of();
+    try {
+      ScriptService.ScriptDetail detail = scriptService.get(actor, workspaceId, scriptId);
+      if (!detail.scenes().isEmpty()) {
+        lines = detail.scenes().stream().map(ScriptScene::narration).toList();
+      }
+    } catch (RuntimeException ignored) {
+      // Fall back to the project's copied scene narration lines.
+    }
+    if (lines.isEmpty()) {
+      lines = scenes.stream().map(VideoScene::narration).toList();
+    }
+    return lines.stream()
+        .filter(text -> text != null && !text.isBlank())
+        .collect(Collectors.joining(" "))
+        .replaceAll("\\s+", " ")
+        .trim();
+  }
+
+  private static String withNotices(String message, List<String> notices) {
+    if (notices == null || notices.isEmpty()) {
+      return message;
+    }
+    return message + " " + String.join("; ", notices);
   }
 
   /** Creates one publishing job per configured destination after the render succeeded. */
   private AutomationRun publish(
-      AutomationRun run, AutomationConfig config, UUID actor, UUID scriptId, UUID projectId) {
+      AutomationRun run,
+      AutomationConfig config,
+      UUID actor,
+      UUID scriptId,
+      UUID projectId,
+      List<String> notices) {
     UUID workspaceId = config.workspaceId();
     if (!config.autoPublish() || config.destinations().isEmpty()) {
       return finish(
           run,
           RunOutcome.SUCCEEDED,
           AutomationStage.COMPLETED,
-          config.autoPublish()
-              ? "No publishing destinations configured; publishing skipped."
-              : "Automatic publishing is disabled for this automation.",
+          withNotices(
+              config.autoPublish()
+                  ? "No publishing destinations configured; publishing skipped."
+                  : "Automatic publishing is disabled for this automation.",
+              notices),
           scriptId,
           projectId);
     }
@@ -323,7 +450,9 @@ public final class AutomationWorkflowService {
           run,
           RunOutcome.SUCCEEDED,
           AutomationStage.PUBLISHING,
-          "Created " + scheduled + " publishing job(s) awaiting manual approval (FR-AUTO-007).",
+          withNotices(
+              "Created " + scheduled + " publishing job(s) awaiting manual approval (FR-AUTO-007).",
+              notices),
           scriptId,
           projectId);
     }
@@ -331,7 +460,7 @@ public final class AutomationWorkflowService {
         run,
         RunOutcome.SUCCEEDED,
         AutomationStage.COMPLETED,
-        "Rendered and scheduled " + scheduled + " publishing job(s).",
+        withNotices("Rendered and scheduled " + scheduled + " publishing job(s).", notices),
         scriptId,
         projectId);
   }

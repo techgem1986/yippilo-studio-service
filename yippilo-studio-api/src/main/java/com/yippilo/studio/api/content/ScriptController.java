@@ -68,7 +68,7 @@ public class ScriptController {
     return ResponseEntity.status(HttpStatus.ACCEPTED)
         .body(
             JobResponse.from(
-                scriptService.generate(
+                scriptService.enqueueGenerate(
                     context.userId(),
                     context.workspaceId(),
                     body.topicId(),

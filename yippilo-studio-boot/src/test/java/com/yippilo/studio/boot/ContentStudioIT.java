@@ -7,6 +7,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -31,6 +32,7 @@ import com.yippilo.studio.domain.provider.Provider;
 import com.yippilo.studio.domain.workspace.Workspace;
 import com.yippilo.studio.domain.workspace.WorkspaceType;
 import jakarta.servlet.http.Cookie;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,6 +47,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -53,11 +56,13 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Phase 4 gate: content studio persistence and provider-routed generation against real PostgreSQL
- * 19 and a WireMock OpenAI-compatible stub (no paid provider is called).
+ * 19 and a WireMock OpenAI-compatible stub (no paid provider is called). Topic and script
+ * generation dispatch over RabbitMQ, so the listener is enabled for this context.
  */
 @Tag("integration")
 @Tag("phase-4")
 @AutoConfigureMockMvc
+@TestPropertySource(properties = "spring.rabbitmq.listener.simple.auto-startup=true")
 class ContentStudioIT extends AbstractIntegrationTest {
 
   private static final String ADMIN_EMAIL = "admin@yippilo.local";
@@ -354,6 +359,23 @@ class ContentStudioIT extends AbstractIntegrationTest {
     return body(result);
   }
 
+  private JsonNode awaitJob(Auth auth, JsonNode initial) throws Exception {
+    String jobId = initial.get("id").asText();
+    JsonNode[] latest = new JsonNode[] {initial};
+    await()
+        .atMost(Duration.ofSeconds(30))
+        .pollInterval(Duration.ofMillis(100))
+        .until(() -> {
+          MvcResult res = getAs(auth, "/api/v1/jobs/" + jobId);
+          latest[0] = body(res);
+          String status = latest[0].get("status").asText();
+          return "SUCCEEDED".equals(status)
+              || "FAILED".equals(status)
+              || "CANCELLED".equals(status);
+        });
+    return latest[0];
+  }
+
   private JsonNode generateTopics(Auth auth, UUID seriesId, Integer count, String key)
       throws Exception {
     Map<String, Object> payload = new LinkedHashMap<>();
@@ -372,7 +394,7 @@ class ContentStudioIT extends AbstractIntegrationTest {
                     .content(json.writeValueAsString(payload)))
             .andExpect(status().isAccepted())
             .andReturn();
-    return body(result);
+    return awaitJob(auth, body(result));
   }
 
   private JsonNode generateScript(Auth auth, String topicId, String key) throws Exception {
@@ -389,7 +411,7 @@ class ContentStudioIT extends AbstractIntegrationTest {
                     .content(json.writeValueAsString(payload)))
             .andExpect(status().isAccepted())
             .andReturn();
-    return body(result);
+    return awaitJob(auth, body(result));
   }
 
   private UUID secondWorkspaceId() {
@@ -646,11 +668,11 @@ class ContentStudioIT extends AbstractIntegrationTest {
             auth,
             "/api/v1/topics/generate",
             Map.of("seriesId", seriesId, "count", 1, "idempotencyKey", "budget-key"));
-    assertProblem(blocked, 402, "BUDGET_EXHAUSTED");
-    assertThat(codeOf(blocked)).isEqualTo("BUDGET_EXHAUSTED");
-    assertThat(chatCalls()).isZero();
-    JsonNode budgetJob = findFailedJob(auth, "BUDGET_EXHAUSTED");
+    assertThat(blocked.getResponse().getStatus()).isEqualTo(202);
+    JsonNode budgetJob = awaitJob(auth, body(blocked));
     assertThat(budgetJob.get("status").asText()).isEqualTo("FAILED");
+    assertThat(budgetJob.get("error").asText()).isEqualTo("BUDGET_EXHAUSTED");
+    assertThat(chatCalls()).isZero();
     assertThat(budgetJob.get("attempts").asInt()).isEqualTo(1);
     assertThat(budgetJob.get("progress").asInt()).isLessThan(100);
     jdbc.sql(
@@ -664,10 +686,10 @@ class ContentStudioIT extends AbstractIntegrationTest {
             auth,
             "/api/v1/topics/generate",
             Map.of("seriesId", seriesId, "count", 1, "idempotencyKey", "retry-key"));
-    assertProblem(outage, 502, "PROVIDER_UNAVAILABLE");
-    assertThat(codeOf(outage)).isEqualTo("PROVIDER_UNAVAILABLE");
+    assertThat(outage.getResponse().getStatus()).isEqualTo(202);
+    JsonNode failedJob = awaitJob(auth, body(outage));
+    assertThat(failedJob.get("status").asText()).isEqualTo("FAILED");
     assertThat(chatCalls()).isEqualTo(1);
-    JsonNode failedJob = findFailedJob(auth, "PROVIDER_UNAVAILABLE");
     assertThat(failedJob.get("attempts").asInt()).isEqualTo(1);
     assertThat(failedJob.get("error").asText()).isEqualTo("PROVIDER_UNAVAILABLE");
 
@@ -959,7 +981,7 @@ class ContentStudioIT extends AbstractIntegrationTest {
     assertThat(body(jobGet).get("id").asText()).isEqualTo(jobId);
     assertThat(body(jobGet).get("status").asText()).isEqualTo("SUCCEEDED");
     assertThat(body(jobGet).get("jobType").asText()).isEqualTo("TOPIC_GENERATION");
-    assertThat(body(jobGet).get("queue").asText()).isEqualTo("topic-generation");
+    assertThat(body(jobGet).get("queue").asText()).isEqualTo("yippilo.topic.jobs");
     assertThat(body(jobGet).get("message").asText()).isEqualTo("2 topics generated");
 
     JsonNode page =
