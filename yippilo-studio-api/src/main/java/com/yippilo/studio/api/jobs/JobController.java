@@ -3,8 +3,8 @@ package com.yippilo.studio.api.jobs;
 import static com.yippilo.studio.api.jobs.JobDtos.JobPageResponse;
 import static com.yippilo.studio.api.jobs.JobDtos.JobResponse;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.domain.jobs.BackgroundJob;
 import com.yippilo.studio.domain.jobs.JobStatus;
@@ -24,7 +24,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-/** Workspace-scoped background job status endpoints (SRS §7.5). */
+/** User-scoped background job status endpoints (SRS §7.5). */
 @RestController
 @RequestMapping("/api/v1/jobs")
 @Tag(name = "Jobs")
@@ -35,12 +35,12 @@ public class JobController {
   private static final long EVENT_POLL_INTERVAL_MS = 250L;
 
   private final JobService jobService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
   private final Executor jobEventExecutor;
 
   public JobController(
       JobService jobService,
-      WorkspaceContextResolver contextResolver,
+      UserContextResolver contextResolver,
       @Qualifier("jobEventExecutor") Executor jobEventExecutor) {
     this.jobService = jobService;
     this.contextResolver = contextResolver;
@@ -56,37 +56,37 @@ public class JobController {
       @RequestParam(defaultValue = "50") int size,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     int safePage = Math.max(0, page);
     int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
     return JobPageResponse.from(
-        jobService.list(context.workspaceId(), status, type, safePage, safeSize));
+        jobService.list(context.userId(), status, type, safePage, safeSize));
   }
 
   @GetMapping("/{jobId}")
   @Operation(summary = "Job status")
   public JobResponse get(
       @PathVariable UUID jobId, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return JobResponse.from(jobService.get(context.workspaceId(), jobId));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return JobResponse.from(jobService.get(context.userId(), jobId));
   }
 
   @GetMapping(path = "/{jobId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
   @Operation(summary = "Server-sent job progress events (streams until the job is terminal)")
   public SseEmitter events(
       @PathVariable UUID jobId, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    jobService.get(context.workspaceId(), jobId);
+    UserContext context = contextResolver.resolve(authentication, request);
+    jobService.get(context.userId(), jobId);
     SseEmitter emitter = new SseEmitter(EVENT_TIMEOUT_MS);
-    jobEventExecutor.execute(() -> streamJob(emitter, context.workspaceId(), jobId));
+    jobEventExecutor.execute(() -> streamJob(emitter, context.userId(), jobId));
     return emitter;
   }
 
-  private void streamJob(SseEmitter emitter, UUID workspaceId, UUID jobId) {
+  private void streamJob(SseEmitter emitter, UUID userId, UUID jobId) {
     long deadline = System.currentTimeMillis() + EVENT_TIMEOUT_MS;
     try {
       while (System.currentTimeMillis() < deadline) {
-        BackgroundJob job = jobService.get(workspaceId, jobId);
+        BackgroundJob job = jobService.get(userId, jobId);
         emitter.send(
             SseEmitter.event()
                 .name("job")

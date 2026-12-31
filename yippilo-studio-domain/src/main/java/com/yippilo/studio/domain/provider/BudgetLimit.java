@@ -10,7 +10,7 @@ import java.util.UUID;
 /** Configured spending limit (FR-AI-012, FR-BILL-007, FR-BILL-011). */
 public record BudgetLimit(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     BudgetScope scope,
     UUID targetId,
     BudgetPeriod period,
@@ -20,7 +20,7 @@ public record BudgetLimit(
 
   public BudgetLimit {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(scope, "scope");
     Objects.requireNonNull(period, "period");
     if (amount == null || amount.signum() < 0) {

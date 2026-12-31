@@ -30,8 +30,8 @@ public interface BackgroundJobRepository {
 
   boolean fail(UUID id, String errorDetail, Instant now);
 
-  PageResult<BackgroundJob> listByWorkspace(
-      UUID workspaceId, String status, String jobType, int page, int size);
+  PageResult<BackgroundJob> listByUser(
+      UUID userId, String status, String jobType, int page, int size);
 
   /**
    * Marks RUNNING jobs that have not been updated since {@code olderThan} as FAILED so they can be

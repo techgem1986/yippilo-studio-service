@@ -9,8 +9,8 @@ import static com.yippilo.studio.api.social.SocialDtos.OAuthStartResponse;
 import static com.yippilo.studio.api.social.SocialDtos.PlatformReadinessResponse;
 import static com.yippilo.studio.api.social.SocialDtos.SocialAccountResponse;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.social.MediaDeliveryService;
 import com.yippilo.studio.application.social.SocialAccountService;
@@ -50,14 +50,14 @@ public class SocialController {
   private final SocialAccountService accountService;
   private final SocialOAuthAppService oauthAppService;
   private final MediaDeliveryService mediaDeliveryService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
   private final String frontendBaseUrl;
 
   public SocialController(
       SocialAccountService accountService,
       SocialOAuthAppService oauthAppService,
       MediaDeliveryService mediaDeliveryService,
-      WorkspaceContextResolver contextResolver,
+      UserContextResolver contextResolver,
       @Value("${yippilo.social.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.accountService = accountService;
     this.oauthAppService = oauthAppService;
@@ -70,8 +70,8 @@ public class SocialController {
   @Operation(summary = "List connected accounts with token status")
   public List<SocialAccountResponse> accounts(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return accountService.list(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return accountService.list(context.userId(), context.userId()).stream()
         .map(SocialAccountResponse::from)
         .toList();
   }
@@ -88,8 +88,8 @@ public class SocialController {
   @Operation(summary = "List platform OAuth app settings (masked, ADMIN)")
   public List<OAuthAppResponse> oauthApps(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return oauthAppService.list(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return oauthAppService.list(context.userId(), context.userId()).stream()
         .map(OAuthAppResponse::from)
         .toList();
   }
@@ -102,22 +102,18 @@ public class SocialController {
       @RequestBody OAuthAppRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return OAuthAppResponse.from(
         oauthAppService.save(
-            context.userId(),
-            context.workspaceId(),
-            provider,
-            body.clientId(),
-            body.clientSecret()));
+            context.userId(), context.userId(), provider, body.clientId(), body.clientSecret()));
   }
 
   @DeleteMapping("/oauth-apps/{provider}")
   @Operation(summary = "Remove the stored OAuth app for a provider (ADMIN)")
   public List<OAuthAppResponse> clearOAuthApp(
       @PathVariable String provider, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return oauthAppService.clear(context.userId(), context.workspaceId(), provider).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return oauthAppService.clear(context.userId(), context.userId(), provider).stream()
         .map(OAuthAppResponse::from)
         .toList();
   }
@@ -129,11 +125,11 @@ public class SocialController {
       @RequestBody(required = false) ConnectAccountRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return OAuthStartResponse.from(
         accountService.startConnect(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             parsePlatform(platform),
             body == null ? null : body.accountName()));
   }
@@ -173,17 +169,17 @@ public class SocialController {
   @Operation(summary = "Refresh an expired authorization")
   public SocialAccountResponse reconnect(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return SocialAccountResponse.from(
-        accountService.reconnect(context.userId(), context.workspaceId(), id));
+        accountService.reconnect(context.userId(), context.userId(), id));
   }
 
   @DeleteMapping("/accounts/{id}")
   @Operation(summary = "Disconnect an account and revoke stored tokens")
   public ResponseEntity<Void> disconnect(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    accountService.disconnect(context.userId(), context.workspaceId(), id);
+    UserContext context = contextResolver.resolve(authentication, request);
+    accountService.disconnect(context.userId(), context.userId(), id);
     return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
   }
 
@@ -191,9 +187,9 @@ public class SocialController {
   @Operation(summary = "Current media-delivery configuration and readiness")
   public MediaDeliveryConfigResponse mediaDelivery(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return MediaDeliveryConfigResponse.from(
-        mediaDeliveryService.get(context.userId(), context.workspaceId()));
+        mediaDeliveryService.get(context.userId(), context.userId()));
   }
 
   @PutMapping("/media-delivery")
@@ -202,11 +198,11 @@ public class SocialController {
       @RequestBody MediaDeliveryRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return MediaDeliveryConfigResponse.from(
         mediaDeliveryService.update(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             body.mode(),
             body.publicBaseUrl(),
             body.signedUrlTtlSeconds()));

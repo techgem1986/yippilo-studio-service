@@ -100,7 +100,6 @@ services:
       YIPPILO_BOOTSTRAP_ADMIN_EMAIL: ${YIPPILO_BOOTSTRAP_ADMIN_EMAIL:-admin@yippilo.local}
       YIPPILO_BOOTSTRAP_ADMIN_PASSWORD: ${YIPPILO_BOOTSTRAP_ADMIN_PASSWORD:?set YIPPILO_BOOTSTRAP_ADMIN_PASSWORD (run scripts/local-up.sh)}
       YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME: ${YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME:-Local Administrator}
-      YIPPILO_BOOTSTRAP_WORKSPACE_NAME: ${YIPPILO_BOOTSTRAP_WORKSPACE_NAME:-Local Workspace}
       YIPPILO_ALLOW_REGISTRATION: ${YIPPILO_ALLOW_REGISTRATION:-false}
       # Loopback provider endpoints stay disabled by default; enable only for local-model/dev stacks.
       YIPPILO_PROVIDERS_ALLOW_LOOPBACK_ENDPOINTS: ${YIPPILO_PROVIDERS_ALLOW_LOOPBACK_ENDPOINTS:-false}
@@ -115,6 +114,9 @@ services:
       # Browser-reachable API origin (provider redirect URI) and SPA origin (post-callback landing).
       YIPPILO_OAUTH_CALLBACK_BASE_URL: ${YIPPILO_OAUTH_CALLBACK_BASE_URL:-http://localhost:8080}
       YIPPILO_FRONTEND_BASE_URL: ${YIPPILO_FRONTEND_BASE_URL:-http://localhost:3000}
+      # Public origin for HOSTED_RELAY media links (Instagram/Facebook download the video
+      # themselves). Empty = reuse YIPPILO_OAUTH_CALLBACK_BASE_URL.
+      YIPPILO_SOCIAL_RELAY_BASE_URL: ${YIPPILO_SOCIAL_RELAY_BASE_URL:-}
       # Google OAuth/API endpoints; override to point at a local stub (scripts/social-stub.sh).
       YIPPILO_SOCIAL_GOOGLE_AUTH_BASE_URL: ${YIPPILO_SOCIAL_GOOGLE_AUTH_BASE_URL:-https://accounts.google.com}
       YIPPILO_SOCIAL_GOOGLE_TOKEN_BASE_URL: ${YIPPILO_SOCIAL_GOOGLE_TOKEN_BASE_URL:-https://oauth2.googleapis.com}
@@ -190,8 +192,6 @@ services:
     build:
       context: ..
       dockerfile: yippilo-studio-service/docker/frontend.Dockerfile
-      args:
-        VITE_API_MODE: ${VITE_API_MODE:-http}
     container_name: yippilo-web
     ports:
       - "${FRONTEND_PORT:-3000}:80"

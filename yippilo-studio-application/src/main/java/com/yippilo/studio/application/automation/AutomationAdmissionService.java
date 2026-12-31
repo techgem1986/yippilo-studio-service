@@ -18,7 +18,7 @@ import java.util.UUID;
  * Admission check run before an automation workflow starts (FR-AUTO-009, FR-BILL-008). Spend is the
  * recorded usage cost (actual cost when the provider reported one, otherwise the estimate) within
  * the UTC day/month window; limits come from the automation configuration itself ({@code
- * dailyLimit}/{@code monthlyLimit}) and from workspace-scoped budgets.
+ * dailyLimit}/{@code monthlyLimit}) and from user-scoped budgets.
  */
 public final class AutomationAdmissionService {
 
@@ -49,8 +49,8 @@ public final class AutomationAdmissionService {
     Instant now = clock.instant();
     Optional<BigDecimal> dailyLimit = configLimit(config, "dailyLimit");
     Optional<BigDecimal> monthlyLimit = configLimit(config, "monthlyLimit");
-    for (BudgetLimit budget : budgetRepository.listByWorkspace(config.workspaceId())) {
-      if (budget.scope() != BudgetScope.WORKSPACE || budget.targetId() != null) {
+    for (BudgetLimit budget : budgetRepository.listByUser(config.userId())) {
+      if (budget.scope() != BudgetScope.USER || budget.targetId() != null) {
         continue;
       }
       if (budget.period() == BudgetPeriod.DAILY) {
@@ -60,7 +60,7 @@ public final class AutomationAdmissionService {
       }
     }
     if (dailyLimit.isPresent()) {
-      BigDecimal spent = spendSince(config.workspaceId(), startOfUtcDay(now), now);
+      BigDecimal spent = spendSince(config.userId(), startOfUtcDay(now), now);
       if (spent.compareTo(dailyLimit.get()) >= 0) {
         return Decision.deny(
             "AUTOMATION_BUDGET_EXHAUSTED",
@@ -72,7 +72,7 @@ public final class AutomationAdmissionService {
       }
     }
     if (monthlyLimit.isPresent()) {
-      BigDecimal spent = spendSince(config.workspaceId(), startOfUtcMonth(now), now);
+      BigDecimal spent = spendSince(config.userId(), startOfUtcMonth(now), now);
       if (spent.compareTo(monthlyLimit.get()) >= 0) {
         return Decision.deny(
             "AUTOMATION_BUDGET_EXHAUSTED",
@@ -86,10 +86,10 @@ public final class AutomationAdmissionService {
     return Decision.permit();
   }
 
-  private BigDecimal spendSince(UUID workspaceId, Instant from, Instant to) {
+  private BigDecimal spendSince(UUID userId, Instant from, Instant to) {
     BigDecimal total = BigDecimal.ZERO;
     for (UsageRepository.UsageTotals totals :
-        usageRepository.summarizeByProvider(workspaceId, from, to)) {
+        usageRepository.summarizeByProvider(userId, from, to)) {
       BigDecimal estimated =
           totals.estimatedCost() == null ? BigDecimal.ZERO : totals.estimatedCost();
       BigDecimal actual = totals.actualCost() == null ? BigDecimal.ZERO : totals.actualCost();

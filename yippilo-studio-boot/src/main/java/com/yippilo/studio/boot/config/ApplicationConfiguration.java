@@ -1,23 +1,21 @@
 package com.yippilo.studio.boot.config;
 
+import com.yippilo.studio.application.identity.AccountDeletionService;
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.identity.IdentityBootstrapService;
 import com.yippilo.studio.application.identity.IdentityPolicy;
 import com.yippilo.studio.application.identity.IdentityService;
+import com.yippilo.studio.application.identity.port.AccountDeletionPort;
 import com.yippilo.studio.application.identity.port.AuthSessionRevoker;
 import com.yippilo.studio.application.identity.port.EmailTokenRepository;
 import com.yippilo.studio.application.identity.port.UserRepository;
+import com.yippilo.studio.application.media.port.ObjectStoragePort;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.MailPort;
 import com.yippilo.studio.application.shared.port.PasswordHasher;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
-import com.yippilo.studio.application.workspace.port.MembershipRepository;
-import com.yippilo.studio.application.workspace.port.ProjectRepository;
-import com.yippilo.studio.application.workspace.port.WorkspaceProvisioner;
-import com.yippilo.studio.application.workspace.port.WorkspaceRepository;
 import java.time.Clock;
-import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationRunner;
@@ -69,49 +67,19 @@ public class ApplicationConfiguration {
   @Bean
   public IdentityBootstrapService identityBootstrapService(
       UserRepository userRepository,
-      WorkspaceRepository workspaceRepository,
-      MembershipRepository membershipRepository,
-      ProjectRepository projectRepository,
-      List<WorkspaceProvisioner> provisioners,
       PasswordHasher passwordHasher,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
       Clock clock) {
     return new IdentityBootstrapService(
-        userRepository,
-        workspaceRepository,
-        membershipRepository,
-        projectRepository,
-        provisioners,
-        passwordHasher,
-        auditPort,
-        transactions,
-        idGenerator,
-        clock);
+        userRepository, passwordHasher, auditPort, transactions, idGenerator, clock);
   }
 
+  /** Platform administrator gate used by the global provider hub and admin settings (persona 2). */
   @Bean
-  public WorkspaceService workspaceService(
-      WorkspaceRepository workspaceRepository,
-      MembershipRepository membershipRepository,
-      ProjectRepository projectRepository,
-      UserRepository userRepository,
-      List<WorkspaceProvisioner> provisioners,
-      AuditPort auditPort,
-      TransactionRunner transactions,
-      IdGenerator idGenerator,
-      Clock clock) {
-    return new WorkspaceService(
-        workspaceRepository,
-        membershipRepository,
-        projectRepository,
-        userRepository,
-        provisioners,
-        auditPort,
-        transactions,
-        idGenerator,
-        clock);
+  public AdminGuard adminGuard(UserRepository userRepository) {
+    return new AdminGuard(userRepository);
   }
 
   @Bean
@@ -133,14 +101,30 @@ public class ApplicationConfiguration {
               new IdentityBootstrapService.BootstrapCommand(
                   bootstrap.getAdminEmail(),
                   bootstrap.getAdminPassword(),
-                  bootstrap.getAdminDisplayName(),
-                  bootstrap.getWorkspaceName(),
-                  bootstrap.getTimezone(),
-                  bootstrap.getCurrency()));
+                  bootstrap.getAdminDisplayName()));
       log.info(
           created
-              ? "Local administrator and workspace bootstrapped from configuration"
+              ? "Local administrator bootstrapped from configuration"
               : "Local bootstrap skipped: users already exist");
     };
+  }
+
+  @Bean
+  public AccountDeletionService accountDeletionService(
+      UserRepository userRepository,
+      PasswordHasher passwordHasher,
+      AuthSessionRevoker sessionRevoker,
+      AccountDeletionPort deletionPort,
+      ObjectStoragePort objectStoragePort,
+      AuditPort auditPort,
+      TransactionRunner transactions) {
+    return new AccountDeletionService(
+        userRepository,
+        passwordHasher,
+        sessionRevoker,
+        deletionPort,
+        objectStoragePort,
+        auditPort,
+        transactions);
   }
 }

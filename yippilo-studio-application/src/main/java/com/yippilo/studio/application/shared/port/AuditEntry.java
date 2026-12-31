@@ -5,7 +5,7 @@ import java.util.UUID;
 
 /** One audit record; detail must never contain credentials, tokens or full secrets. */
 public record AuditEntry(
-    UUID workspaceId,
+    UUID userId,
     UUID actorUserId,
     String action,
     String entityType,

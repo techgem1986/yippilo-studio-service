@@ -57,9 +57,5 @@ public final class IdentityDtos {
   }
 
   public record SessionResponse(
-      boolean authenticated,
-      UserResponse user,
-      UUID activeWorkspaceId,
-      String csrfToken,
-      Instant sessionExpiresAt) {}
+      boolean authenticated, UserResponse user, String csrfToken, Instant sessionExpiresAt) {}
 }

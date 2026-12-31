@@ -10,10 +10,7 @@ import static com.yippilo.studio.api.identity.IdentityDtos.UserResponse;
 
 import com.yippilo.studio.application.identity.AuthenticatedUser;
 import com.yippilo.studio.application.identity.IdentityService;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.identity.UserAccount;
-import com.yippilo.studio.domain.shared.PageResult;
-import com.yippilo.studio.domain.workspace.WorkspaceView;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -23,7 +20,6 @@ import jakarta.validation.Valid;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
-import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -45,20 +41,15 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "Auth")
 public class AuthController {
 
-  public static final String ACTIVE_WORKSPACE_ATTRIBUTE = "yippilo.activeWorkspaceId";
-
   private final IdentityService identityService;
-  private final WorkspaceService workspaceService;
   private final SecurityContextRepository securityContextRepository;
   private final Clock clock;
 
   public AuthController(
       IdentityService identityService,
-      WorkspaceService workspaceService,
       SecurityContextRepository securityContextRepository,
       Clock clock) {
     this.identityService = identityService;
-    this.workspaceService = workspaceService;
     this.securityContextRepository = securityContextRepository;
     this.clock = clock;
   }
@@ -71,17 +62,11 @@ public class AuthController {
     AuthenticatedUser principal = CurrentUser.orNull(authentication);
     UserResponse user =
         principal == null ? null : UserResponse.from(identityService.profile(principal.userId()));
-    UUID activeWorkspaceId = null;
     Instant expiresAt = null;
     if (session != null) {
       expiresAt = Instant.now(clock).plusSeconds(session.getMaxInactiveInterval());
-      Object value = session.getAttribute(ACTIVE_WORKSPACE_ATTRIBUTE);
-      if (value instanceof UUID workspaceId) {
-        activeWorkspaceId = workspaceId;
-      }
     }
-    return new SessionResponse(
-        principal != null, user, activeWorkspaceId, csrfToken.getToken(), expiresAt);
+    return new SessionResponse(principal != null, user, csrfToken.getToken(), expiresAt);
   }
 
   @PostMapping("/login")
@@ -109,16 +94,9 @@ public class AuthController {
     SecurityContextHolder.setContext(context);
     securityContextRepository.saveContext(context, request, response);
 
-    PageResult<WorkspaceView> workspaces = workspaceService.listForUser(account.id(), 0, 1);
-    UUID activeWorkspaceId =
-        workspaces.items().isEmpty() ? null : workspaces.items().get(0).workspace().id();
     HttpSession session = request.getSession(true);
-    if (activeWorkspaceId != null) {
-      session.setAttribute(ACTIVE_WORKSPACE_ATTRIBUTE, activeWorkspaceId);
-    }
     Instant expiresAt = Instant.now(clock).plusSeconds(session.getMaxInactiveInterval());
-    return new SessionResponse(
-        true, UserResponse.from(account), activeWorkspaceId, csrfToken.getToken(), expiresAt);
+    return new SessionResponse(true, UserResponse.from(account), csrfToken.getToken(), expiresAt);
   }
 
   @PostMapping("/logout")

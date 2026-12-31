@@ -39,7 +39,7 @@ public final class ProviderAdmissionService {
 
   /** Inputs required to admit a paid call. */
   public record AdmissionRequest(
-      UUID workspaceId,
+      UUID userId,
       UUID credentialId,
       UUID providerId,
       UUID modelId,
@@ -162,10 +162,6 @@ public final class ProviderAdmissionService {
             .findByIdForUpdate(request.credentialId())
             .orElseThrow(() ->
                 ApplicationException.notFound("CREDENTIAL_NOT_FOUND", "Credential not found."));
-    if (!credential.workspaceId().equals(request.workspaceId())) {
-      throw ApplicationException.forbidden(
-          "CREDENTIAL_WORKSPACE_MISMATCH", "Credential does not belong to the resolved workspace.");
-    }
     if (!credential.providerId().equals(request.providerId())) {
       throw ApplicationException.validation(
           "CREDENTIAL_PROVIDER_MISMATCH", "Credential does not belong to the selected provider.");
@@ -185,7 +181,7 @@ public final class ProviderAdmissionService {
             "Managed billing is not configured. Hosted gateway details are required; use a BYOK credential instead.");
       }
       managedBillingGateway
-          .credits(request.workspaceId(), currency)
+          .credits(request.userId(), currency)
           .ifPresent(credits -> {
             if (credits.available() != null && credits.available().compareTo(estimate) < 0) {
               throw ApplicationException.budgetExhausted(
@@ -195,7 +191,7 @@ public final class ProviderAdmissionService {
           });
     }
     List<BudgetLimit> applicable =
-        budgetRepository.listByWorkspace(request.workspaceId()).stream()
+        budgetRepository.listByUser(request.userId()).stream()
             .filter(budget -> appliesTo(budget, request))
             .toList();
     if (!applicable.isEmpty() && !request.costKnown()) {
@@ -225,7 +221,7 @@ public final class ProviderAdmissionService {
     SpendReservation reservation =
         new SpendReservation(
             idGenerator.nextId(),
-            request.workspaceId(),
+            request.userId(),
             request.credentialId(),
             request.providerId(),
             request.modelId(),
@@ -241,7 +237,7 @@ public final class ProviderAdmissionService {
     spendRepository.insert(reservation);
     if (billingLedger != null) {
       billingLedger.recordReserve(
-          request.workspaceId(),
+          request.userId(),
           billingMode,
           currency,
           estimate,
@@ -289,7 +285,7 @@ public final class ProviderAdmissionService {
           released = BigDecimal.ZERO;
         }
         billingLedger.recordDebit(
-            reservation.workspaceId(),
+            reservation.userId(),
             ledgerMode,
             reservation.currency(),
             finalAmount,
@@ -297,7 +293,7 @@ public final class ProviderAdmissionService {
             "Settled " + reservation.task().name() + " (" + costType.name() + ")");
         if (released.signum() > 0) {
           billingLedger.recordRelease(
-              reservation.workspaceId(),
+              reservation.userId(),
               ledgerMode,
               reservation.currency(),
               released,
@@ -305,7 +301,7 @@ public final class ProviderAdmissionService {
               "Unused reservation released");
         }
         billingLedger.recordReconciliation(
-            reservation.workspaceId(),
+            reservation.userId(),
             reservation.id(),
             reservation.id(),
             ledgerMode,
@@ -325,7 +321,7 @@ public final class ProviderAdmissionService {
         usageRepository.insert(
             new GenerationUsage(
                 idGenerator.nextId(),
-                reservation.workspaceId(),
+                reservation.userId(),
                 reservation.credentialId(),
                 reservation.providerId(),
                 reservation.modelId(),
@@ -370,7 +366,7 @@ public final class ProviderAdmissionService {
                   .map(ProviderCredential::billingMode)
                   .orElse(BillingMode.BYOK);
           billingLedger.recordRelease(
-              reservation.workspaceId(),
+              reservation.userId(),
               ledgerMode,
               reservation.currency(),
               reservation.reservedAmount(),
@@ -380,7 +376,7 @@ public final class ProviderAdmissionService {
                       ? ""
                       : " (" + failureClass + ")"));
           billingLedger.recordReconciliation(
-              reservation.workspaceId(),
+              reservation.userId(),
               reservation.id(),
               reservation.id(),
               ledgerMode,
@@ -399,7 +395,7 @@ public final class ProviderAdmissionService {
         usageRepository.insert(
             new GenerationUsage(
                 idGenerator.nextId(),
-                reservation.workspaceId(),
+                reservation.userId(),
                 reservation.credentialId(),
                 reservation.providerId(),
                 reservation.modelId(),
@@ -426,8 +422,7 @@ public final class ProviderAdmissionService {
 
   private static boolean appliesTo(BudgetLimit budget, AdmissionRequest request) {
     return switch (budget.scope()) {
-      case WORKSPACE ->
-          budget.targetId() == null || budget.targetId().equals(request.workspaceId());
+      case USER -> budget.targetId() == null || budget.targetId().equals(request.userId());
       case CREDENTIAL -> request.credentialId().equals(budget.targetId());
       case SERIES -> request.seriesId() != null && request.seriesId().equals(budget.targetId());
     };
@@ -436,7 +431,7 @@ public final class ProviderAdmissionService {
   private BigDecimal committedSpend(BudgetLimit budget, Instant since) {
     BigDecimal spend =
         switch (budget.scope()) {
-          case WORKSPACE -> spendRepository.sumByWorkspaceSince(budget.workspaceId(), since);
+          case USER -> spendRepository.sumByUserSince(budget.userId(), since);
           case CREDENTIAL -> spendRepository.sumByCredentialSince(budget.targetId(), since);
           case SERIES -> spendRepository.sumBySeriesSince(budget.targetId(), since);
         };

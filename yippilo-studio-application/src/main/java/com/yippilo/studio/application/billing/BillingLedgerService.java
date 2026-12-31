@@ -6,8 +6,8 @@ import com.yippilo.studio.application.billing.port.CreditTransactionRepository.L
 import com.yippilo.studio.application.billing.port.ReconciliationRepository;
 import com.yippilo.studio.application.provider.port.ManagedBillingGateway;
 import com.yippilo.studio.application.shared.ApplicationException;
+import com.yippilo.studio.application.shared.OwnerGuard;
 import com.yippilo.studio.application.shared.port.IdGenerator;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.billing.BillingAccount;
 import com.yippilo.studio.domain.billing.BillingLedger;
 import com.yippilo.studio.domain.billing.CreditTransaction;
@@ -53,7 +53,6 @@ public final class BillingLedgerService {
   private final CreditTransactionRepository transactionRepository;
   private final ReconciliationRepository reconciliationRepository;
   private final ManagedBillingGateway managedBillingGateway;
-  private final WorkspaceService workspaceService;
   private final IdGenerator idGenerator;
   private final Clock clock;
 
@@ -62,100 +61,52 @@ public final class BillingLedgerService {
       CreditTransactionRepository transactionRepository,
       ReconciliationRepository reconciliationRepository,
       ManagedBillingGateway managedBillingGateway,
-      WorkspaceService workspaceService,
       IdGenerator idGenerator,
       Clock clock) {
     this.accountRepository = accountRepository;
     this.transactionRepository = transactionRepository;
     this.reconciliationRepository = reconciliationRepository;
     this.managedBillingGateway = managedBillingGateway;
-    this.workspaceService = workspaceService;
     this.idGenerator = idGenerator;
     this.clock = clock;
   }
 
   /** Holds the estimated cost of a paid operation before it runs (FR-BILL-008, FR-AI-012). */
   public void recordReserve(
-      UUID workspaceId,
+      UUID userId,
       BillingMode mode,
       String currency,
       BigDecimal amount,
       UUID referenceId,
       String description) {
-    append(
-        workspaceId,
-        mode,
-        CreditTransactionType.RESERVE,
-        amount,
-        currency,
-        referenceId,
-        description);
+    append(userId, mode, CreditTransactionType.RESERVE, amount, currency, referenceId, description);
   }
 
   /** Charges the final cost of a completed operation. */
   public void recordDebit(
-      UUID workspaceId,
+      UUID userId,
       BillingMode mode,
       String currency,
       BigDecimal amount,
       UUID referenceId,
       String description) {
-    append(
-        workspaceId, mode, CreditTransactionType.DEBIT, amount, currency, referenceId, description);
+    append(userId, mode, CreditTransactionType.DEBIT, amount, currency, referenceId, description);
   }
 
   /** Returns unused held credits (operation failed or cost below the estimate). */
   public void recordRelease(
-      UUID workspaceId,
+      UUID userId,
       BillingMode mode,
       String currency,
       BigDecimal amount,
       UUID referenceId,
       String description) {
-    append(
-        workspaceId,
-        mode,
-        CreditTransactionType.RELEASE,
-        amount,
-        currency,
-        referenceId,
-        description);
-  }
-
-  /** Returns charged credits to the workspace (FR-BILL-009). */
-  public void recordRefund(
-      UUID workspaceId,
-      BillingMode mode,
-      String currency,
-      BigDecimal amount,
-      UUID referenceId,
-      String description) {
-    append(
-        workspaceId,
-        mode,
-        CreditTransactionType.REFUND,
-        amount,
-        currency,
-        referenceId,
-        description);
-  }
-
-  /** Adds managed credits to the workspace (FR-BILL-002 top-up). */
-  public void recordTopUp(
-      UUID workspaceId, String currency, BigDecimal amount, UUID referenceId, String description) {
-    append(
-        workspaceId,
-        BillingMode.MANAGED,
-        CreditTransactionType.TOPUP,
-        amount,
-        currency,
-        referenceId,
-        description);
+    append(userId, mode, CreditTransactionType.RELEASE, amount, currency, referenceId, description);
   }
 
   /** Records how a reservation was reconciled (actual vs estimated, released amount, outcome). */
   public void recordReconciliation(
-      UUID workspaceId,
+      UUID userId,
       UUID reservationId,
       UUID referenceId,
       BillingMode mode,
@@ -167,7 +118,7 @@ public final class BillingLedgerService {
     reconciliationRepository.append(
         new ReconciliationEntry(
             idGenerator.nextId(),
-            workspaceId,
+            userId,
             reservationId,
             referenceId,
             ledgerOf(mode),
@@ -180,27 +131,27 @@ public final class BillingLedgerService {
   }
 
   /** Separate BYOK and managed billing accounts with their derived credit position. */
-  public List<AccountView> accounts(UUID actorUserId, UUID workspaceId) {
-    workspaceService.get(workspaceId, actorUserId);
+  public List<AccountView> accounts(UUID actorUserId, UUID userId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
     List<AccountView> views = new ArrayList<>();
-    for (BillingAccount account : accountRepository.listByWorkspace(workspaceId)) {
+    for (BillingAccount account : accountRepository.listByUser(userId)) {
       LedgerTotals totals =
-          transactionRepository.totals(workspaceId, account.ledger(), account.currency());
+          transactionRepository.totals(userId, account.ledger(), account.currency());
       views.add(new AccountView(account, netPosition(totals)));
     }
     return views;
   }
 
   /** Managed credits per currency plus whether the hosted gateway is configured. */
-  public CreditsView credits(UUID actorUserId, UUID workspaceId) {
-    workspaceService.get(workspaceId, actorUserId);
+  public CreditsView credits(UUID actorUserId, UUID userId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
     List<CreditPosition> positions = new ArrayList<>();
-    for (BillingAccount account : accountRepository.listByWorkspace(workspaceId)) {
+    for (BillingAccount account : accountRepository.listByUser(userId)) {
       if (account.ledger() != BillingLedger.MANAGED) {
         continue;
       }
       LedgerTotals totals =
-          transactionRepository.totals(workspaceId, account.ledger(), account.currency());
+          transactionRepository.totals(userId, account.ledger(), account.currency());
       positions.add(
           new CreditPosition(account.currency(), netPosition(totals), reservedAmount(totals)));
     }
@@ -209,8 +160,8 @@ public final class BillingLedgerService {
 
   /** Paginated immutable ledger entries, optionally filtered to one ledger. */
   public TransactionPage transactions(
-      UUID actorUserId, UUID workspaceId, String ledger, int page, int size) {
-    workspaceService.get(workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, String ledger, int page, int size) {
+    OwnerGuard.requireOwner(userId, actorUserId);
     BillingLedger parsed = null;
     if (ledger != null && !ledger.isBlank()) {
       parsed =
@@ -222,19 +173,19 @@ public final class BillingLedgerService {
     int safePage = Math.max(0, page);
     int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
     List<CreditTransaction> items =
-        transactionRepository.listByWorkspace(workspaceId, parsed, safePage * safeSize, safeSize);
-    long total = transactionRepository.countByWorkspace(workspaceId, parsed);
+        transactionRepository.listByUser(userId, parsed, safePage * safeSize, safeSize);
+    long total = transactionRepository.countByUser(userId, parsed);
     return new TransactionPage(items, safePage, safeSize, total);
   }
 
   /** Reconciliation history (actual vs estimated cost) newest first. */
-  public List<ReconciliationEntry> reconciliation(UUID actorUserId, UUID workspaceId) {
-    workspaceService.get(workspaceId, actorUserId);
-    return reconciliationRepository.listByWorkspace(workspaceId, MAX_RECONCILIATIONS);
+  public List<ReconciliationEntry> reconciliation(UUID actorUserId, UUID userId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
+    return reconciliationRepository.listByUser(userId, MAX_RECONCILIATIONS);
   }
 
   private void append(
-      UUID workspaceId,
+      UUID userId,
       BillingMode mode,
       CreditTransactionType type,
       BigDecimal amount,
@@ -246,12 +197,12 @@ public final class BillingLedgerService {
     }
     Instant now = clock.instant();
     BillingLedger ledger = ledgerOf(mode);
-    BillingAccount account = accountRepository.findOrCreate(workspaceId, ledger, currency, now);
+    BillingAccount account = accountRepository.findOrCreate(userId, ledger, currency, now);
     transactionRepository.append(
         new CreditTransaction(
             idGenerator.nextId(),
             account.id(),
-            workspaceId,
+            userId,
             ledger,
             type,
             amount,

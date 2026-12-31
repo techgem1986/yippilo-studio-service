@@ -22,7 +22,7 @@ public final class JobService {
 
   /** Inputs required to start or replay a job. */
   public record JobStartCommand(
-      UUID workspaceId,
+      UUID userId,
       UUID actorUserId,
       String jobType,
       String queue,
@@ -43,8 +43,8 @@ public final class JobService {
   }
 
   public JobClaim claim(JobStartCommand command) {
-    if (command.workspaceId() == null) {
-      throw ApplicationException.validation("INVALID_WORKSPACE", "Workspace is required.");
+    if (command.userId() == null) {
+      throw ApplicationException.validation("INVALID_USER", "User is required.");
     }
     if (command.jobType() == null || command.jobType().isBlank()) {
       throw ApplicationException.validation("INVALID_JOB_TYPE", "Job type is required.");
@@ -61,7 +61,7 @@ public final class JobService {
       fresh =
           new BackgroundJob(
               idGenerator.nextId(),
-              command.workspaceId(),
+              command.userId(),
               jobType,
               command.queue(),
               JobStatus.QUEUED,
@@ -89,7 +89,7 @@ public final class JobService {
 
   private JobClaim handleExisting(
       BackgroundJob existing, JobStartCommand command, String key, Instant now) {
-    if (!existing.workspaceId().equals(command.workspaceId())
+    if (!existing.userId().equals(command.userId())
         || !existing.jobType().equals(command.jobType().trim())) {
       throw ApplicationException.conflict(
           "IDEMPOTENCY_KEY_REUSED", "This idempotency key was already used for a different job.");
@@ -119,8 +119,8 @@ public final class JobService {
    * jobs return {@code replayed=true} to avoid duplicate queue deliveries.
    */
   public JobClaim enqueue(JobStartCommand command) {
-    if (command.workspaceId() == null) {
-      throw ApplicationException.validation("INVALID_WORKSPACE", "Workspace is required.");
+    if (command.userId() == null) {
+      throw ApplicationException.validation("INVALID_USER", "User is required.");
     }
     if (command.jobType() == null || command.jobType().isBlank()) {
       throw ApplicationException.validation("INVALID_JOB_TYPE", "Job type is required.");
@@ -137,7 +137,7 @@ public final class JobService {
       fresh =
           new BackgroundJob(
               idGenerator.nextId(),
-              command.workspaceId(),
+              command.userId(),
               jobType,
               command.queue(),
               JobStatus.QUEUED,
@@ -161,7 +161,7 @@ public final class JobService {
 
   private JobClaim handleExistingForEnqueue(
       BackgroundJob existing, JobStartCommand command, Instant now) {
-    if (!existing.workspaceId().equals(command.workspaceId())
+    if (!existing.userId().equals(command.userId())
         || !existing.jobType().equals(command.jobType().trim())) {
       throw ApplicationException.conflict(
           "IDEMPOTENCY_KEY_REUSED", "This idempotency key was already used for a different job.");
@@ -219,15 +219,15 @@ public final class JobService {
     return reload(jobId);
   }
 
-  public BackgroundJob get(UUID workspaceId, UUID jobId) {
+  public BackgroundJob get(UUID userId, UUID jobId) {
     return jobRepository
         .findById(jobId)
-        .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+        .filter(candidate -> candidate.userId().equals(userId))
         .orElseThrow(() -> ApplicationException.notFound("JOB_NOT_FOUND", "Job not found."));
   }
 
   public PageResult<BackgroundJob> list(
-      UUID workspaceId, String status, String jobType, int page, int size) {
+      UUID userId, String status, String jobType, int page, int size) {
     String normalizedStatus = null;
     if (status != null && !status.isBlank()) {
       try {
@@ -239,8 +239,8 @@ public final class JobService {
       }
     }
     String normalizedType = jobType == null || jobType.isBlank() ? null : jobType.trim();
-    return jobRepository.listByWorkspace(
-        workspaceId, normalizedStatus, normalizedType, Math.max(0, page), Math.max(1, size));
+    return jobRepository.listByUser(
+        userId, normalizedStatus, normalizedType, Math.max(0, page), Math.max(1, size));
   }
 
   /**
@@ -284,7 +284,7 @@ public final class JobService {
       throw ApplicationException.validation(
           "INVALID_IDEMPOTENCY_KEY", "Idempotency key must be at most 120 characters.");
     }
-    String key = command.jobType().trim() + ":" + command.workspaceId() + ":" + raw;
+    String key = command.jobType().trim() + ":" + command.userId() + ":" + raw;
     if (key.length() > 200) {
       throw ApplicationException.validation(
           "INVALID_IDEMPOTENCY_KEY", "Idempotency key is too long for this job type.");

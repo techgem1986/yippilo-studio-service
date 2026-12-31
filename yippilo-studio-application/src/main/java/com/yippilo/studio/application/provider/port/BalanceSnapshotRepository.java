@@ -10,7 +10,7 @@ public interface BalanceSnapshotRepository {
 
   void insert(ProviderBalanceSnapshot snapshot);
 
-  Optional<ProviderBalanceSnapshot> latest(UUID workspaceId, UUID providerId);
+  Optional<ProviderBalanceSnapshot> latest(UUID userId, UUID providerId);
 
-  List<ProviderBalanceSnapshot> listByWorkspaceProvider(UUID workspaceId, UUID providerId);
+  List<ProviderBalanceSnapshot> listByUserProvider(UUID userId, UUID providerId);
 }

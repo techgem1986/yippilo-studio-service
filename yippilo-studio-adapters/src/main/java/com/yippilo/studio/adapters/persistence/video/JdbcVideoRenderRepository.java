@@ -20,12 +20,13 @@ import org.springframework.stereotype.Repository;
 public class JdbcVideoRenderRepository implements VideoRenderRepository {
 
   private static final String COLUMNS =
-      "id, project_id, workspace_id, version, status, manifest_revision, quality, aspect_ratio,"
+      "id, project_id, user_id, version, status, manifest_revision, quality, aspect_ratio,"
           + " resolution, fps, renderer, job_id, retried_from_render_id, output_object_key,"
           + " thumbnail_object_key, output_content_type, output_size_bytes, duration_seconds,"
-          + " failed_reason, started_at, finished_at, created_by, created_at";
+          + " failed_reason, started_at, finished_at, created_by, created_at, quality_report";
 
   private final JdbcClient jdbc;
+  private final JsonCodec json = new JsonCodec();
 
   public JdbcVideoRenderRepository(JdbcClient jdbc) {
     this.jdbc = jdbc;
@@ -34,17 +35,18 @@ public class JdbcVideoRenderRepository implements VideoRenderRepository {
   @Override
   public void insert(VideoRender render) {
     jdbc.sql(
-            "INSERT INTO video_renders (id, project_id, workspace_id, version, status,"
+            "INSERT INTO video_renders (id, project_id, user_id, version, status,"
                 + " manifest_revision, quality, aspect_ratio, resolution, fps, renderer, job_id,"
                 + " retried_from_render_id, output_object_key, thumbnail_object_key,"
                 + " output_content_type, output_size_bytes, duration_seconds, failed_reason,"
-                + " started_at, finished_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?,"
+                + " started_at, finished_at, created_by, created_at, quality_report)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?,"
                 + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz, ?::timestamptz, ?,"
-                + " ?::timestamptz)")
+                + " ?::timestamptz, ?::jsonb)")
         .params(
             render.id(),
             render.projectId(),
-            render.workspaceId(),
+            render.userId(),
             render.version(),
             render.status().name(),
             render.manifestRevision(),
@@ -64,7 +66,8 @@ public class JdbcVideoRenderRepository implements VideoRenderRepository {
             JsonCodec.toDb(render.startedAt()),
             JsonCodec.toDb(render.finishedAt()),
             render.createdBy(),
-            JsonCodec.toDb(render.createdAt()))
+            JsonCodec.toDb(render.createdAt()),
+            json.write(render.qualityReport()))
         .update();
   }
 
@@ -74,7 +77,7 @@ public class JdbcVideoRenderRepository implements VideoRenderRepository {
             "UPDATE video_renders SET status = ?, output_object_key = ?,"
                 + " thumbnail_object_key = ?, output_content_type = ?, output_size_bytes = ?,"
                 + " duration_seconds = ?, failed_reason = ?, started_at = ?::timestamptz,"
-                + " finished_at = ?::timestamptz WHERE id = ?")
+                + " finished_at = ?::timestamptz, quality_report = ?::jsonb WHERE id = ?")
         .params(
             render.status().name(),
             render.outputObjectKey(),
@@ -85,6 +88,7 @@ public class JdbcVideoRenderRepository implements VideoRenderRepository {
             render.failedReason(),
             JsonCodec.toDb(render.startedAt()),
             JsonCodec.toDb(render.finishedAt()),
+            json.write(render.qualityReport()),
             render.id())
         .update();
   }
@@ -161,7 +165,7 @@ public class JdbcVideoRenderRepository implements VideoRenderRepository {
     return new VideoRender(
         rs.getObject("id", UUID.class),
         rs.getObject("project_id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getInt("version"),
         RenderStatus.valueOf(rs.getString("status")),
         rs.getInt("manifest_revision"),
@@ -181,6 +185,7 @@ public class JdbcVideoRenderRepository implements VideoRenderRepository {
         JsonCodec.toInstant(rs.getObject("started_at", OffsetDateTime.class)),
         JsonCodec.toInstant(rs.getObject("finished_at", OffsetDateTime.class)),
         rs.getObject("created_by", UUID.class),
-        JsonCodec.toInstant(rs.getObject("created_at", OffsetDateTime.class)));
+        JsonCodec.toInstant(rs.getObject("created_at", OffsetDateTime.class)),
+        json.readMap(rs.getString("quality_report")));
   }
 }

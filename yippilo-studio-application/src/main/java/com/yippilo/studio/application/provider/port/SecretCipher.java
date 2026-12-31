@@ -2,9 +2,9 @@ package com.yippilo.studio.application.provider.port;
 
 /**
  * Encrypts provider secrets at rest with AES-256-GCM and versioned master keys (FR-AI-003, SRS
- * §10.1). The associated data binds ciphertext to its workspace/provider so a stolen ciphertext
- * cannot be moved between records. Implementations fail with {@link
- * SecretCipherUnavailableException} when no key material is configured.
+ * §10.1). The associated data binds ciphertext to its user/provider so a stolen ciphertext cannot
+ * be moved between records. Implementations fail with {@link SecretCipherUnavailableException} when
+ * no key material is configured.
  */
 public interface SecretCipher {
 

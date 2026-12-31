@@ -19,6 +19,7 @@ import com.yippilo.studio.application.provider.port.SecretCipherUnavailableExcep
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.ErrorCategory;
 import com.yippilo.studio.application.shared.port.IdGenerator;
+import com.yippilo.studio.domain.content.SpeechVoiceCatalog;
 import com.yippilo.studio.domain.provider.BillingMode;
 import com.yippilo.studio.domain.provider.Capability;
 import com.yippilo.studio.domain.provider.CostCalculator;
@@ -56,7 +57,7 @@ public final class ProviderInvocationService {
 
   /** Command for a text generation call routed through the task mappings. */
   public record TextGenerationCommand(
-      UUID workspaceId,
+      UUID userId,
       UUID actorUserId,
       TaskType task,
       String systemPrompt,
@@ -92,7 +93,7 @@ public final class ProviderInvocationService {
 
   /** Command for image generation (FR-MEDIA-002). */
   public record GenerateImageCommand(
-      UUID workspaceId,
+      UUID userId,
       UUID actorUserId,
       String prompt,
       Integer width,
@@ -103,7 +104,7 @@ public final class ProviderInvocationService {
 
   /** Command for AI video clip generation (FR-MEDIA-003). */
   public record GenerateVideoClipCommand(
-      UUID workspaceId,
+      UUID userId,
       UUID actorUserId,
       String prompt,
       Integer durationSeconds,
@@ -114,17 +115,19 @@ public final class ProviderInvocationService {
 
   /** Command for narration speech generation (FR-MEDIA-005). */
   public record GenerateSpeechCommand(
-      UUID workspaceId,
+      UUID userId,
       UUID actorUserId,
       String text,
       String voice,
+      /** Studio language label or code (for example {@code Spanish} / {@code es}). */
+      String language,
       String idempotencyKey,
       UUID seriesId,
       String requestId) {}
 
   /** Command for background music generation (FR-MEDIA-006). */
   public record GenerateMusicCommand(
-      UUID workspaceId,
+      UUID userId,
       UUID actorUserId,
       String prompt,
       Integer durationSeconds,
@@ -134,7 +137,7 @@ public final class ProviderInvocationService {
 
   /** Command for audio transcription (FR-MEDIA-007). */
   public record TranscribeCommand(
-      UUID workspaceId,
+      UUID userId,
       UUID actorUserId,
       byte[] audioBytes,
       String mimeType,
@@ -208,7 +211,7 @@ public final class ProviderInvocationService {
       throw ApplicationException.validation("INVALID_PROMPT", "Prompt must not be blank.");
     }
     ModelRoutingService.ResolvedRoute route =
-        routingService.resolve(command.workspaceId(), command.task());
+        routingService.resolve(command.userId(), command.task());
     try {
       return invokeTarget(route.mapping(), route.primary(), command, false);
     } catch (ApplicationException primaryFailure) {
@@ -234,7 +237,7 @@ public final class ProviderInvocationService {
           "INVALID_IMAGE_SIZE", "width and height must be between 64 and 4096.");
     }
     return invokeWithFallback(
-        command.workspaceId(),
+        command.userId(),
         TaskType.IMAGE_GENERATION,
         Capability.IMAGE,
         command.seriesId(),
@@ -264,7 +267,7 @@ public final class ProviderInvocationService {
           "INVALID_VIDEO_DURATION", "durationSeconds must be between 1 and 300.");
     }
     return invokeWithFallback(
-        command.workspaceId(),
+        command.userId(),
         TaskType.VIDEO_GENERATION,
         Capability.VIDEO,
         command.seriesId(),
@@ -292,8 +295,9 @@ public final class ProviderInvocationService {
       GenerateSpeechCommand command) {
     String text = requirePrompt(command.text(), 5000);
     String voice = command.voice() == null ? null : command.voice().trim();
+    String language = command.language() == null ? null : command.language().trim();
     return invokeWithFallback(
-        command.workspaceId(),
+        command.userId(),
         TaskType.VOICE_GENERATION,
         Capability.SPEECH,
         command.seriesId(),
@@ -305,11 +309,26 @@ public final class ProviderInvocationService {
                 model,
                 BigDecimal.valueOf(text.length()),
                 "character"),
-        (adapter, model, context) ->
-            speechProvider(adapter)
-                .generate(
-                    new SpeechGenerationProvider.SpeechGenerationRequest(
-                        context, model.externalModelId(), text, voice, command.requestId())));
+        (adapter, model, context) -> {
+          // Studio voice presets are provider-agnostic; each provider's catalogue row decides the
+          // concrete voice id (or model, for providers that encode the voice in the model).
+          SpeechVoiceCatalog.Selection selection =
+              SpeechVoiceCatalog.resolve(adapter.providerCode(), voice, language);
+          String providerVoice = selection.voice() != null ? selection.voice() : voice;
+          String modelId =
+              selection.modelOverride() != null
+                  ? selection.modelOverride()
+                  : model.externalModelId();
+          return speechProvider(adapter)
+              .generate(
+                  new SpeechGenerationProvider.SpeechGenerationRequest(
+                      context,
+                      modelId,
+                      text,
+                      providerVoice,
+                      SpeechVoiceCatalog.languageCode(language).orElse(null),
+                      command.requestId()));
+        });
   }
 
   public MediaInvocationOutcome<MusicGenerationProvider.MusicGenerationResult> generateMusic(
@@ -321,7 +340,7 @@ public final class ProviderInvocationService {
           "INVALID_MUSIC_DURATION", "durationSeconds must be between 1 and 300.");
     }
     return invokeWithFallback(
-        command.workspaceId(),
+        command.userId(),
         TaskType.MUSIC_GENERATION,
         Capability.MUSIC,
         command.seriesId(),
@@ -356,7 +375,7 @@ public final class ProviderInvocationService {
             : command.mimeType().trim();
     String language = command.language() == null ? null : command.language().trim();
     return invokeWithFallback(
-        command.workspaceId(),
+        command.userId(),
         TaskType.SPEECH_TO_TEXT,
         Capability.TRANSCRIBE,
         command.seriesId(),
@@ -381,7 +400,7 @@ public final class ProviderInvocationService {
   }
 
   private <T> MediaInvocationOutcome<T> invokeWithFallback(
-      UUID workspaceId,
+      UUID userId,
       TaskType task,
       Capability capability,
       UUID seriesId,
@@ -389,13 +408,13 @@ public final class ProviderInvocationService {
       String idempotencyKey,
       Function<ProviderModel, MediaPlan> planFactory,
       MediaCall<T> call) {
-    ModelRoutingService.ResolvedRoute route = routingService.resolve(workspaceId, task);
+    ModelRoutingService.ResolvedRoute route = routingService.resolve(userId, task);
     try {
       return invokeMediaTarget(
           route.mapping(),
           route.primary(),
           false,
-          workspaceId,
+          userId,
           task,
           capability,
           seriesId,
@@ -412,7 +431,7 @@ public final class ProviderInvocationService {
             route.mapping(),
             route.fallback(),
             true,
-            workspaceId,
+            userId,
             task,
             capability,
             seriesId,
@@ -431,7 +450,7 @@ public final class ProviderInvocationService {
       TaskMapping mapping,
       ModelRoutingService.RouteTarget target,
       boolean fallbackUsed,
-      UUID workspaceId,
+      UUID userId,
       TaskType task,
       Capability capability,
       UUID seriesId,
@@ -461,7 +480,7 @@ public final class ProviderInvocationService {
                 ApplicationException.providerUnavailable(
                     "PROVIDER_ADAPTER_NOT_FOUND",
                     "No adapter is registered for provider code " + provider.providerCode() + "."));
-    ProviderCredential credential = pickCredential(workspaceId, provider.id());
+    ProviderCredential credential = pickCredential(userId, provider.id());
     if (credential.validationStatus() == ValidationStatus.INVALID) {
       throw ApplicationException.conflict(
           "CREDENTIAL_INVALID",
@@ -487,7 +506,7 @@ public final class ProviderInvocationService {
     ProviderAdmissionService.AdmissionResult admission =
         admissionService.admit(
             new ProviderAdmissionService.AdmissionRequest(
-                workspaceId,
+                userId,
                 credential.id(),
                 provider.id(),
                 model.id(),
@@ -577,7 +596,7 @@ public final class ProviderInvocationService {
           "CAPABILITY_NOT_SUPPORTED",
           "Provider " + provider.providerName() + " does not implement text generation.");
     }
-    ProviderCredential credential = pickCredential(command.workspaceId(), provider.id());
+    ProviderCredential credential = pickCredential(command.userId(), provider.id());
     if (credential.validationStatus() == ValidationStatus.INVALID) {
       throw ApplicationException.conflict(
           "CREDENTIAL_INVALID",
@@ -613,7 +632,7 @@ public final class ProviderInvocationService {
     ProviderAdmissionService.AdmissionResult admission =
         admissionService.admit(
             new ProviderAdmissionService.AdmissionRequest(
-                command.workspaceId(),
+                command.userId(),
                 credential.id(),
                 provider.id(),
                 model.id(),
@@ -768,7 +787,7 @@ public final class ProviderInvocationService {
   private TextGenerationProvider.TextGenerationResult callManaged(CallContext context) {
     ManagedBillingGateway.ManagedGatewayRequest request =
         new ManagedBillingGateway.ManagedGatewayRequest(
-            context.command().workspaceId(),
+            context.command().userId(),
             context.provider().providerCode(),
             context.model().externalModelId(),
             Capability.TEXT.name(),
@@ -895,9 +914,9 @@ public final class ProviderInvocationService {
     }
   }
 
-  private ProviderCredential pickCredential(UUID workspaceId, UUID providerId) {
+  private ProviderCredential pickCredential(UUID userId, UUID providerId) {
     List<ProviderCredential> enabled =
-        credentialRepository.listByWorkspaceAndProvider(workspaceId, providerId).stream()
+        credentialRepository.listByProvider(providerId).stream()
             .filter(ProviderCredential::enabled)
             .toList();
     if (enabled.isEmpty()) {
@@ -934,7 +953,7 @@ public final class ProviderInvocationService {
       return secretCipher.decrypt(
           credential.encryptedSecret(),
           credential.encryptionKeyVersion(),
-          credential.workspaceId() + "|" + provider.id());
+          CredentialAad.forCredential(credential, provider.id()));
     } catch (SecretCipherUnavailableException exception) {
       throw exception;
     } catch (RuntimeException exception) {

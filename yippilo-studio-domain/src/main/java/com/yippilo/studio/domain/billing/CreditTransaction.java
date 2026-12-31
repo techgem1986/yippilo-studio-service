@@ -14,7 +14,7 @@ import java.util.UUID;
 public record CreditTransaction(
     UUID id,
     UUID billingAccountId,
-    UUID workspaceId,
+    UUID userId,
     BillingLedger ledger,
     CreditTransactionType type,
     BigDecimal amount,
@@ -28,7 +28,7 @@ public record CreditTransaction(
   public CreditTransaction {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(billingAccountId, "billingAccountId");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(ledger, "ledger");
     Objects.requireNonNull(type, "type");
     if (amount == null || amount.signum() < 0) {

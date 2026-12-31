@@ -8,8 +8,8 @@ import static com.yippilo.studio.api.media.MediaDtos.MediaVersionResponse;
 import static com.yippilo.studio.api.media.MediaDtos.RegenerateMediaRequest;
 
 import com.yippilo.studio.api.web.RequestCorrelationFilter;
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.media.MediaAssetService;
 import com.yippilo.studio.application.media.MediaGenerationService;
 import com.yippilo.studio.application.shared.ApplicationException;
@@ -48,19 +48,19 @@ public class MediaController {
 
   private final MediaAssetService assetService;
   private final MediaGenerationService generationService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public MediaController(
       MediaAssetService assetService,
       MediaGenerationService generationService,
-      WorkspaceContextResolver contextResolver) {
+      UserContextResolver contextResolver) {
     this.assetService = assetService;
     this.generationService = generationService;
     this.contextResolver = contextResolver;
   }
 
   @GetMapping
-  @Operation(summary = "Browse workspace media assets")
+  @Operation(summary = "Browse user media assets")
   public MediaAssetPageResponse list(
       @RequestParam(required = false) String kind,
       @RequestParam(required = false) UUID seriesId,
@@ -70,10 +70,10 @@ public class MediaController {
       @RequestParam(defaultValue = "50") int size,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return MediaAssetPageResponse.from(
         assetService.list(
-            context.userId(), context.workspaceId(), kind, seriesId, scriptId, q, page, size));
+            context.userId(), context.userId(), kind, seriesId, scriptId, q, page, size));
   }
 
   @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -87,12 +87,12 @@ public class MediaController {
       @RequestParam(required = false) String kind,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     try (InputStream content = file.getInputStream()) {
       return MediaAssetResponse.from(
           assetService.upload(
               context.userId(),
-              context.workspaceId(),
+              context.userId(),
               new MediaAssetService.UploadCommand(
                   file.getOriginalFilename(),
                   file.getContentType(),
@@ -112,16 +112,16 @@ public class MediaController {
   @Operation(summary = "Asset metadata with provenance")
   public MediaAssetResponse get(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return MediaAssetResponse.from(assetService.get(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return MediaAssetResponse.from(assetService.get(context.userId(), context.userId(), id));
   }
 
   @DeleteMapping("/{id}")
   @Operation(summary = "Delete an asset and its stored objects (ADMIN)")
   public ResponseEntity<Void> delete(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    assetService.delete(context.userId(), context.workspaceId(), id);
+    UserContext context = contextResolver.resolve(authentication, request);
+    assetService.delete(context.userId(), context.userId(), id);
     return ResponseEntity.noContent().build();
   }
 
@@ -129,9 +129,9 @@ public class MediaController {
   @Operation(summary = "Short-lived signed download URL for the current version")
   public ResponseEntity<Void> download(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     MediaAssetService.DownloadLink link =
-        assetService.downloadLink(context.userId(), context.workspaceId(), id);
+        assetService.downloadLink(context.userId(), context.userId(), id);
     return ResponseEntity.status(HttpStatus.FOUND)
         .location(link.uri())
         .cacheControl(CacheControl.noStore())
@@ -143,8 +143,8 @@ public class MediaController {
   @Operation(summary = "Immutable media version history")
   public List<MediaVersionResponse> versions(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return assetService.versions(context.userId(), context.workspaceId(), id).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return assetService.versions(context.userId(), context.userId(), id).stream()
         .map(MediaVersionResponse::from)
         .toList();
   }
@@ -155,11 +155,11 @@ public class MediaController {
       @Valid @RequestBody GenerateMediaRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return accepted(
         generationService.enqueueImage(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             new MediaGenerationService.GenerateImageCommand(
                 body.seriesId(),
                 body.scriptId(),
@@ -178,11 +178,11 @@ public class MediaController {
       @Valid @RequestBody GenerateMediaRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return accepted(
         generationService.enqueueVideoClip(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             new MediaGenerationService.GenerateVideoClipCommand(
                 body.seriesId(),
                 body.scriptId(),
@@ -201,7 +201,7 @@ public class MediaController {
       @Valid @RequestBody GenerateMediaRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     String requestId = RequestCorrelationFilter.from(request);
     String kind = body.kind() == null ? "" : body.kind().trim().toUpperCase(Locale.ROOT);
     BackgroundJob job =
@@ -209,7 +209,7 @@ public class MediaController {
           case "AUDIO", "NARRATION", "VOICE" ->
               generationService.enqueueNarration(
                   context.userId(),
-                  context.workspaceId(),
+                  context.userId(),
                   new MediaGenerationService.GenerateNarrationCommand(
                       body.seriesId(),
                       body.scriptId(),
@@ -222,7 +222,7 @@ public class MediaController {
           case "MUSIC" ->
               generationService.enqueueMusic(
                   context.userId(),
-                  context.workspaceId(),
+                  context.userId(),
                   new MediaGenerationService.GenerateMusicCommand(
                       body.seriesId(),
                       body.scriptId(),
@@ -235,7 +235,7 @@ public class MediaController {
           case "SUBTITLE", "SUBTITLES" ->
               generationService.enqueueSubtitles(
                   context.userId(),
-                  context.workspaceId(),
+                  context.userId(),
                   new MediaGenerationService.GenerateSubtitleCommand(
                       body.seriesId(),
                       body.scriptId(),
@@ -259,12 +259,12 @@ public class MediaController {
       @RequestBody(required = false) RegenerateMediaRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     String idempotencyKey = body == null ? null : body.idempotencyKey();
     return accepted(
         generationService.enqueueRegenerate(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             id,
             new MediaGenerationService.RegenerateCommand(
                 idempotencyKey, RequestCorrelationFilter.from(request))));

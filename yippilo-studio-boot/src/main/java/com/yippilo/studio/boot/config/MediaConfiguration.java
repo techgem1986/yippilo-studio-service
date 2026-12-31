@@ -4,6 +4,7 @@ import com.yippilo.studio.adapters.storage.S3ObjectStorageAdapter;
 import com.yippilo.studio.adapters.storage.S3StorageSettings;
 import com.yippilo.studio.application.content.port.ContentSeriesRepository;
 import com.yippilo.studio.application.content.port.ScriptRepository;
+import com.yippilo.studio.application.content.port.StudioMusicLibrary;
 import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.application.jobs.port.GenerationJobPublisher;
 import com.yippilo.studio.application.media.MediaAssetService;
@@ -16,7 +17,6 @@ import com.yippilo.studio.application.provider.ProviderInvocationService;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import java.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,7 +54,6 @@ public class MediaConfiguration {
       ObjectStoragePort objectStoragePort,
       MalwareScanPort malwareScanPort,
       MediaContentPolicy mediaContentPolicy,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -65,7 +64,6 @@ public class MediaConfiguration {
         objectStoragePort,
         malwareScanPort,
         mediaContentPolicy,
-        workspaceService,
         auditPort,
         transactions,
         idGenerator,
@@ -80,9 +78,9 @@ public class MediaConfiguration {
       ProviderInvocationService providerInvocationService,
       JobService jobService,
       GenerationJobPublisher generationJobPublisher,
-      WorkspaceService workspaceService,
       ScriptRepository scriptRepository,
       ContentSeriesRepository contentSeriesRepository,
+      StudioMusicLibrary studioMusicLibrary,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -93,9 +91,9 @@ public class MediaConfiguration {
         providerInvocationService,
         jobService,
         generationJobPublisher,
-        workspaceService,
         scriptRepository,
         contentSeriesRepository,
+        studioMusicLibrary,
         auditPort,
         transactions,
         idGenerator,

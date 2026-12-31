@@ -1,0 +1,72 @@
+[
+  {
+    "id": "comic",
+    "hint": "comic book illustration, bold ink outlines, flat vibrant colours, halftone shading",
+    "prompt": "a snow-covered mountain road at night between two old transport trucks, a red and white flag waving on a tall pole, full moon and stars above a pine forest and a distant snow-capped peak, deep tire tracks in the snow"
+  },
+  {
+    "id": "creepy-comic",
+    "hint": "creepy comic illustration, heavy shadows, desaturated palette, unsettling mood",
+    "prompt": "an anxious grey-haired older man in a brown jacket standing in a dim hallway, staring wide-eyed at the smartphone in his hand, wooden door beside him, cold light from a small window"
+  },
+  {
+    "id": "modern-cartoon",
+    "hint": "modern cartoon illustration, clean vector shapes, soft shading",
+    "prompt": "a young woman with a brown ponytail in a black cropped hoodie with a white letter A, sitting on a desk in an empty classroom, holding a vape pen with a puff of vapour, chalkboard behind her"
+  },
+  {
+    "id": "disney",
+    "hint": "classic animated film style, expressive eyes, soft cinematic lighting, painterly backgrounds",
+    "prompt": "a cheerful animated storybook girl with dark hair holding a smartphone in a sunlit room, warm lamp glow, soft painterly lighting, wholesome family animation"
+  },
+  {
+    "id": "mythology",
+    "hint": "epic mythology illustration, heroic figures, marble and gold, dramatic god rays",
+    "prompt": "a heroic thunder god with golden hair in silver armour and white pleated robes raising a golden spear, round shield with a Medusa face, an owl perched on his shoulder, lightning storm and greek temple columns behind him, marble steps"
+  },
+  {
+    "id": "pixel-art",
+    "hint": "16-bit pixel art, crisp pixels, limited palette, retro video game scene",
+    "prompt": "a japanese pagoda temple on a hill with a long stone stairway leading up, red paper lanterns along the path, pink cherry blossom trees, small waterfall, misty mountains"
+  },
+  {
+    "id": "ghibli",
+    "hint": "hand-painted animated film background, lush nature, soft clouds, warm nostalgic light",
+    "prompt": "three cream-coloured mushrooms growing on a mossy stone pedestal with a golden ring leaning against them, pink cherry petals scattered over the stone, sunlight streaming through a window of an old room"
+  },
+  {
+    "id": "anime",
+    "hint": "modern anime illustration, cel shading, detailed eyes, dynamic composition",
+    "prompt": "a fantasy anime character wearing a luxurious purple kimono with golden floral patterns, hands raised showing golden rings, dark grey hakama trousers, stylish pose, studio lighting"
+  },
+  {
+    "id": "painting",
+    "hint": "expressive oil painting, visible brush strokes, rich texture, classical composition",
+    "prompt": "an elderly decorated general with white hair and moustache in a dark green uniform with gold epaulettes standing beside a map table with a glass of amber drink, tall window behind him showing marching soldiers and red flags in warm evening light"
+  },
+  {
+    "id": "dark-fantasy",
+    "hint": "dark fantasy digital painting, ominous atmosphere, glowing embers, gothic detail",
+    "prompt": "a giant one-eyed monster looming inside a dark cave above a greek warrior in a red cloak holding a torch, single glowing blue eye, jagged rocks and drifting smoke"
+  },
+  {
+    "id": "lego",
+    "hint": "LEGO minifigure scene, plastic bricks, studio lighting",
+    "prompt": "a LEGO minifigure with black hair and beard wearing a gold necklace, standing in a wooden boat full of gold coins, holding one golden coin up in the air, more coins floating around, sunny desert village with domed sand buildings behind"
+  },
+  {
+    "id": "polaroid",
+    "hint": "vintage polaroid photograph, soft grain, warm light leaks, instant film look",
+    "prompt": "close-up portrait of a woman with long dark wavy hair resting her hand under her chin, off-shoulder cream top, warm fairy lights glowing in the background at night"
+  },
+  {
+    "id": "realism",
+    "hint": "photorealistic photograph, 50mm lens, natural light, shallow depth of field",
+    "prompt": "a woman in a long orange pleated dress with a high slit standing beside a black luxury car at sunset, glass skyscraper skyline with a very tall spire tower behind, golden haze"
+  },
+  {
+    "id": "fantastic",
+    "hint": "fantastical surreal scene, glowing magical light, vivid colours, dreamlike detail",
+    "prompt": "a freediver in a black wetsuit floating between sunken ancient temple ruins underwater, arms spread wide, sun rays streaming down through deep blue water, stone arches and small fish"
+  }
+]

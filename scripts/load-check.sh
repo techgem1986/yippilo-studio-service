@@ -50,11 +50,6 @@ if [ -n "$PASSWORD" ]; then
     echo "Login failed (HTTP ${status_line}); set YIPPILO_BOOTSTRAP_ADMIN_PASSWORD in .env." >&2
     exit 1
   fi
-  workspaces="$(curl -fsS -b "$cookie_jar" "${BASE}/api/v1/workspaces")"
-  workspace_id="$(printf '%s' "$workspaces" | json_field items.0.id)"
-  if [ -z "$workspace_id" ]; then
-    workspace_id="$(printf '%s' "$workspaces" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
-  fi
 fi
 
 measure() {
@@ -63,7 +58,7 @@ measure() {
   for _ in $(seq 1 "$ITERATIONS"); do
     local args=(-s -o /dev/null -w '%{time_total}\n' -m 15)
     if [ "$auth" = "auth" ]; then
-      args+=(-b "$cookie_jar" -H "X-Workspace-Id: ${workspace_id}")
+      args+=(-b "$cookie_jar")
     fi
     samples+="$(curl "${args[@]}" "${BASE}${path}" || echo 15.0)"$'\n'
   done
@@ -79,10 +74,10 @@ measure() {
 echo "Latency baseline against ${BASE} (${ITERATIONS} samples per endpoint, local single-node stack):"
 measure "GET /actuator/health/readiness" "/actuator/health/readiness" public
 if [ -n "$PASSWORD" ]; then
-  measure "GET /api/v1/dashboard/summary" "/api/v1/dashboard/summary" auth
-  measure "GET /api/v1/videos" "/api/v1/videos" auth
-  measure "GET /api/v1/billing/transactions?size=50" "/api/v1/billing/transactions?size=50" auth
-  measure "GET /api/v1/media?size=20" "/api/v1/media?size=20" auth
+  measure "GET /api/v1/videos/library" "/api/v1/videos/library" auth
+  measure "GET /api/v1/series?mode=SERIES" "/api/v1/series?mode=SERIES" auth
+  measure "GET /api/v1/social/accounts" "/api/v1/social/accounts" auth
+  measure "GET /api/v1/journey/options" "/api/v1/journey/options" auth
 else
   echo "(authenticated endpoints skipped: no YIPPILO_BOOTSTRAP_ADMIN_PASSWORD in .env)"
 fi

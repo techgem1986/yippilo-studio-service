@@ -12,13 +12,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
-import java.util.UUID;
 
 /**
- * Seeds the built-in provider catalog into one workspace (FR-AI-001, FR-WS-004). Provider rows are
- * workspace-owned, so the catalog is provisioned when a workspace is created and topped up at
- * startup. Only static, public endpoints are seeded; custom OpenAI-compatible endpoints are
- * registered by a workspace admin.
+ * Seeds the built-in provider catalog into the platform-wide registry (FR-AI-001). Provider rows
+ * are global after the workspace removal, so the catalog is topped up once at startup. Only static,
+ * public endpoints are seeded; custom OpenAI-compatible endpoints are registered by an
+ * administrator.
  */
 public final class ProviderCatalogSeeder {
 
@@ -39,18 +38,15 @@ public final class ProviderCatalogSeeder {
   }
 
   /**
-   * Inserts the built-in catalog entries that this workspace does not have yet (idempotent).
+   * Inserts the built-in catalog entries the platform registry does not have yet (idempotent).
    *
    * @return the number of inserted rows
    */
-  public int seedForWorkspace(UUID workspaceId) {
+  public int seedCatalog() {
     int inserted = 0;
     Instant now = clock.instant();
     for (ProviderAdapter adapter : adapterRegistry.all()) {
-      if (adapter.customEndpoint()
-          || providerRepository.existsByCode(workspaceId, adapter.providerCode())
-          || providerRepository.existsRemoval(workspaceId, adapter.providerCode())) {
-        // Built-in codes a workspace removed stay removed until they are re-registered.
+      if (adapter.customEndpoint() || providerRepository.existsByCode(adapter.providerCode())) {
         continue;
       }
       List<Capability> capabilities =
@@ -64,7 +60,6 @@ public final class ProviderCatalogSeeder {
         Provider provider =
             new Provider(
                 idGenerator.nextId(),
-                workspaceId,
                 adapter.providerCode(),
                 adapter.displayName(),
                 adapter.vendor(),

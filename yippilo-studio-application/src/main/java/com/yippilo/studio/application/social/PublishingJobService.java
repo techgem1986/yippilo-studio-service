@@ -19,7 +19,6 @@ import com.yippilo.studio.application.social.port.SocialPublishingProvider.Socia
 import com.yippilo.studio.application.social.port.SocialPublishingProvider.UploadSession;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.application.video.port.VideoRenderRepository;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.shared.PageResult;
 import com.yippilo.studio.domain.social.ApprovalStatus;
 import com.yippilo.studio.domain.social.PublishingAttempt;
@@ -70,7 +69,6 @@ public final class PublishingJobService {
   private final SocialAccountService accountService;
   private final MediaDeliveryService mediaDeliveryService;
   private final List<SocialPublishingProvider> publishingProviders;
-  private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -86,7 +84,6 @@ public final class PublishingJobService {
       SocialAccountService accountService,
       MediaDeliveryService mediaDeliveryService,
       List<SocialPublishingProvider> publishingProviders,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -100,7 +97,6 @@ public final class PublishingJobService {
     this.accountService = accountService;
     this.mediaDeliveryService = mediaDeliveryService;
     this.publishingProviders = publishingProviders;
-    this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
@@ -108,8 +104,8 @@ public final class PublishingJobService {
   }
 
   public PageResult<PublishingJob> list(
-      UUID actorUserId, UUID workspaceId, String status, int page, int size) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, String status, int page, int size) {
+    SocialAccess.requireOwner(userId, actorUserId);
     String normalized = null;
     if (status != null && !status.isBlank()) {
       try {
@@ -121,18 +117,18 @@ public final class PublishingJobService {
             "status must be DRAFT, SCHEDULED, APPROVAL_REQUIRED, PUBLISHING, PUBLISHED, FAILED or CANCELLED.");
       }
     }
-    return jobRepository.listByWorkspace(
-        workspaceId, normalized, Math.max(0, page), Math.min(Math.max(1, size), 200));
+    return jobRepository.listByUser(
+        userId, normalized, Math.max(0, page), Math.min(Math.max(1, size), 200));
   }
 
-  public PublishingJob get(UUID actorUserId, UUID workspaceId, UUID jobId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    return SocialAccess.requireJob(jobRepository, workspaceId, jobId);
+  public PublishingJob get(UUID actorUserId, UUID userId, UUID jobId) {
+    SocialAccess.requireOwner(userId, actorUserId);
+    return SocialAccess.requireJob(jobRepository, userId, jobId);
   }
 
-  public List<PublishingAttempt> attempts(UUID actorUserId, UUID workspaceId, UUID jobId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    SocialAccess.requireJob(jobRepository, workspaceId, jobId);
+  public List<PublishingAttempt> attempts(UUID actorUserId, UUID userId, UUID jobId) {
+    SocialAccess.requireOwner(userId, actorUserId);
+    SocialAccess.requireJob(jobRepository, userId, jobId);
     return attemptRepository.listByJob(jobId);
   }
 
@@ -142,9 +138,8 @@ public final class PublishingJobService {
    * (FR-AUTO-010); applies the approval gate (APPROVAL_REQUIRED + PENDING vs SCHEDULED +
    * NOT_REQUIRED); idempotency key replays the stored job.
    */
-  public PublishingJob create(
-      UUID actorUserId, UUID workspaceId, CreatePublishingJobCommand command) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public PublishingJob create(UUID actorUserId, UUID userId, CreatePublishingJobCommand command) {
+    SocialAccess.requireOwner(userId, actorUserId);
     if (command.videoProjectId() == null || command.socialAccountId() == null) {
       throw ApplicationException.validation(
           "INVALID_PUBLISHING_JOB", "videoProjectId and socialAccountId are required.");
@@ -153,11 +148,11 @@ public final class PublishingJobService {
       throw ApplicationException.validation("INVALID_SCHEDULE", "scheduledAt is required.");
     }
     SocialAccount account =
-        SocialAccess.requireAccount(accountRepository, workspaceId, command.socialAccountId());
+        SocialAccess.requireAccount(accountRepository, userId, command.socialAccountId());
     VideoProject project =
         projectRepository
             .findById(command.videoProjectId())
-            .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+            .filter(candidate -> candidate.userId().equals(userId))
             .orElseThrow(() ->
                 ApplicationException.notFound(
                     "VIDEO_PROJECT_NOT_FOUND", "Video project not found."));
@@ -227,7 +222,7 @@ public final class PublishingJobService {
         job =
             new PublishingJob(
                 jobId,
-                workspaceId,
+                userId,
                 project.id(),
                 account.id(),
                 platform,
@@ -251,7 +246,7 @@ public final class PublishingJobService {
       jobRepository.insert(job);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "PUBLISHING_JOB_CREATED",
               "publishing_job",
@@ -268,10 +263,10 @@ public final class PublishingJobService {
    * Approves an APPROVAL_REQUIRED job: status SCHEDULED, approval APPROVED. Rejects any other state
    * with a conflict so approval cannot bypass the lifecycle.
    */
-  public PublishingJob approve(UUID actorUserId, UUID workspaceId, UUID jobId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public PublishingJob approve(UUID actorUserId, UUID userId, UUID jobId) {
+    SocialAccess.requireOwner(userId, actorUserId);
     return transition(
-        workspaceId,
+        userId,
         actorUserId,
         jobId,
         "PUBLISHING_JOB_APPROVED",
@@ -291,10 +286,10 @@ public final class PublishingJobService {
   }
 
   /** Rejects a pending approval job: approval REJECTED and the job is cancelled. */
-  public PublishingJob reject(UUID actorUserId, UUID workspaceId, UUID jobId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public PublishingJob reject(UUID actorUserId, UUID userId, UUID jobId) {
+    SocialAccess.requireOwner(userId, actorUserId);
     return transition(
-        workspaceId,
+        userId,
         actorUserId,
         jobId,
         "PUBLISHING_JOB_REJECTED",
@@ -314,10 +309,10 @@ public final class PublishingJobService {
   /**
    * Cancels a DRAFT/SCHEDULED/APPROVAL_REQUIRED job; published/publishing jobs cannot be cancelled.
    */
-  public PublishingJob cancel(UUID actorUserId, UUID workspaceId, UUID jobId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public PublishingJob cancel(UUID actorUserId, UUID userId, UUID jobId) {
+    SocialAccess.requireOwner(userId, actorUserId);
     return transition(
-        workspaceId,
+        userId,
         actorUserId,
         jobId,
         "PUBLISHING_JOB_CANCELLED",
@@ -333,13 +328,13 @@ public final class PublishingJobService {
 
   /** Reschedules a SCHEDULED/APPROVAL_REQUIRED job; rejects past/too-near schedules. */
   public PublishingJob reschedule(
-      UUID actorUserId, UUID workspaceId, UUID jobId, Instant newScheduledAt) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, UUID jobId, Instant newScheduledAt) {
+    SocialAccess.requireOwner(userId, actorUserId);
     if (newScheduledAt == null) {
       throw ApplicationException.validation("INVALID_SCHEDULE", "scheduledAt is required.");
     }
     return transition(
-        workspaceId,
+        userId,
         actorUserId,
         jobId,
         "PUBLISHING_JOB_RESCHEDULED",
@@ -360,26 +355,26 @@ public final class PublishingJobService {
    * external post id, so a completed remote post is never re-uploaded; otherwise re-arms the job as
    * SCHEDULED for the next publish run. Transient attempts increment retryCount.
    */
-  public PublishingJob retry(UUID actorUserId, UUID workspaceId, UUID jobId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    PublishingJob job = SocialAccess.requireJob(jobRepository, workspaceId, jobId);
+  public PublishingJob retry(UUID actorUserId, UUID userId, UUID jobId) {
+    SocialAccess.requireOwner(userId, actorUserId);
+    PublishingJob job = SocialAccess.requireJob(jobRepository, userId, jobId);
     if (job.status() != PublishingStatus.FAILED) {
       throw ApplicationException.conflict(
           "PUBLISHING_JOB_NOT_RETRYABLE", "Only a failed publishing job can be retried.");
     }
     SocialAccount account =
-        SocialAccess.requireAccount(accountRepository, workspaceId, job.socialAccountId());
+        SocialAccess.requireAccount(accountRepository, userId, job.socialAccountId());
     SocialAccount usable = accountService.ensureUsable(account);
     if (job.externalPostId() != null && !job.externalPostId().isBlank()) {
       // The remote post already exists: mark published instead of re-sending the upload.
       return transition(
-          workspaceId,
+          userId,
           actorUserId,
           jobId,
           "PUBLISHING_JOB_RECONCILED",
           current -> current.published(job.externalPostId(), clock.instant()));
     }
-    ensurePublishable(requireProject(workspaceId, job.videoProjectId()));
+    ensurePublishable(requireProject(userId, job.videoProjectId()));
     SocialPublishingProvider provider = providerFor(usable.platform());
     Optional<UploadSession> session = findOpenSession(job);
     if (session.isPresent()) {
@@ -387,7 +382,7 @@ public final class PublishingJobService {
           checkRemote(provider, usable, session.get(), null);
       if (remote.isPresent() && "COMPLETED".equalsIgnoreCase(remote.get().state())) {
         return transition(
-            workspaceId,
+            userId,
             actorUserId,
             jobId,
             "PUBLISHING_JOB_RECONCILED",
@@ -395,7 +390,7 @@ public final class PublishingJobService {
       }
     }
     return transition(
-        workspaceId,
+        userId,
         actorUserId,
         jobId,
         "PUBLISHING_JOB_RETRIED",
@@ -404,7 +399,7 @@ public final class PublishingJobService {
           PublishingJob reset =
               new PublishingJob(
                   current.id(),
-                  current.workspaceId(),
+                  current.userId(),
                   current.videoProjectId(),
                   current.socialAccountId(),
                   current.platform(),
@@ -487,7 +482,7 @@ public final class PublishingJobService {
                   ApplicationException.notFound(
                       "SOCIAL_ACCOUNT_NOT_FOUND", "Social account not found."));
       SocialAccount usable = accountService.ensureUsable(account);
-      VideoProject project = requireProject(claimed.workspaceId(), claimed.videoProjectId());
+      VideoProject project = requireProject(claimed.userId(), claimed.videoProjectId());
       VideoRender render = ensurePublishable(project);
       String token = accountService.accessToken(usable);
       SocialPublishingProvider provider = providerFor(usable.platform());
@@ -501,7 +496,7 @@ public final class PublishingJobService {
       provider.validateMetadata(metadata);
       delivered =
           mediaDeliveryService.deliverReachable(
-              claimed.workspaceId(), render.outputObjectKey(), "video/mp4");
+              claimed.userId(), render.outputObjectKey(), "video/mp4", claimed.platform());
       MediaUrl mediaUrl =
           new MediaUrl(
               delivered.url(),
@@ -515,7 +510,7 @@ public final class PublishingJobService {
       PublishResult result = provider.upload(credentials, session, metadata, mediaUrl);
       PublishingJob published =
           transition(
-              claimed.workspaceId(),
+              claimed.userId(),
               claimed.createdBy(),
               jobId,
               "PUBLISHING_JOB_PUBLISHED",
@@ -565,7 +560,7 @@ public final class PublishingJobService {
   }
 
   private PublishingJob transition(
-      UUID workspaceId,
+      UUID userId,
       UUID actorUserId,
       UUID jobId,
       String action,
@@ -575,7 +570,7 @@ public final class PublishingJobService {
       PublishingJob locked =
           jobRepository
               .findByIdForUpdate(jobId)
-              .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+              .filter(candidate -> candidate.userId().equals(userId))
               .orElseThrow(() ->
                   ApplicationException.notFound(
                       "PUBLISHING_JOB_NOT_FOUND", "Publishing job not found."));
@@ -583,7 +578,7 @@ public final class PublishingJobService {
       jobRepository.update(updated);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               action,
               "publishing_job",
@@ -605,7 +600,7 @@ public final class PublishingJobService {
     String finalReason = bounded;
     PublishingJob failed =
         transition(
-            claimed.workspaceId(),
+            claimed.userId(),
             claimed.createdBy(),
             claimed.id(),
             "PUBLISHING_JOB_FAILED",
@@ -624,10 +619,10 @@ public final class PublishingJobService {
                 "No publishing adapter is configured for " + platform.wire() + "."));
   }
 
-  private VideoProject requireProject(UUID workspaceId, UUID projectId) {
+  private VideoProject requireProject(UUID userId, UUID projectId) {
     return projectRepository
         .findById(projectId)
-        .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+        .filter(candidate -> candidate.userId().equals(userId))
         .orElseThrow(() ->
             ApplicationException.notFound("VIDEO_PROJECT_NOT_FOUND", "Video project not found."));
   }

@@ -52,14 +52,14 @@ public class RenderJobConsumer {
     if (message.jobId() == null
         || message.renderId() == null
         || message.projectId() == null
-        || message.workspaceId() == null) {
+        || message.userId() == null) {
       log.warn("Ignoring render job message with missing identifiers");
       return;
     }
     try {
       concurrencyLimiter.run(() ->
           renderExecutor.execute(
-              message.jobId(), message.renderId(), message.projectId(), message.workspaceId()));
+              message.jobId(), message.renderId(), message.projectId(), message.userId()));
     } catch (RuntimeException exception) {
       log.error(
           "Unexpected error while executing render {} for job {}",

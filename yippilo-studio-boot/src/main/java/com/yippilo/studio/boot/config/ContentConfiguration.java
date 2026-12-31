@@ -1,5 +1,6 @@
 package com.yippilo.studio.boot.config;
 
+import com.yippilo.studio.application.content.JourneyVoicePreviewService;
 import com.yippilo.studio.application.content.PromptTemplateService;
 import com.yippilo.studio.application.content.ScriptService;
 import com.yippilo.studio.application.content.SeriesService;
@@ -13,11 +14,10 @@ import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.application.jobs.port.BackgroundJobRepository;
 import com.yippilo.studio.application.jobs.port.GenerationJobPublisher;
 import com.yippilo.studio.application.provider.ProviderInvocationService;
+import com.yippilo.studio.application.provider.ProviderLimits;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
-import com.yippilo.studio.application.workspace.port.ProjectRepository;
 import com.yippilo.studio.worker.concurrency.ConcurrencyLimiter;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
@@ -29,6 +29,12 @@ import org.springframework.context.annotation.Configuration;
 public class ContentConfiguration {
 
   @Bean
+  public JourneyVoicePreviewService journeyVoicePreviewService(
+      ProviderInvocationService providerInvocationService) {
+    return new JourneyVoicePreviewService(providerInvocationService);
+  }
+
+  @Bean
   public JobService jobService(
       BackgroundJobRepository backgroundJobRepository, IdGenerator idGenerator, Clock clock) {
     return new JobService(backgroundJobRepository, idGenerator, clock);
@@ -37,34 +43,24 @@ public class ContentConfiguration {
   @Bean
   public PromptTemplateService promptTemplateService(
       PromptTemplateRepository promptTemplateRepository,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
       Clock clock) {
     return new PromptTemplateService(
-        promptTemplateRepository, workspaceService, auditPort, transactions, idGenerator, clock);
+        promptTemplateRepository, auditPort, transactions, idGenerator, clock);
   }
 
   @Bean
   public SeriesService seriesService(
       ContentSeriesRepository contentSeriesRepository,
       NicheRepository nicheRepository,
-      ProjectRepository projectRepository,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
       Clock clock) {
     return new SeriesService(
-        contentSeriesRepository,
-        nicheRepository,
-        projectRepository,
-        workspaceService,
-        auditPort,
-        transactions,
-        idGenerator,
-        clock);
+        contentSeriesRepository, nicheRepository, auditPort, transactions, idGenerator, clock);
   }
 
   @Bean(name = "generationConcurrencyLimiter")
@@ -79,9 +75,9 @@ public class ContentConfiguration {
       ContentSeriesRepository contentSeriesRepository,
       PromptTemplateService promptTemplateService,
       ProviderInvocationService providerInvocationService,
+      ProviderLimits providerLimits,
       JobService jobService,
       GenerationJobPublisher generationJobPublisher,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -91,9 +87,9 @@ public class ContentConfiguration {
         contentSeriesRepository,
         promptTemplateService,
         providerInvocationService,
+        providerLimits,
         jobService,
         generationJobPublisher,
-        workspaceService,
         auditPort,
         transactions,
         idGenerator,
@@ -107,9 +103,9 @@ public class ContentConfiguration {
       ContentSeriesRepository contentSeriesRepository,
       PromptTemplateService promptTemplateService,
       ProviderInvocationService providerInvocationService,
+      ProviderLimits providerLimits,
       JobService jobService,
       GenerationJobPublisher generationJobPublisher,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -120,9 +116,9 @@ public class ContentConfiguration {
         contentSeriesRepository,
         promptTemplateService,
         providerInvocationService,
+        providerLimits,
         jobService,
         generationJobPublisher,
-        workspaceService,
         auditPort,
         transactions,
         idGenerator,

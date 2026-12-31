@@ -142,7 +142,7 @@ class MediaAssetTest {
                 UUID.randomUUID(),
                 assetId,
                 1,
-                "workspaces/ws/media/asset/v1/file.png",
+                "users/ws/media/asset/v1/file.png",
                 "image/png",
                 10,
                 "not-a-checksum",

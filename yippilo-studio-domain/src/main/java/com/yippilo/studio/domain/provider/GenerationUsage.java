@@ -12,7 +12,7 @@ import java.util.UUID;
  */
 public record GenerationUsage(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID credentialId,
     UUID providerId,
     UUID modelId,
@@ -36,7 +36,7 @@ public record GenerationUsage(
 
   public GenerationUsage {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(providerId, "providerId");
     Objects.requireNonNull(task, "task");
     Objects.requireNonNull(billingMode, "billingMode");

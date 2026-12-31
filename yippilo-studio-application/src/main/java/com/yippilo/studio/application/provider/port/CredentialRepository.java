@@ -7,9 +7,9 @@ import java.util.UUID;
 
 public interface CredentialRepository {
 
-  List<ProviderCredential> listByWorkspace(UUID workspaceId);
+  List<ProviderCredential> listAll();
 
-  List<ProviderCredential> listByWorkspaceAndProvider(UUID workspaceId, UUID providerId);
+  List<ProviderCredential> listByProvider(UUID providerId);
 
   Optional<ProviderCredential> findById(UUID id);
 
@@ -36,5 +36,12 @@ public interface CredentialRepository {
 
   boolean deleteById(UUID id);
 
-  int deleteByWorkspaceAndProvider(UUID workspaceId, UUID providerId);
+  int deleteByProvider(UUID providerId);
+
+  /**
+   * Rewrites a credential whose ciphertext was bound to a legacy AAD scope to the platform scope.
+   * Only rows that still carry a legacy scope are updated; returns true when the row changed.
+   */
+  boolean migrateAadScope(
+      UUID id, byte[] encryptedSecret, String newKeyVersion, java.time.Instant now);
 }

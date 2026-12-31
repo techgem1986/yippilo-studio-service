@@ -6,10 +6,6 @@ RUN npm install -g pnpm@12.30.1
 COPY yippilo-studio-ui/package.json yippilo-studio-ui/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY yippilo-studio-ui/ ./
-ARG VITE_API_MODE=http
-ENV VITE_API_MODE=${VITE_API_MODE}
-# Vite reads client env from .env files; materialise the selected transport mode for the build.
-RUN printf 'VITE_API_MODE=%s\n' "$VITE_API_MODE" > .env.production
 RUN pnpm build
 
 FROM nginx:stable-alpine AS runtime

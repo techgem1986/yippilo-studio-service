@@ -12,7 +12,7 @@ import java.util.UUID;
  */
 public record SpendReservation(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID credentialId,
     UUID providerId,
     UUID modelId,
@@ -28,7 +28,7 @@ public record SpendReservation(
 
   public SpendReservation {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(credentialId, "credentialId");
     Objects.requireNonNull(providerId, "providerId");
     Objects.requireNonNull(task, "task");
@@ -49,7 +49,7 @@ public record SpendReservation(
     }
     return new SpendReservation(
         id,
-        workspaceId,
+        userId,
         credentialId,
         providerId,
         modelId,
@@ -67,7 +67,7 @@ public record SpendReservation(
   public SpendReservation released(Instant now) {
     return new SpendReservation(
         id,
-        workspaceId,
+        userId,
         credentialId,
         providerId,
         modelId,

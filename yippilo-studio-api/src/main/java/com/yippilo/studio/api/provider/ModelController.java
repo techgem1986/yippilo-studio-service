@@ -6,8 +6,8 @@ import static com.yippilo.studio.api.provider.ProviderDtos.TaskMappingRequest;
 import static com.yippilo.studio.api.provider.ProviderDtos.TaskMappingResponse;
 import static com.yippilo.studio.api.provider.ProviderDtos.ToggleRequest;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.provider.ModelRoutingService;
 import com.yippilo.studio.application.provider.ModelRoutingService.TaskMappingCommand;
 import io.swagger.v3.oas.annotations.Operation;
@@ -32,20 +32,20 @@ import org.springframework.web.bind.annotation.RestController;
 public class ModelController {
 
   private final ModelRoutingService routingService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
-  public ModelController(
-      ModelRoutingService routingService, WorkspaceContextResolver contextResolver) {
+  public ModelController(ModelRoutingService routingService, UserContextResolver contextResolver) {
     this.routingService = routingService;
     this.contextResolver = contextResolver;
   }
 
   @GetMapping
-  @Operation(summary = "List provider models discovered in the workspace")
+  @Operation(summary = "List provider models discovered in the user")
   public List<ProviderModelResponse> list(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return routingService.listModels(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    return routingService.listModels(context.userId(), context.userId()).stream()
         .map(ProviderModelResponse::from)
         .toList();
   }
@@ -57,10 +57,10 @@ public class ModelController {
       @Valid @RequestBody ToggleRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     return ProviderModelResponse.from(
-        routingService.setModelEnabled(
-            context.userId(), context.workspaceId(), id, body.enabled()));
+        routingService.setModelEnabled(context.userId(), context.userId(), id, body.enabled()));
   }
 
   @PutMapping("/{id}/capabilities")
@@ -71,7 +71,8 @@ public class ModelController {
       @Valid @RequestBody CapabilitiesRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     java.util.List<com.yippilo.studio.domain.provider.Capability> capabilities =
         new java.util.ArrayList<>();
     for (String raw : body.capabilities()) {
@@ -85,16 +86,16 @@ public class ModelController {
       }
     }
     return ProviderModelResponse.from(
-        routingService.setModelCapabilities(
-            context.userId(), context.workspaceId(), id, capabilities));
+        routingService.setModelCapabilities(context.userId(), context.userId(), id, capabilities));
   }
 
   @GetMapping("/task-mapping")
   @Operation(summary = "Task-to-model routing with explicit fallback, timeout and retry policies")
   public List<TaskMappingResponse> listTaskMappings(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return routingService.listMappings(context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    return routingService.listMappings(context.userId()).stream()
         .map(TaskMappingResponse::from)
         .toList();
   }
@@ -105,11 +106,12 @@ public class ModelController {
       @Valid @RequestBody TaskMappingRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     return TaskMappingResponse.from(
         routingService.updateMapping(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             new TaskMappingCommand(
                 body.task(),
                 body.modelId(),

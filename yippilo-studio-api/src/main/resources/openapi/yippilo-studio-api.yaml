@@ -168,181 +168,20 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/User' }
         '400': { $ref: '#/components/responses/Problem' }
-
-  /api/v1/workspaces:
-    get:
-      tags: [Workspaces]
-      summary: List workspaces the current user belongs to (FR-WS-001)
-      parameters:
-        - { $ref: '#/components/parameters/Page' }
-        - { $ref: '#/components/parameters/Size' }
-      responses:
-        '200':
-          description: Page of workspaces
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/WorkspacePage' }
-        '401': { $ref: '#/components/responses/Problem' }
-    post:
-      tags: [Workspaces]
-      summary: Create a workspace (FR-WS-001)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/CreateWorkspaceRequest' }
-      responses:
-        '201':
-          description: Created workspace
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Workspace' }
-        '400': { $ref: '#/components/responses/Problem' }
-  /api/v1/workspaces/{id}:
-    parameters:
-      - { $ref: '#/components/parameters/Id' }
-    get:
-      tags: [Workspaces]
-      summary: Workspace details (workspace isolation enforced; FR-WS-004)
-      responses:
-        '200':
-          description: Workspace
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Workspace' }
-        '403': { $ref: '#/components/responses/Problem' }
-        '404': { $ref: '#/components/responses/Problem' }
-    put:
-      tags: [Workspaces]
-      summary: Update workspace settings
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/UpdateWorkspaceRequest' }
-      responses:
-        '200':
-          description: Updated workspace
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Workspace' }
-        '400': { $ref: '#/components/responses/Problem' }
-        '403': { $ref: '#/components/responses/Problem' }
     delete:
-      tags: [Workspaces]
-      summary: Permanently delete a workspace (requires confirmName; FR-WS-005)
-      parameters:
-        - name: confirmName
-          in: query
-          required: true
-          schema: { type: string }
+      tags: [Auth]
+      summary: Permanently delete the acting account and all of its content (password + DELETE confirmation)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeleteAccountRequest' }
       responses:
-        '204': { description: Deleted with storage/token/job cleanup }
+        '204': { description: Account deleted }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
-  /api/v1/workspaces/{id}/members:
-    parameters:
-      - { $ref: '#/components/parameters/Id' }
-    get:
-      tags: [Workspaces]
-      summary: List workspace members and roles (FR-WS-003)
-      responses:
-        '200':
-          description: Members
-          content:
-            application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/WorkspaceMember' }
-    post:
-      tags: [Workspaces]
-      summary: Add a member or change a role (ADMIN only)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/UpsertMemberRequest' }
-      responses:
-        '200':
-          description: Member
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/WorkspaceMember' }
-        '403': { $ref: '#/components/responses/Problem' }
-  /api/v1/workspaces/{id}/projects:
-    parameters:
-      - { $ref: '#/components/parameters/Id' }
-    get:
-      tags: [Workspaces]
-      summary: List projects in a workspace (FR-WS-002)
-      responses:
-        '200':
-          description: Projects
-          content:
-            application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/Project' }
-    post:
-      tags: [Workspaces]
-      summary: Create a project (FR-WS-002)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/CreateProjectRequest' }
-      responses:
-        '201':
-          description: Created project
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Project' }
-  /api/v1/projects/{id}:
-    parameters:
-      - { $ref: '#/components/parameters/Id' }
-    get:
-      tags: [Workspaces]
-      summary: Project details
-      responses:
-        '200':
-          description: Project
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Project' }
-        '404': { $ref: '#/components/responses/Problem' }
-    put:
-      tags: [Workspaces]
-      summary: Rename a project
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RenameRequest' }
-      responses:
-        '200':
-          description: Updated project
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Project' }
-    delete:
-      tags: [Workspaces]
-      summary: Delete a project (requires confirmName)
-      parameters:
-        - { name: confirmName, in: query, required: true, schema: { type: string } }
-      responses:
-        '204': { description: Deleted }
-  /api/v1/workspaces/{id}/export:
-    post:
-      tags: [Workspaces]
-      summary: Export workspace data as portable JSON (FR-WS-005)
-      parameters:
-        - { $ref: '#/components/parameters/Id' }
-      responses:
-        '200':
-          description: Export document
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/WorkspaceExport' }
-        '403': { $ref: '#/components/responses/Problem' }
+
   /api/v1/providers:
     get:
       tags: [Providers]
@@ -543,10 +382,48 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/NicheRequest' } } } }
       responses:
         '201': { description: Created niche, content: { application/json: { schema: { $ref: '#/components/schemas/Niche' } } } }
+  /api/v1/journey/options:
+    get:
+      tags: [Content]
+      summary: Predefined presets for the guided create-a-video journey (niches, languages, voices, music, art styles, caption styles, effects, durations)
+      responses:
+        '200': { description: Journey presets, content: { application/json: { schema: { $ref: '#/components/schemas/JourneyOptions' } } } }
+  /api/v1/journey/voices/{voiceId}/preview:
+    parameters:
+      - { name: voiceId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Content]
+      summary: Generate a short voice sample with the workspace's speech provider (real voice id and narration language)
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/VoicePreviewRequest' } } } }
+      responses:
+        '200': { description: Audio sample, content: { audio/mpeg: { schema: { type: string, format: binary } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /api/v1/journey/music/{trackId}/preview:
+    parameters:
+      - { name: trackId, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Content]
+      summary: Bundled background-music loop for a journey preset (the same track the video renders with)
+      responses:
+        '200': { description: Music loop, content: { audio/mpeg: { schema: { type: string, format: binary } } } }
+        '404': { $ref: '#/components/responses/Problem' }
+  /api/v1/journey/art-styles/{styleId}/preview:
+    parameters:
+      - { name: styleId, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Content]
+      summary: Bundled preview thumbnail for an art style preset (rendered in that style)
+      responses:
+        '200': { description: Style preview image, content: { image/jpeg: { schema: { type: string, format: binary } } } }
+        '404': { $ref: '#/components/responses/Problem' }
   /api/v1/series:
     get:
       tags: [Content]
-      summary: List content series in the active workspace (FR-CONT-001)
+      summary: List content series for the acting account (SERIES default; ONE_TIME|ALL optional)
+      parameters:
+        - { name: mode, in: query, schema: { type: string, enum: [SERIES, ONE_TIME, ALL], default: SERIES },
+            description: 'SERIES (default, scheduled series), ONE_TIME (hidden one-off runs) or ALL' }
       responses:
         '200': { description: Series, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Series' } } } } }
     post:
@@ -895,6 +772,13 @@ paths:
       summary: Configure direct public HTTPS, temporary signed hosting or hosted relay
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MediaDeliveryConfig' } } } }
       responses: { '200': { description: Updated mode, content: { application/json: { schema: { $ref: '#/components/schemas/MediaDeliveryConfig' } } } } }
+  /api/v1/public/media/{token}:
+    get:
+      tags: [Social]
+      summary: Public, token-gated relay serving a rendered video to a publishing platform (HOSTED_RELAY)
+      description: No session; the expiring signed token is the credential. Honours Range requests (206).
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: Video, content: { video/mp4: { schema: { type: string, format: binary } } } }, '206': { description: Partial content }, '404': { $ref: '#/components/responses/Problem' } }
   /api/v1/publishing/jobs:
     get:
       tags: [Publishing]
@@ -1094,7 +978,7 @@ paths:
   /api/v1/activity:
     get:
       tags: [System]
-      summary: Recent workspace activity feed
+      summary: Recent account activity feed
       responses: { '200': { description: Activity, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ActivityEvent' } } } } } }
   /api/v1/settings:
     get:
@@ -1116,6 +1000,54 @@ paths:
       tags: [Settings]
       summary: Reset seeded data (development/test profiles only; 404 in production profiles)
       responses: { '204': { description: Reset }, '403': { $ref: '#/components/responses/Problem' } }
+  /api/v1/videos/library:
+    get:
+      tags: [Videos]
+      summary: Video Library - generated and published videos with preview, account targets, failures and retry flags
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [DRAFT, GENERATING, RENDER_QUEUED, RENDERING, READY, FAILED] } }
+        - { name: platform, in: query, schema: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, minimum: 1, maximum: 200 } }
+      responses:
+        '200': { description: Library items, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/VideoLibraryItem' } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+  /api/v1/videos/{videoId}/publish-now:
+    parameters: [{ name: videoId, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [Videos]
+      summary: Publish a rendered video immediately to the selected accounts with generated caption, title and hashtags
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PublishNowRequest' } } } }
+      responses:
+        '200': { description: Per-account outcomes, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/PublishNowTarget' } } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+  /api/v1/admin/usage/overview:
+    get:
+      tags: [Admin]
+      summary: Platform usage overview across all accounts (ADMIN) - videos created vs published, total usage and spend, average cost per video, API-wise consumption
+      parameters:
+        - { name: range, in: query, schema: { type: string, enum: [LAST_24_HOURS, LAST_7_DAYS, LAST_30_DAYS, LAST_2_MONTHS], default: LAST_7_DAYS } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: bucket, in: query, schema: { type: string, enum: [HOUR, DAY, WEEK] } }
+      responses:
+        '200': { description: Usage overview, content: { application/json: { schema: { $ref: '#/components/schemas/AdminUsageOverview' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /api/v1/admin/settings:
+    get:
+      tags: [Settings]
+      summary: Admin runtime settings (alias of /api/v1/settings; ADMIN)
+      responses:
+        '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+        '403': { $ref: '#/components/responses/Problem' }
+    put:
+      tags: [Settings]
+      summary: Update runtime settings (no secrets; ADMIN)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+      responses:
+        '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+        '403': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
     sessionCookie: { type: apiKey, in: cookie, name: YIPPILO_SESSION }
@@ -1157,7 +1089,6 @@ components:
       properties:
         authenticated: { type: boolean }
         user: { $ref: '#/components/schemas/User' }
-        activeWorkspaceId: { type: string, format: uuid, nullable: true }
         csrfToken: { type: string }
         sessionExpiresAt: { type: string, format: date-time, nullable: true }
     LoginRequest:
@@ -1205,71 +1136,6 @@ components:
         emailVerified: { type: boolean }
         preferences: { type: object, additionalProperties: true }
         createdAt: { type: string, format: date-time }
-    Workspace:
-      type: object
-      properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
-        workspaceType: { type: string, enum: [LOCAL, TEAM] }
-        ownerId: { type: string, format: uuid }
-        timezone: { type: string }
-        currency: { type: string }
-        createdAt: { type: string, format: date-time }
-    WorkspacePage:
-      type: object
-      properties:
-        items: { type: array, items: { $ref: '#/components/schemas/Workspace' } }
-        page: { type: integer }
-        size: { type: integer }
-        totalElements: { type: integer, format: int64 }
-    CreateWorkspaceRequest:
-      type: object
-      required: [name]
-      properties:
-        name: { type: string, minLength: 1, maxLength: 120 }
-        workspaceType: { type: string, enum: [LOCAL, TEAM] }
-        timezone: { type: string }
-        currency: { type: string, minLength: 3, maxLength: 3 }
-    UpdateWorkspaceRequest:
-      type: object
-      properties:
-        name: { type: string, minLength: 1, maxLength: 120 }
-        timezone: { type: string }
-        currency: { type: string, minLength: 3, maxLength: 3 }
-    WorkspaceMember:
-      type: object
-      properties:
-        userId: { type: string, format: uuid }
-        email: { type: string, format: email }
-        displayName: { type: string }
-        role: { type: string, enum: [ADMIN, MEMBER] }
-        status: { type: string, enum: [ACTIVE, INVITED, DISABLED] }
-    UpsertMemberRequest:
-      type: object
-      required: [email, role]
-      properties: { email: { type: string, format: email }, role: { type: string, enum: [ADMIN, MEMBER] } }
-    Project:
-      type: object
-      properties:
-        id: { type: string, format: uuid }
-        workspaceId: { type: string, format: uuid }
-        name: { type: string }
-        createdAt: { type: string, format: date-time }
-    CreateProjectRequest:
-      type: object
-      required: [name]
-      properties: { name: { type: string, minLength: 1, maxLength: 120 } }
-    RenameRequest:
-      type: object
-      required: [name]
-      properties: { name: { type: string, minLength: 1, maxLength: 120 } }
-    WorkspaceExport:
-      type: object
-      properties:
-        formatVersion: { type: string }
-        exportedAt: { type: string, format: date-time }
-        workspace: { $ref: '#/components/schemas/Workspace' }
-        collections: { type: object, additionalProperties: true }
     KeyRotationResponse:
       type: object
       properties:
@@ -1348,7 +1214,6 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        workspaceId: { type: string, format: uuid }
         providerId: { type: string, format: uuid }
         credentialName: { type: string }
         billingMode: { type: string, enum: [BYOK, MANAGED] }
@@ -1413,12 +1278,26 @@ components:
       type: object
       required: [name]
       properties: { name: { type: string, minLength: 1, maxLength: 120 }, description: { type: string, maxLength: 2000 } }
+    VoicePreviewRequest:
+      type: object
+      properties: { language: { type: string, description: Studio language label or code (for example Spanish / es) } }
+    JourneyOptions:
+      type: object
+      properties:
+        niches: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, description: { type: string }, tone: { type: string }, audience: { type: string } } } }
+        languages: { type: array, items: { type: object, properties: { code: { type: string }, label: { type: string }, flag: { type: string }, speech: { type: string } } } }
+        voices: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, gender: { type: string, enum: [Male, Female] }, style: { type: string } } } }
+        musicPresets: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, description: { type: string } } } }
+        artStyles: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, promptHint: { type: string }, previewUrl: { type: string, description: 'Content-versioned thumbnail URL (?v=<crc32>); the endpoint is cacheable for 7 days, so a re-rendered preview gets a new URL' } } } }
+        captionStyles: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, wordByWord: { type: boolean } } } }
+        visualEffects: { type: array, items: { type: object, properties: { id: { type: string, enum: [GLITCH, ANIMATED_HOOK] }, name: { type: string }, description: { type: string } } } }
+        durations: { type: array, items: { type: object, properties: { id: { type: string }, label: { type: string }, targetSeconds: { type: integer } } } }
     Series:
       type: object
       properties:
         id: { type: string, format: uuid }
-        workspaceId: { type: string, format: uuid }
-        projectId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        mode: { type: string, enum: [SERIES, ONE_TIME] }
         name: { type: string }
         nicheId: { type: string, format: uuid }
         nicheName: { type: string }
@@ -1428,7 +1307,10 @@ components:
         targetDurationSeconds: { type: integer, minimum: 10, maximum: 3600 }
         aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }
         visualStyle: { type: string }
-        narrationVoice: { type: string }
+        narrationVoice: { type: string, description: "Studio voice preset id (for example zara) or a raw provider voice id" }
+        backgroundMusic: { type: array, items: { type: string }, description: 'Journey background-music preset ids' }
+        captionStyle: { type: string, description: 'Journey caption style preset id' }
+        visualEffects: { type: array, items: { type: string }, description: 'Journey visual effect ids (GLITCH, ANIMATED_HOOK)' }
         automationEnabled: { type: boolean }
         approvalMode: { type: string, enum: [FULLY_CONTROLLED, AI_WITH_REVIEW, REVIEW_BEFORE_PUBLISH, FULLY_AUTOMATED] }
         schedule: { type: object, additionalProperties: true }
@@ -1436,10 +1318,10 @@ components:
         createdAt: { type: string, format: date-time }
     CreateSeriesRequest:
       type: object
-      required: [projectId, name, nicheName, language, tone, audience, targetDurationSeconds, aspectRatio, visualStyle, approvalMode]
+      required: [nicheName, language, tone, audience, targetDurationSeconds, aspectRatio, visualStyle, approvalMode]
       properties:
-        projectId: { type: string, format: uuid }
-        name: { type: string, maxLength: 160 }
+        name: { type: string, maxLength: 160, description: 'Required for SERIES; auto-generated for ONE_TIME runs' }
+        mode: { type: string, enum: [SERIES, ONE_TIME], default: SERIES }
         nicheName: { type: string, maxLength: 120 }
         language: { type: string }
         tone: { type: string }
@@ -1447,7 +1329,10 @@ components:
         targetDurationSeconds: { type: integer, minimum: 10, maximum: 3600 }
         aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }
         visualStyle: { type: string }
-        narrationVoice: { type: string }
+        narrationVoice: { type: string, description: "Studio voice preset id (for example zara) or a raw provider voice id" }
+        backgroundMusic: { type: array, items: { type: string }, description: 'Journey background-music preset ids' }
+        captionStyle: { type: string, description: 'Journey caption style preset id' }
+        visualEffects: { type: array, items: { type: string }, description: 'Journey visual effect ids (GLITCH, ANIMATED_HOOK)' }
         approvalMode: { type: string, enum: [FULLY_CONTROLLED, AI_WITH_REVIEW, REVIEW_BEFORE_PUBLISH, FULLY_AUTOMATED] }
         schedule: { type: object, additionalProperties: true }
         budget: { type: object, additionalProperties: true }
@@ -1461,7 +1346,10 @@ components:
         targetDurationSeconds: { type: integer, minimum: 10, maximum: 3600 }
         aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }
         visualStyle: { type: string }
-        narrationVoice: { type: string }
+        narrationVoice: { type: string, description: "Studio voice preset id (for example zara) or a raw provider voice id" }
+        backgroundMusic: { type: array, items: { type: string } }
+        captionStyle: { type: string }
+        visualEffects: { type: array, items: { type: string } }
         automationEnabled: { type: boolean }
         approvalMode: { type: string }
         schedule: { type: object, additionalProperties: true }
@@ -1471,7 +1359,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         seriesId: { type: string, format: uuid }
-        workspaceId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
         title: { type: string }
         angle: { type: string }
         score: { type: integer, minimum: 0, maximum: 100 }
@@ -1488,7 +1376,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        workspaceId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
         seriesId: { type: string, format: uuid }
         topicId: { type: string, format: uuid }
         title: { type: string }
@@ -1536,7 +1424,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        workspaceId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
         kind: { type: string, enum: [IMAGE, VIDEO_CLIP, AUDIO, MUSIC, SUBTITLE] }
         label: { type: string }
         prompt: { type: string }
@@ -1590,7 +1478,7 @@ components:
       type: object
       properties:
         id: { type: string, format: uuid }
-        workspaceId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
         seriesId: { type: string, format: uuid, nullable: true }
         scriptId: { type: string, format: uuid, nullable: true }
         title: { type: string }
@@ -1604,6 +1492,7 @@ components:
         musicTrackId: { type: string, format: uuid, nullable: true }
         narrationTrackId: { type: string, format: uuid, nullable: true }
         subtitleStyle: { type: string, enum: [CAPTION_BLOCK, WORD_BY_WORD] }
+        captionStyle: { type: string, description: 'Journey caption style id (for example karaoke); empty keeps the subtitleStyle look' }
         brandWatermark: { type: boolean }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -1633,7 +1522,7 @@ components:
       properties: { scriptId: { type: string, format: uuid }, title: { type: string } }
     UpdateVideoRequest:
       type: object
-      properties: { title: { type: string }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string, enum: ['720p', '1080p'] }, fps: { type: integer, enum: [24, 30] }, subtitleStyle: { type: string }, brandWatermark: { type: boolean }, musicTrackId: { type: string, format: uuid, nullable: true }, clearMusicTrack: { type: boolean }, narrationTrackId: { type: string, format: uuid, nullable: true }, clearNarrationTrack: { type: boolean } }
+      properties: { title: { type: string }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string, enum: ['720p', '1080p'] }, fps: { type: integer, enum: [24, 30] }, subtitleStyle: { type: string }, captionStyle: { type: string, description: Journey caption style id; blank resets to the default look }, brandWatermark: { type: boolean }, musicTrackId: { type: string, format: uuid, nullable: true }, clearMusicTrack: { type: boolean }, narrationTrackId: { type: string, format: uuid, nullable: true }, clearNarrationTrack: { type: boolean } }
     AddSceneRequest:
       type: object
       required: [assetId]
@@ -1650,10 +1539,10 @@ components:
       properties: { quality: { type: string, enum: [DRAFT, STANDARD, HIGH], default: STANDARD }, idempotencyKey: { type: string } }
     RenderRecord:
       type: object
-      properties: { id: { type: string, format: uuid }, version: { type: integer }, status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED] }, manifestRevision: { type: integer }, quality: { type: string, enum: [DRAFT, STANDARD, HIGH] }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string }, durationSeconds: { type: number, nullable: true }, sizeBytes: { type: integer, format: int64, nullable: true }, sizeMb: { type: number, nullable: true }, format: { type: string }, fps: { type: integer }, renderer: { type: string, enum: [FFMPEG] }, jobId: { type: string, format: uuid, nullable: true }, retriedFromRenderId: { type: string, format: uuid, nullable: true }, outputAvailable: { type: boolean }, thumbnailAvailable: { type: boolean }, failedReason: { type: string, nullable: true }, startedAt: { type: string, format: date-time, nullable: true }, finishedAt: { type: string, format: date-time, nullable: true }, createdAt: { type: string, format: date-time } }
+      properties: { id: { type: string, format: uuid }, version: { type: integer }, status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED] }, manifestRevision: { type: integer }, quality: { type: string, enum: [DRAFT, STANDARD, HIGH] }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string }, durationSeconds: { type: number, nullable: true }, sizeBytes: { type: integer, format: int64, nullable: true }, sizeMb: { type: number, nullable: true }, format: { type: string }, fps: { type: integer }, renderer: { type: string, enum: [FFMPEG] }, jobId: { type: string, format: uuid, nullable: true }, retriedFromRenderId: { type: string, format: uuid, nullable: true }, outputAvailable: { type: boolean }, thumbnailAvailable: { type: boolean }, failedReason: { type: string, nullable: true }, startedAt: { type: string, format: date-time, nullable: true }, finishedAt: { type: string, format: date-time, nullable: true }, createdAt: { type: string, format: date-time }, qualityReport: { type: object, additionalProperties: true } }
     SocialAccount:
       type: object
-      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, externalAccountId: { type: string }, accountName: { type: string }, accountType: { type: string }, authorizationStatus: { type: string, enum: [CONNECTED, EXPIRED, PENDING, REVOKED] }, tokenExpiresAt: { type: string, format: date-time, nullable: true }, scopes: { type: array, items: { type: string } }, createdAt: { type: string, format: date-time } }
+      properties: { id: { type: string, format: uuid }, userId: { type: string, format: uuid }, platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, externalAccountId: { type: string }, accountName: { type: string }, accountType: { type: string }, authorizationStatus: { type: string, enum: [CONNECTED, EXPIRED, PENDING, REVOKED] }, tokenExpiresAt: { type: string, format: date-time, nullable: true }, scopes: { type: array, items: { type: string } }, createdAt: { type: string, format: date-time } }
     ConnectAccountRequest:
       type: object
       properties: { mode: { type: string, enum: [reconnect, new], default: reconnect }, accountName: { type: string } }
@@ -1675,7 +1564,7 @@ components:
       properties: { mode: { type: string, enum: [DIRECT_PUBLIC_HTTPS, TEMPORARY_SIGNED_HOSTING, HOSTED_RELAY] }, publicBaseUrl: { type: string, format: uri, nullable: true }, signedUrlTtlSeconds: { type: integer, minimum: 60, maximum: 86400 }, reachabilityVerifiedAt: { type: string, format: date-time, nullable: true } }
     PublishingJob:
       type: object
-      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, videoProjectId: { type: string, format: uuid }, socialAccountId: { type: string, format: uuid }, platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, scheduledAt: { type: string, format: date-time }, status: { type: string, enum: [DRAFT, SCHEDULED, APPROVAL_REQUIRED, PUBLISHING, PUBLISHED, FAILED, CANCELLED] }, approvalStatus: { type: string, enum: [PENDING, APPROVED, REJECTED, NOT_REQUIRED] }, externalPostId: { type: string, nullable: true }, retryCount: { type: integer }, lastError: { type: string, nullable: true }, caption: { type: string }, title: { type: string, nullable: true }, privacy: { type: string, nullable: true }, createdAt: { type: string, format: date-time } }
+      properties: { id: { type: string, format: uuid }, userId: { type: string, format: uuid }, videoProjectId: { type: string, format: uuid }, socialAccountId: { type: string, format: uuid }, platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, scheduledAt: { type: string, format: date-time }, status: { type: string, enum: [DRAFT, SCHEDULED, APPROVAL_REQUIRED, PUBLISHING, PUBLISHED, FAILED, CANCELLED] }, approvalStatus: { type: string, enum: [PENDING, APPROVED, REJECTED, NOT_REQUIRED] }, externalPostId: { type: string, nullable: true }, retryCount: { type: integer }, lastError: { type: string, nullable: true }, caption: { type: string }, title: { type: string, nullable: true }, privacy: { type: string, nullable: true }, createdAt: { type: string, format: date-time } }
     PublishingJobPage:
       type: object
       properties: { items: { type: array, items: { $ref: '#/components/schemas/PublishingJob' } }, page: { type: integer }, size: { type: integer }, totalElements: { type: integer, format: int64 } }
@@ -1689,11 +1578,11 @@ components:
       properties: { scheduledAt: { type: string, format: date-time } }
     AutomationConfig:
       type: object
-      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, seriesId: { type: string, format: uuid }, enabled: { type: boolean }, paused: { type: boolean }, frequency: { type: string, enum: [DAILY, WEEKLY] }, timeOfDay: { type: string }, daysOfWeek: { type: array, items: { type: integer } }, timezone: { type: string }, destinations: { type: array, items: { type: string } }, autoPublish: { type: boolean }, scriptApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, videoApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, publishingApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, budget: { type: object, additionalProperties: true }, nextRunAt: { type: string, format: date-time, nullable: true }, lastRunAt: { type: string, format: date-time, nullable: true }, pauseReason: { type: string, nullable: true }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
+      properties: { id: { type: string, format: uuid }, userId: { type: string, format: uuid }, seriesId: { type: string, format: uuid }, enabled: { type: boolean }, paused: { type: boolean }, frequency: { type: string, enum: [DAILY, WEEKLY] }, timeOfDay: { type: string }, daysOfWeek: { type: array, items: { type: integer } }, timezone: { type: string }, destinations: { type: array, items: { type: string } }, socialAccountIds: { type: array, items: { type: string, format: uuid } }, autoPublish: { type: boolean }, scriptApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, videoApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, publishingApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, budget: { type: object, additionalProperties: true }, nextRunAt: { type: string, format: date-time, nullable: true }, lastRunAt: { type: string, format: date-time, nullable: true }, pauseReason: { type: string, nullable: true }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
     AutomationConfigRequest:
       type: object
       required: [seriesId, frequency, timeOfDay, timezone]
-      properties: { seriesId: { type: string, format: uuid }, enabled: { type: boolean, default: true }, frequency: { type: string, enum: [DAILY, WEEKLY] }, timeOfDay: { type: string, pattern: '^\\d{2}:\\d{2}$' }, daysOfWeek: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }, timezone: { type: string }, destinations: { type: array, items: { type: string } }, autoPublish: { type: boolean }, scriptApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, videoApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, publishingApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, budget: { type: object, additionalProperties: true } }
+      properties: { seriesId: { type: string, format: uuid }, enabled: { type: boolean, default: true }, frequency: { type: string, enum: [DAILY, WEEKLY] }, timeOfDay: { type: string, pattern: '^\\d{2}:\\d{2}$' }, daysOfWeek: { type: array, items: { type: integer, minimum: 1, maximum: 7 } }, timezone: { type: string }, destinations: { type: array, items: { type: string } }, socialAccountIds: { type: array, items: { type: string, format: uuid } }, autoPublish: { type: boolean }, scriptApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, videoApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, publishingApproval: { type: string, enum: [MANUAL, AUTOMATIC] }, budget: { type: object, additionalProperties: true } }
     AutomationRun:
       type: object
       properties: { id: { type: string, format: uuid }, configId: { type: string, format: uuid }, seriesId: { type: string, format: uuid }, scheduledFor: { type: string, format: date-time }, startedAt: { type: string, format: date-time }, trigger: { type: string }, outcome: { type: string, enum: [RUNNING, SUCCEEDED, FAILED] }, stage: { type: string, enum: [TOPIC_GENERATION, SCRIPT_GENERATION, SCRIPT_APPROVAL, VIDEO_PROJECT, MEDIA_GENERATION, VIDEO_APPROVAL, RENDERING, PUBLISHING, COMPLETED] }, producedScriptId: { type: string, format: uuid, nullable: true }, producedVideoId: { type: string, format: uuid, nullable: true }, note: { type: string, nullable: true }, finishedAt: { type: string, format: date-time, nullable: true } }
@@ -1717,7 +1606,7 @@ components:
       properties: { id: { type: string, format: uuid }, providerId: { type: string, format: uuid }, modelId: { type: string, format: uuid }, task: { type: string }, billingMode: { type: string, enum: [BYOK, MANAGED] }, inputTokens: { type: integer, nullable: true }, outputTokens: { type: integer, nullable: true }, quantity: { type: number, nullable: true }, unit: { type: string, nullable: true }, estimatedCost: { type: number }, actualCost: { type: number, nullable: true }, costType: { type: string, enum: [ACTUAL, ESTIMATED] }, currency: { type: string }, createdAt: { type: string, format: date-time } }
     BillingAccount:
       type: object
-      properties: { id: { type: string, format: uuid }, workspaceId: { type: string, format: uuid }, ledger: { type: string, enum: [BYOK, MANAGED] }, currency: { type: string }, balance: { type: number }, createdAt: { type: string, format: date-time } }
+      properties: { id: { type: string, format: uuid }, userId: { type: string, format: uuid }, ledger: { type: string, enum: [BYOK, MANAGED] }, currency: { type: string }, balance: { type: number }, createdAt: { type: string, format: date-time } }
     CreditBalance:
       type: object
       properties: { managedCredits: { type: array, items: { type: object, properties: { currency: { type: string }, available: { type: number }, reserved: { type: number } } } }, gatewayConfigured: { type: boolean } }
@@ -1749,5 +1638,100 @@ components:
     ReasonRequest:
       type: object
       properties: { reason: { type: string, maxLength: 500 } }
-
-
+    DeleteAccountRequest:
+      type: object
+      required: [password, confirm]
+      properties:
+        password: { type: string, description: Current account password }
+        confirm: { type: string, enum: [DELETE], description: Must equal DELETE }
+    AdminUsageBreakdown:
+      type: object
+      properties:
+        key: { type: string }
+        label: { type: string }
+        calls: { type: integer }
+        inputTokens: { type: integer }
+        outputTokens: { type: integer }
+        estimatedCost: { type: number }
+        totalCost: { type: number }
+        sharePercent: { type: number }
+    AdminUsageTimePoint:
+      type: object
+      properties:
+        bucketStart: { type: string, format: date-time }
+        calls: { type: integer }
+        spend: { type: number }
+        videosCreated: { type: integer }
+        videosPublished: { type: integer }
+    AdminUsageOverview:
+      type: object
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        range: { type: string, enum: [LAST_24_HOURS, LAST_7_DAYS, LAST_30_DAYS, LAST_2_MONTHS] }
+        bucket: { type: string, enum: [HOUR, DAY, WEEK] }
+        videosCreated: { type: integer }
+        videosPublished: { type: integer }
+        terminalPublishingJobs: { type: integer }
+        publishSuccessRate: { type: number }
+        totalCalls: { type: integer }
+        inputTokens: { type: integer }
+        outputTokens: { type: integer }
+        estimatedSpend: { type: number }
+        actualSpend: { type: number }
+        totalSpend: { type: number }
+        costBasis: { type: string, enum: [ESTIMATED, ACTUAL, MIXED] }
+        avgCostPerVideo: { type: number, nullable: true }
+        avgCostPerPublishedVideo: { type: number, nullable: true }
+        byProvider: { type: array, items: { $ref: '#/components/schemas/AdminUsageBreakdown' } }
+        byTask: { type: array, items: { $ref: '#/components/schemas/AdminUsageBreakdown' } }
+        byModel: { type: array, items: { $ref: '#/components/schemas/AdminUsageBreakdown' } }
+        timeseries: { type: array, items: { $ref: '#/components/schemas/AdminUsageTimePoint' } }
+    PublishTarget:
+      type: object
+      properties:
+        jobId: { type: string, format: uuid }
+        platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }
+        socialAccountId: { type: string, format: uuid }
+        accountName: { type: string, nullable: true }
+        status: { type: string }
+        approvalStatus: { type: string }
+        failureReason: { type: string, nullable: true }
+        publishedAt: { type: string, format: date-time, nullable: true }
+        externalPostId: { type: string, nullable: true }
+        retryCount: { type: integer }
+        scheduledAt: { type: string, format: date-time }
+        canRetry: { type: boolean }
+    VideoLibraryItem:
+      type: object
+      properties:
+        videoId: { type: string, format: uuid }
+        title: { type: string }
+        productionStatus: { type: string }
+        aspectRatio: { type: string }
+        durationSeconds: { type: number, nullable: true }
+        previewAvailable: { type: boolean }
+        thumbnailAvailable: { type: boolean }
+        failureReason: { type: string, nullable: true }
+        canRetryRender: { type: boolean }
+        canRetryPublish: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        publishTargets: { type: array, items: { $ref: '#/components/schemas/PublishTarget' } }
+    PublishNowRequest:
+      type: object
+      required: [socialAccountIds]
+      properties:
+        socialAccountIds: { type: array, items: { type: string, format: uuid }, minItems: 1 }
+    PublishNowTarget:
+      type: object
+      properties:
+        jobId: { type: string, format: uuid }
+        socialAccountId: { type: string, format: uuid }
+        platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }
+        accountName: { type: string }
+        status: { type: string }
+        published: { type: boolean }
+        detail: { type: string, nullable: true }
+        title: { type: string }
+        caption: { type: string }

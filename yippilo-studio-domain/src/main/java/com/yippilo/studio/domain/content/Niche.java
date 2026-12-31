@@ -4,12 +4,12 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 
-/** Workspace-scoped custom niche (FR-CONT-002). */
-public record Niche(UUID id, UUID workspaceId, String name, String description, Instant createdAt) {
+/** User-scoped custom niche (FR-CONT-002). */
+public record Niche(UUID id, UUID userId, String name, String description, Instant createdAt) {
 
   public Niche {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     if (name == null || name.isBlank() || name.trim().length() > 120) {
       throw new IllegalArgumentException("name must be 1..120 characters");
     }

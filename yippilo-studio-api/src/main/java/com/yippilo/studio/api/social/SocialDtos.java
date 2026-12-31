@@ -19,7 +19,7 @@ public final class SocialDtos {
 
   public record SocialAccountResponse(
       UUID id,
-      UUID workspaceId,
+      UUID userId,
       String platform,
       String externalAccountId,
       String accountName,
@@ -33,7 +33,7 @@ public final class SocialDtos {
     public static SocialAccountResponse from(SocialAccount account) {
       return new SocialAccountResponse(
           account.id(),
-          account.workspaceId(),
+          account.userId(),
           account.platform().name(),
           account.externalAccountId(),
           account.accountName(),

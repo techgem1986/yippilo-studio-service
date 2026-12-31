@@ -14,7 +14,7 @@ import java.util.UUID;
 public interface ManagedBillingGateway {
 
   record ManagedGatewayRequest(
-      UUID workspaceId,
+      UUID userId,
       String providerCode,
       String externalModelId,
       String capability,
@@ -40,7 +40,7 @@ public interface ManagedBillingGateway {
 
   ManagedGatewayResult invoke(ManagedGatewayRequest request);
 
-  default Optional<ManagedCreditBalance> credits(UUID workspaceId, String currency) {
+  default Optional<ManagedCreditBalance> credits(UUID userId, String currency) {
     return Optional.empty();
   }
 

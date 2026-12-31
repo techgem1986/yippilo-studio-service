@@ -9,8 +9,8 @@ import static com.yippilo.studio.api.provider.ProviderDtos.ProviderResponse;
 import static com.yippilo.studio.api.provider.ProviderDtos.RegisterProviderRequest;
 import static com.yippilo.studio.api.provider.ProviderDtos.UpdateProviderRequest;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.provider.ProviderHubService;
 import com.yippilo.studio.application.provider.ProviderHubService.AddCredentialCommand;
 import com.yippilo.studio.application.provider.ProviderHubService.RegisterProviderCommand;
@@ -39,17 +39,16 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Provider catalog, workspace credential and discovery endpoints (FR-AI-001..006, FR-AI-015). */
+/** Provider catalog, user credential and discovery endpoints (FR-AI-001..006, FR-AI-015). */
 @RestController
 @RequestMapping("/api/v1/providers")
 @Tag(name = "Providers")
 public class ProviderController {
 
   private final ProviderHubService hubService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
-  public ProviderController(
-      ProviderHubService hubService, WorkspaceContextResolver contextResolver) {
+  public ProviderController(ProviderHubService hubService, UserContextResolver contextResolver) {
     this.hubService = hubService;
     this.contextResolver = contextResolver;
   }
@@ -57,10 +56,9 @@ public class ProviderController {
   @GetMapping
   @Operation(summary = "List providers with health and capabilities")
   public List<ProviderResponse> list(Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return hubService.listProviders(context.workspaceId()).stream()
-        .map(ProviderResponse::from)
-        .toList();
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    return hubService.listProviders(context.userId()).stream().map(ProviderResponse::from).toList();
   }
 
   @PostMapping
@@ -70,11 +68,12 @@ public class ProviderController {
       @Valid @RequestBody RegisterProviderRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     Provider provider =
         hubService.registerProvider(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             new RegisterProviderCommand(
                 body.providerCode(),
                 body.providerName(),
@@ -89,8 +88,9 @@ public class ProviderController {
   @Operation(summary = "Provider details")
   public ProviderResponse get(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return ProviderResponse.from(hubService.getProvider(context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    return ProviderResponse.from(hubService.getProvider(context.userId(), id));
   }
 
   @PatchMapping("/{id}")
@@ -100,18 +100,20 @@ public class ProviderController {
       @Valid @RequestBody UpdateProviderRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     return ProviderResponse.from(
         hubService.updateProvider(
-            context.userId(), context.workspaceId(), id, body.baseUrl(), body.enabled()));
+            context.userId(), context.userId(), id, body.baseUrl(), body.enabled()));
   }
 
   @DeleteMapping("/{id}")
-  @Operation(summary = "Deregister/delete a provider and its workspace credentials/models (ADMIN)")
+  @Operation(summary = "Deregister/delete a provider and its user credentials/models (ADMIN)")
   public ResponseEntity<Void> delete(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    hubService.deleteProvider(context.userId(), context.workspaceId(), id);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    hubService.deleteProvider(context.userId(), context.userId(), id);
     return ResponseEntity.noContent().build();
   }
 
@@ -119,26 +121,29 @@ public class ProviderController {
   @Operation(summary = "Discover models from the provider API or its static catalog")
   public ModelDiscoveryResponse discoverModels(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     return ModelDiscoveryResponse.from(
-        hubService.discoverModels(context.userId(), context.workspaceId(), id));
+        hubService.discoverModels(context.userId(), context.userId(), id));
   }
 
   @PostMapping("/{id}/health")
   @Operation(summary = "Probe provider health and capture a balance snapshot when supported")
   public ProviderHealthResponse health(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     return ProviderHealthResponse.from(
-        hubService.checkHealth(context.userId(), context.workspaceId(), id));
+        hubService.checkHealth(context.userId(), context.userId(), id));
   }
 
   @GetMapping("/credentials")
   @Operation(summary = "List credentials with masked secrets only")
   public List<CredentialResponse> listCredentials(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return hubService.listCredentials(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    return hubService.listCredentials(context.userId(), context.userId()).stream()
         .map(CredentialResponse::from)
         .toList();
   }
@@ -150,11 +155,12 @@ public class ProviderController {
       @Valid @RequestBody AddCredentialRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     return CredentialResponse.from(
         hubService.addCredential(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             new AddCredentialCommand(
                 body.providerId(),
                 body.credentialName(),
@@ -167,8 +173,9 @@ public class ProviderController {
   @Operation(summary = "Remove a credential and its budget rows")
   public ResponseEntity<Void> deleteCredential(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    hubService.deleteCredential(context.userId(), context.workspaceId(), id);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    hubService.deleteCredential(context.userId(), context.userId(), id);
     return ResponseEntity.noContent().build();
   }
 
@@ -176,23 +183,25 @@ public class ProviderController {
   @Operation(summary = "Validate a credential against the provider")
   public CredentialResponse validateCredential(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     return CredentialResponse.from(
-        hubService.validateCredential(context.userId(), context.workspaceId(), id));
+        hubService.validateCredential(context.userId(), context.userId(), id));
   }
 
   @PutMapping("/credentials/{id}/budget")
-  @Operation(summary = "Configure a credential/workspace/series spending limit")
+  @Operation(summary = "Configure a credential/user/series spending limit")
   public CredentialResponse setCredentialBudget(
       @PathVariable UUID id,
       @Valid @RequestBody BudgetRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     return CredentialResponse.from(
         hubService.setCredentialBudget(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             id,
             parseBudgetScope(body.scope()),
             body.targetId(),
@@ -218,7 +227,7 @@ public class ProviderController {
       return BudgetScope.valueOf(value);
     } catch (IllegalArgumentException exception) {
       throw ApplicationException.validation(
-          "INVALID_BUDGET_SCOPE", "Budget scope must be WORKSPACE, CREDENTIAL or SERIES.");
+          "INVALID_BUDGET_SCOPE", "Budget scope must be USER, CREDENTIAL or SERIES.");
     }
   }
 

@@ -12,14 +12,19 @@ import java.util.List;
  *
  * <p>Scene durations are authored (or estimated from word counts) while the voiceover is one
  * continuous read of the whole script, so cuts drift behind the spoken audio and the last words can
- * be trimmed away. {@link #align} snaps every planned cut to the nearest speech pause measured in
- * the narration, extends the timeline so the voice is never truncated, and compensates the overlap
- * of cross-fade transitions so the total length still equals the voice length.
+ * be trimmed away. {@link #align} scales the planned timeline to the measured narration length in
+ * both directions, snaps every planned cut to the nearest speech pause measured in the narration,
+ * extends the timeline so the voice is never truncated, and compensates the overlap of cross-fade
+ * transitions so the total length still equals the voice length.
+ *
+ * <p>When real word timings are available ({@link #alignToCuts}) the first word of each shot is the
+ * cut: no pause guessing is involved and every picture changes with the words it belongs to.
  */
 public final class NarrationTimeline {
 
-  private static final BigDecimal MIN_VOICE_COVERAGE = new BigDecimal("0.85");
-  private static final BigDecimal SNAP_WINDOW_SECONDS = new BigDecimal("2.0");
+  /** Longest distance a planned cut may travel to land on a measured speech pause. */
+  static final BigDecimal SNAP_WINDOW_SECONDS = new BigDecimal("0.8");
+
   private static final BigDecimal MIN_PAUSE_SECONDS = new BigDecimal("0.18");
   private static final BigDecimal MAX_PAUSE_SECONDS = new BigDecimal("2.5");
   private static final BigDecimal MAX_PAUSE_SHARE = new BigDecimal("0.25");
@@ -31,15 +36,30 @@ public final class NarrationTimeline {
   private NarrationTimeline() {}
 
   /**
-   * Returns scene durations aligned to the narration. The planned durations are returned unchanged
-   * when no narration exists or when the voice is clearly shorter than the authored timeline (the
-   * operator's timing then wins).
+   * Returns scene durations aligned to the narration. Planned durations are the fallback when no
+   * narration exists; with a voiceover the timeline always ends exactly with the voice, whatever
+   * the voice length is (longer or shorter than planned), and the extra or missing time is spread
+   * across the scenes in proportion to their planned length instead of piling up on the last one.
    */
   public static List<BigDecimal> align(
       List<BigDecimal> plannedDurations,
       List<TransitionKind> transitions,
       BigDecimal narrationSeconds,
       List<MediaRenderer.SpeechPause> pauses) {
+    return align(plannedDurations, transitions, narrationSeconds, pauses, null);
+  }
+
+  /**
+   * Aligns using measured cut points (the start of the first word of each shot) when they are
+   * known. Cuts are clamped so no scene drops below {@link #MIN_SCENE_SECONDS}; without cuts the
+   * planned boundaries are scaled to the voice and snapped to pauses.
+   */
+  public static List<BigDecimal> align(
+      List<BigDecimal> plannedDurations,
+      List<TransitionKind> transitions,
+      BigDecimal narrationSeconds,
+      List<MediaRenderer.SpeechPause> pauses,
+      List<BigDecimal> cutSeconds) {
     if (plannedDurations == null || plannedDurations.isEmpty()) {
       return plannedDurations;
     }
@@ -49,19 +69,21 @@ public final class NarrationTimeline {
       return planned;
     }
     BigDecimal plannedTotal = totalDuration(planned, transitions);
-    if (narrationSeconds.compareTo(plannedTotal.multiply(MIN_VOICE_COVERAGE)) < 0) {
+    if (plannedTotal.signum() <= 0) {
       return planned;
     }
-    BigDecimal total = plannedTotal.max(narrationSeconds).setScale(3, RoundingMode.HALF_UP);
+    BigDecimal total = narrationSeconds.setScale(3, RoundingMode.HALF_UP);
     List<MediaRenderer.SpeechPause> usable = usablePauses(pauses, narrationSeconds);
-    List<BigDecimal> boundaries = plannedBoundaries(planned, transitions);
-    List<BigDecimal> cuts = new ArrayList<>(boundaries.size() + 1);
+    List<BigDecimal> boundaries = scaledBoundaries(planned, transitions, plannedTotal, total);
+    boolean useCuts = cutSeconds != null && cutSeconds.size() == sceneCount - 1;
+    List<BigDecimal> cuts = new ArrayList<>(sceneCount);
     BigDecimal previous = BigDecimal.ZERO;
-    for (int index = 0; index < boundaries.size(); index++) {
+    for (int index = 0; index < sceneCount - 1; index++) {
       BigDecimal latest =
           total.subtract(MIN_SCENE_SECONDS.multiply(BigDecimal.valueOf(sceneCount - 1 - index)));
       BigDecimal earliest = previous.add(MIN_SCENE_SECONDS);
-      BigDecimal candidate = snapToPause(boundaries.get(index), usable);
+      BigDecimal candidate =
+          useCuts ? cutSeconds.get(index) : snapToPause(boundaries.get(index), usable);
       if (candidate == null
           || candidate.compareTo(earliest) < 0
           || candidate.compareTo(latest) > 0) {
@@ -76,6 +98,24 @@ public final class NarrationTimeline {
     }
     cuts.add(total);
     return durationsFromBoundaries(cuts, transitions);
+  }
+
+  /**
+   * Planned cut positions stretched (or compressed) to the measured narration length. Scaling in
+   * both directions is what stops the drift: before this, a voice longer than the estimate pushed
+   * only the last scene and a shorter voice kept the authored timing.
+   */
+  private static List<BigDecimal> scaledBoundaries(
+      List<BigDecimal> planned,
+      List<TransitionKind> transitions,
+      BigDecimal plannedTotal,
+      BigDecimal total) {
+    BigDecimal scale = total.divide(plannedTotal, 12, RoundingMode.HALF_UP);
+    List<BigDecimal> scaled = new ArrayList<>();
+    for (BigDecimal boundary : plannedBoundaries(planned, transitions)) {
+      scaled.add(boundary.multiply(scale).setScale(3, RoundingMode.HALF_UP));
+    }
+    return scaled;
   }
 
   /** Total timeline length: scene durations minus the overlap each transition consumes. */

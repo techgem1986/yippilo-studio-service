@@ -1,5 +1,6 @@
 package com.yippilo.studio.application.provider;
 
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.provider.port.CredentialRepository;
 import com.yippilo.studio.application.provider.port.SecretCipher;
 import com.yippilo.studio.application.provider.port.SecretCipherUnavailableException;
@@ -8,7 +9,6 @@ import com.yippilo.studio.application.shared.ErrorCategory;
 import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.provider.KeyRotationResult;
 import com.yippilo.studio.domain.provider.ProviderCredential;
 import java.time.Clock;
@@ -27,7 +27,7 @@ import java.util.UUID;
  */
 public final class EncryptionRotationService {
 
-  private final WorkspaceService workspaceService;
+  private final AdminGuard adminGuard;
   private final CredentialRepository credentialRepository;
   private final SecretCipher secretCipher;
   private final TransactionRunner transactions;
@@ -35,13 +35,13 @@ public final class EncryptionRotationService {
   private final Clock clock;
 
   public EncryptionRotationService(
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       CredentialRepository credentialRepository,
       SecretCipher secretCipher,
       TransactionRunner transactions,
       AuditPort auditPort,
       Clock clock) {
-    this.workspaceService = workspaceService;
+    this.adminGuard = adminGuard;
     this.credentialRepository = credentialRepository;
     this.secretCipher = secretCipher;
     this.transactions = transactions;
@@ -49,8 +49,8 @@ public final class EncryptionRotationService {
     this.clock = clock;
   }
 
-  public KeyRotationResult rotate(UUID actorUserId, UUID workspaceId) {
-    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
+  public KeyRotationResult rotate(UUID actorUserId, UUID userId) {
+    adminGuard.requireAdmin(actorUserId);
     String activeKeyVersion;
     try {
       activeKeyVersion = secretCipher.activeKeyVersion();
@@ -61,14 +61,14 @@ public final class EncryptionRotationService {
     }
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      List<ProviderCredential> credentials = credentialRepository.listByWorkspace(workspaceId);
+      List<ProviderCredential> credentials = credentialRepository.listAll();
       List<String> previousVersions = new ArrayList<>();
       int reencrypted = 0;
       for (ProviderCredential credential : credentials) {
         if (credential.encryptionKeyVersion().equals(activeKeyVersion)) {
           continue;
         }
-        String associatedData = credential.workspaceId() + "|" + credential.providerId();
+        String associatedData = CredentialAad.forCredential(credential, credential.providerId());
         SecretCipher.EncryptedSecret newSecret;
         try {
           newSecret =
@@ -102,11 +102,11 @@ public final class EncryptionRotationService {
       String previousKeyVersion = dominant(previousVersions);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "ENCRYPTION_KEY_ROTATED",
-              "workspace",
-              workspaceId.toString(),
+              "user",
+              userId.toString(),
               detail(previousKeyVersion, activeKeyVersion, reencrypted)));
       return new KeyRotationResult(previousKeyVersion, activeKeyVersion, reencrypted);
     });

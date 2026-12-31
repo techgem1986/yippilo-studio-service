@@ -19,4 +19,14 @@ public record ProviderLimits(long maxInputTokens, long maxOutputTokens, Duration
       throw new IllegalArgumentException("retryBackoff must be >= 0");
     }
   }
+
+  /**
+   * Clamps an internally chosen output token budget (a built-in prompt budget) to the configured
+   * per-operation ceiling. The admission gate still rejects explicitly requested budgets above the
+   * ceiling; built-in prompts degrade to the ceiling instead of failing the whole operation.
+   */
+  public int clampOutputTokens(int requested) {
+    long bounded = Math.min(Math.max(requested, 1), maxOutputTokens);
+    return (int) Math.min(bounded, Integer.MAX_VALUE);
+  }
 }

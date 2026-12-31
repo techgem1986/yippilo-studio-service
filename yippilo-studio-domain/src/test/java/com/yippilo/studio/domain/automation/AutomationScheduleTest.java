@@ -114,6 +114,7 @@ class AutomationScheduleTest {
         days,
         timezone,
         destinations,
+        List.of(),
         true,
         AutomationApprovalMode.MANUAL,
         AutomationApprovalMode.MANUAL,

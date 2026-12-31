@@ -18,13 +18,90 @@ class CaptionPlanTest {
     List<String> cues = CaptionPlan.split(narration);
 
     assertThat(cues).hasSizeGreaterThan(3);
-    assertThat(cues).allSatisfy(cue -> assertThat(cue.length()).isLessThanOrEqualTo(68));
-    assertThat(cues)
-        .allSatisfy(cue -> assertThat(cue.split("\\s+").length).isLessThanOrEqualTo(12));
+    // 2–5 word cues of at most 34 characters, never ellipsized, no word dropped.
+    assertThat(cues).allSatisfy(cue -> assertThat(cue.length()).isLessThanOrEqualTo(34));
+    assertThat(cues).allSatisfy(cue -> assertThat(cue.split("\\s+").length).isLessThanOrEqualTo(5));
     assertThat(String.join(" ", cues)).isEqualTo(narration);
+    assertThat(cues).allSatisfy(cue -> assertThat(cue).doesNotContain("…"));
     // Cues break on sentence or clause boundaries instead of chopping words in half.
-    assertThat(cues.get(0)).isEqualTo("Picture sitting in a chaotic coffee shop,");
+    assertThat(cues.get(0)).isEqualTo("Picture sitting in a chaotic");
+    assertThat(cues).anyMatch(cue -> cue.startsWith("coffee shop,"));
     assertThat(cues).anyMatch(cue -> cue.startsWith("you tap your frames."));
+  }
+
+  @Test
+  void neverEllipsizesACueThatWouldNotFitTheFrameAndSplitsItInstead() {
+    // The four lines the review found truncated in the rendered videos.
+    List<String> lines =
+        List.of(
+            "revealing smooth, flowing curtains of light and shadow above the sleeping town",
+            "you've never seen anything like the way the station lights flicker at midnight",
+            "the reality of his curse was never written down in any ancient history book",
+            "from ancient history to modern retellings, the story keeps changing every century");
+    // A strict fit check that only allows cues of 40 characters mimics a narrow caption font.
+    CaptionPlan.FitCheck fit = text -> text.length() <= 40;
+    for (String line : lines) {
+      List<String> cues = CaptionPlan.split(line, fit);
+      assertThat(String.join(" ", cues))
+          .as("no word is dropped or marked with an ellipsis")
+          .isEqualTo(line);
+      assertThat(cues).allSatisfy(cue -> assertThat(cue).doesNotContain("…"));
+      assertThat(cues).allSatisfy(cue -> assertThat(fit.fits(cue)).isTrue());
+    }
+  }
+
+  @Test
+  void sizesCuesByTheRenderedFitCheckRatherThanCharacters() {
+    CaptionPlan.FitCheck tiny = text -> text.split("\\s+").length <= 2;
+    List<String> cues = CaptionPlan.split("one two three four five six", tiny);
+    assertThat(cues).containsExactly("one two", "three four", "five six");
+  }
+
+  @Test
+  void wordByWordCuesShowOneWordAtATimeOnItsMeasuredStart() {
+    List<CaptionPlan.Cue> cues =
+        CaptionPlan.wordCues(
+            "The station sign flickers twice.",
+            new BigDecimal("4.000"),
+            List.of(
+                new BigDecimal("0.200"),
+                new BigDecimal("0.500"),
+                new BigDecimal("1.100"),
+                new BigDecimal("1.400"),
+                new BigDecimal("2.600")));
+
+    assertThat(cues).hasSize(5);
+    assertThat(cues.get(0).text()).isEqualTo("The");
+    assertThat(cues.get(0).startSeconds()).isEqualByComparingTo("0.200");
+    assertThat(cues.get(0).endSeconds()).isEqualByComparingTo("0.500");
+    assertThat(cues.get(4).text()).isEqualTo("twice.");
+    assertThat(cues.get(4).startSeconds()).isEqualByComparingTo("2.600");
+    assertThat(cues.get(4).endSeconds()).isEqualByComparingTo("4.000");
+  }
+
+  @Test
+  void cueWindowsStartOnTheFirstSpokenWordWhenWordTimingsAreGiven() {
+    String narration = "The station sign flickers twice. Nobody looks up.";
+    List<BigDecimal> wordStarts =
+        List.of(
+            new BigDecimal("0.400"),
+            new BigDecimal("0.900"),
+            new BigDecimal("1.350"),
+            new BigDecimal("1.900"),
+            new BigDecimal("3.200"),
+            new BigDecimal("3.700"),
+            new BigDecimal("4.100"),
+            new BigDecimal("5.100"));
+
+    List<CaptionPlan.Cue> cues =
+        CaptionPlan.cues(narration, new BigDecimal("6.000"), CaptionPlan.DEFAULT_FIT, wordStarts);
+
+    assertThat(cues).isNotEmpty();
+    assertThat(cues.get(0).startSeconds()).isEqualByComparingTo("0.400");
+    assertThat(cues.get(0).endSeconds())
+        .isEqualByComparingTo(
+            cues.size() > 1 ? cues.get(1).startSeconds() : new BigDecimal("6.000"));
+    assertThat(cues.get(cues.size() - 1).endSeconds()).isEqualByComparingTo("6.000");
   }
 
   @Test

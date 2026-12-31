@@ -22,10 +22,10 @@ import org.springframework.stereotype.Repository;
 public class JdbcAutomationConfigRepository implements AutomationConfigRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, series_id, enabled, paused, frequency, time_of_day, days_of_week,"
+      "id, user_id, series_id, enabled, paused, frequency, time_of_day, days_of_week,"
           + " timezone, destinations, auto_publish, script_approval, video_approval,"
           + " publishing_approval, budget, next_run_at, last_run_at, pause_reason, created_by,"
-          + " created_at, updated_at";
+          + " created_at, updated_at, social_account_ids";
 
   private final JdbcClient jdbc;
   private final JsonCodec json = new JsonCodec();
@@ -35,13 +35,13 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
   }
 
   @Override
-  public List<AutomationConfig> listByWorkspace(UUID workspaceId) {
+  public List<AutomationConfig> listByUser(UUID userId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM automation_configs WHERE workspace_id = ?"
+                + " FROM automation_configs WHERE user_id = ?"
                 + " ORDER BY created_at DESC, id")
-        .param(workspaceId)
+        .param(userId)
         .query(this::map)
         .list();
   }
@@ -78,15 +78,16 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
   @Override
   public AutomationConfig insert(AutomationConfig config) {
     jdbc.sql(
-            "INSERT INTO automation_configs (id, workspace_id, series_id, enabled, paused,"
+            "INSERT INTO automation_configs (id, user_id, series_id, enabled, paused,"
                 + " frequency, time_of_day, days_of_week, timezone, destinations, auto_publish,"
                 + " script_approval, video_approval, publishing_approval, budget, next_run_at,"
-                + " last_run_at, pause_reason, created_by, created_at, updated_at) VALUES (?, ?,"
-                + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::timestamptz,"
-                + " ?::timestamptz, ?, ?, ?::timestamptz, ?::timestamptz)")
+                + " last_run_at, pause_reason, created_by, created_at, updated_at,"
+                + " social_account_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                + " ?::jsonb, ?::timestamptz, ?::timestamptz, ?, ?, ?::timestamptz,"
+                + " ?::timestamptz, ?::jsonb)")
         .params(
             config.id(),
-            config.workspaceId(),
+            config.userId(),
             config.seriesId(),
             config.enabled(),
             config.paused(),
@@ -105,7 +106,8 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
             config.pauseReason(),
             config.createdBy(),
             JsonCodec.toDb(config.createdAt()),
-            JsonCodec.toDb(config.updatedAt()))
+            JsonCodec.toDb(config.updatedAt()),
+            json.write(joinedAccountIds(config)))
         .update();
     return findById(config.id()).orElseThrow();
   }
@@ -117,8 +119,8 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
                 + " time_of_day = ?, days_of_week = ?, timezone = ?, destinations = ?,"
                 + " auto_publish = ?, script_approval = ?, video_approval = ?,"
                 + " publishing_approval = ?, budget = ?::jsonb, next_run_at = ?::timestamptz,"
-                + " last_run_at = ?::timestamptz, pause_reason = ?, updated_at = ?::timestamptz"
-                + " WHERE id = ?")
+                + " last_run_at = ?::timestamptz, pause_reason = ?, updated_at = ?::timestamptz,"
+                + " social_account_ids = ?::jsonb WHERE id = ?")
         .params(
             config.enabled(),
             config.paused(),
@@ -136,6 +138,7 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
             JsonCodec.toDb(config.lastRunAt()),
             config.pauseReason(),
             JsonCodec.toDb(config.updatedAt()),
+            json.write(joinedAccountIds(config)),
             config.id())
         .update();
     return findById(config.id()).orElseThrow();
@@ -174,7 +177,7 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
   private AutomationConfig map(ResultSet rs, int rowNum) throws SQLException {
     return new AutomationConfig(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("series_id", UUID.class),
         rs.getBoolean("enabled"),
         rs.getBoolean("paused"),
@@ -183,6 +186,7 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
         parseDays(rs.getString("days_of_week")),
         rs.getString("timezone"),
         splitList(rs.getString("destinations")),
+        parseAccountIds(rs.getString("social_account_ids")),
         rs.getBoolean("auto_publish"),
         AutomationApprovalMode.valueOf(rs.getString("script_approval")),
         AutomationApprovalMode.valueOf(rs.getString("video_approval")),
@@ -194,6 +198,14 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
         rs.getObject("created_by", UUID.class),
         JsonCodec.toInstant(rs.getObject("created_at", OffsetDateTime.class)),
         JsonCodec.toInstant(rs.getObject("updated_at", OffsetDateTime.class)));
+  }
+
+  private static List<String> joinedAccountIds(AutomationConfig config) {
+    return config.socialAccountIds().stream().map(UUID::toString).toList();
+  }
+
+  private List<UUID> parseAccountIds(String json) {
+    return this.json.readStringList(json).stream().map(UUID::fromString).toList();
   }
 
   private static String joinDays(List<Integer> days) {

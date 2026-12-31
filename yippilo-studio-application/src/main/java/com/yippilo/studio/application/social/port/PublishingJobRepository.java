@@ -24,14 +24,17 @@ public interface PublishingJobRepository {
   /** Active duplicate guard: an in-flight/scheduled job for the same project+account. */
   Optional<PublishingJob> findActiveForProjectAndAccount(UUID projectId, UUID accountId);
 
-  PageResult<PublishingJob> listByWorkspace(UUID workspaceId, String status, int page, int size);
+  PageResult<PublishingJob> listByUser(UUID userId, String status, int page, int size);
 
   List<PublishingJob> listDue(Instant now);
 
   List<PublishingJob> listByAccount(UUID accountId);
 
-  /** Jobs that were PUBLISHING when the process died (reconciliation). */
-  List<PublishingJob> listByStatus(PublishingStatus status);
+  /** Number of one user's jobs in a given status (dashboard counters). */
+  int countByUserAndStatus(UUID userId, PublishingStatus status);
+
+  /** Distinct owners of jobs in a given status (engagement sync + reconciliation sweeps). */
+  List<UUID> distinctUserIdsByStatus(PublishingStatus status);
 
   int maxAttemptNumber(UUID jobId);
 }

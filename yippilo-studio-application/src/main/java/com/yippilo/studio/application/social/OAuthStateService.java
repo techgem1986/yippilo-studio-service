@@ -42,8 +42,7 @@ public final class OAuthStateService {
   public record CreatedState(
       String state, String codeVerifier, String codeChallenge, Instant expiresAt) {}
 
-  public CreatedState create(
-      UUID workspaceId, UUID userId, SocialPlatform platform, String redirectUri) {
+  public CreatedState create(UUID userId, SocialPlatform platform, String redirectUri) {
     byte[] stateBytes = new byte[32];
     random.nextBytes(stateBytes);
     byte[] verifierBytes = new byte[64];
@@ -53,17 +52,7 @@ public final class OAuthStateService {
     Instant now = clock.instant();
     Instant expiresAt = now.plus(STATE_TTL);
     accountRepository.insertOAuthState(
-        new OAuthState(
-            state,
-            workspaceId,
-            userId,
-            platform,
-            verifier,
-            redirectUri,
-            null,
-            expiresAt,
-            null,
-            now));
+        new OAuthState(state, userId, platform, verifier, redirectUri, null, expiresAt, null, now));
     return new CreatedState(state, verifier, codeChallenge(verifier), expiresAt);
   }
 
@@ -93,6 +82,7 @@ public final class OAuthStateService {
     return oauthState;
   }
 
+  /** Deletes OAuth states that expired more than an hour ago (called by the scheduler loop). */
   public int purgeExpired() {
     return accountRepository.deleteExpiredOAuthStates(clock.instant().minus(Duration.ofHours(1)));
   }

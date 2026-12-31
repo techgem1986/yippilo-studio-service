@@ -15,7 +15,7 @@ import java.util.UUID;
  */
 public record MediaAsset(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     MediaKind kind,
     String label,
     String prompt,
@@ -48,7 +48,7 @@ public record MediaAsset(
 
   public MediaAsset {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(kind, "kind");
     label = label == null ? "" : label.trim();
     if (label.isEmpty() || label.length() > MAX_LABEL_LENGTH) {
@@ -123,7 +123,7 @@ public record MediaAsset(
       Instant now) {
     return new MediaAsset(
         id,
-        workspaceId,
+        userId,
         kind,
         label,
         prompt,

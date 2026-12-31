@@ -13,7 +13,6 @@ import com.yippilo.studio.application.video.port.RenderJobPublisher.RenderMessag
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.application.video.port.VideoRenderRepository;
 import com.yippilo.studio.application.video.port.VideoSceneRepository;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.jobs.BackgroundJob;
 import com.yippilo.studio.domain.video.RenderQuality;
 import com.yippilo.studio.domain.video.RenderStatus;
@@ -54,7 +53,6 @@ public final class VideoRenderService {
   private final MediaAssetRepository assetRepository;
   private final JobService jobService;
   private final RenderJobPublisher renderJobPublisher;
-  private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -68,7 +66,6 @@ public final class VideoRenderService {
       MediaAssetRepository assetRepository,
       JobService jobService,
       RenderJobPublisher renderJobPublisher,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -80,7 +77,6 @@ public final class VideoRenderService {
     this.assetRepository = assetRepository;
     this.jobService = jobService;
     this.renderJobPublisher = renderJobPublisher;
-    this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
@@ -89,9 +85,9 @@ public final class VideoRenderService {
 
   /** Validates the manifest and queues a render job (idempotent per revision/quality or key). */
   public BackgroundJob requestRender(
-      UUID actorUserId, UUID workspaceId, UUID projectId, RenderCommand command) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    VideoProject project = VideoAccess.requireProject(projectRepository, workspaceId, projectId);
+      UUID actorUserId, UUID userId, UUID projectId, RenderCommand command) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    VideoProject project = VideoAccess.requireProject(projectRepository, userId, projectId);
     List<VideoScene> scenes = sceneRepository.listByProject(projectId);
     VideoManifestSupport.requireRenderable(assetRepository, project, scenes);
     RenderQuality quality = parseQuality(command == null ? null : command.quality());
@@ -100,24 +96,22 @@ public final class VideoRenderService {
       key = "render:" + projectId + ":rev" + project.manifestRevision() + ":" + quality.name();
     }
     UUID renderId = idGenerator.nextId();
-    JobService.JobClaim claim = claimRenderJob(workspaceId, actorUserId, renderId, key);
+    JobService.JobClaim claim = claimRenderJob(userId, actorUserId, renderId, key);
     if (claim.replayed()) {
       return claim.job();
     }
     UUID previousAttempt =
         renderRepository.findLatestByJobId(claim.job().id()).map(VideoRender::id).orElse(null);
-    enqueueAttempt(
-        actorUserId, workspaceId, projectId, claim.job(), renderId, quality, previousAttempt);
+    enqueueAttempt(actorUserId, userId, projectId, claim.job(), renderId, quality, previousAttempt);
     return jobService.progress(claim.job().id(), 5, "Queued for rendering");
   }
 
   /**
    * Retries a failed render as a new attempt; requires the failed render to belong to the project.
    */
-  public BackgroundJob retryRender(
-      UUID actorUserId, UUID workspaceId, UUID projectId, UUID renderId) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    VideoProject project = VideoAccess.requireProject(projectRepository, workspaceId, projectId);
+  public BackgroundJob retryRender(UUID actorUserId, UUID userId, UUID projectId, UUID renderId) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    VideoProject project = VideoAccess.requireProject(projectRepository, userId, projectId);
     VideoRender failed = VideoAccess.requireRender(renderRepository, projectId, renderId);
     if (failed.status() != RenderStatus.FAILED) {
       throw ApplicationException.conflict(
@@ -127,7 +121,7 @@ public final class VideoRenderService {
     VideoManifestSupport.requireRenderable(assetRepository, project, scenes);
     String key = "render-retry:" + projectId + ":" + renderId;
     UUID newRenderId = idGenerator.nextId();
-    JobService.JobClaim claim = claimRenderJob(workspaceId, actorUserId, newRenderId, key);
+    JobService.JobClaim claim = claimRenderJob(userId, actorUserId, newRenderId, key);
     if (claim.replayed()) {
       return claim.job();
     }
@@ -135,7 +129,7 @@ public final class VideoRenderService {
         renderRepository.findLatestByJobId(claim.job().id()).map(VideoRender::id).orElse(renderId);
     enqueueAttempt(
         actorUserId,
-        workspaceId,
+        userId,
         projectId,
         claim.job(),
         newRenderId,
@@ -145,15 +139,15 @@ public final class VideoRenderService {
   }
 
   private JobService.JobClaim claimRenderJob(
-      UUID workspaceId, UUID actorUserId, UUID renderId, String idempotencyKey) {
+      UUID userId, UUID actorUserId, UUID renderId, String idempotencyKey) {
     return jobService.claim(
         new JobService.JobStartCommand(
-            workspaceId, actorUserId, RENDER_JOB_TYPE, RENDER_QUEUE, renderId, idempotencyKey));
+            userId, actorUserId, RENDER_JOB_TYPE, RENDER_QUEUE, renderId, idempotencyKey));
   }
 
   private void enqueueAttempt(
       UUID actorUserId,
-      UUID workspaceId,
+      UUID userId,
       UUID projectId,
       BackgroundJob job,
       UUID renderId,
@@ -165,7 +159,7 @@ public final class VideoRenderService {
         VideoProject project =
             projectRepository
                 .findByIdForUpdate(projectId)
-                .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+                .filter(candidate -> candidate.userId().equals(userId))
                 .orElseThrow(() ->
                     ApplicationException.notFound(
                         "VIDEO_PROJECT_NOT_FOUND", "Video project not found."));
@@ -176,7 +170,7 @@ public final class VideoRenderService {
               new VideoRender(
                   renderId,
                   projectId,
-                  workspaceId,
+                  userId,
                   version,
                   RenderStatus.QUEUED,
                   project.manifestRevision(),
@@ -207,7 +201,7 @@ public final class VideoRenderService {
         projectRepository.update(project.withStatus(VideoProductionStatus.RENDER_QUEUED, now));
         auditPort.record(
             new AuditEntry(
-                workspaceId,
+                userId,
                 actorUserId,
                 "VIDEO_RENDER_QUEUED",
                 "video_render",
@@ -224,7 +218,7 @@ public final class VideoRenderService {
       throw exception;
     }
     try {
-      renderJobPublisher.publish(new RenderMessage(job.id(), renderId, projectId, workspaceId));
+      renderJobPublisher.publish(new RenderMessage(job.id(), renderId, projectId, userId));
     } catch (RuntimeException exception) {
       failQueuedRender(renderId, job.id(), "RENDER_QUEUE_UNAVAILABLE", now);
       throw ApplicationException.serviceUnavailable(
@@ -254,10 +248,10 @@ public final class VideoRenderService {
     jobService.fail(jobId, code);
   }
 
-  /** Latest successful MP4 for preview/download (workspace-scoped, 404 before READY). */
-  public RenderStream latestVideo(UUID actorUserId, UUID workspaceId, UUID projectId) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    VideoProject project = VideoAccess.requireProject(projectRepository, workspaceId, projectId);
+  /** Latest successful MP4 for preview/download (user-scoped, 404 before READY). */
+  public RenderStream latestVideo(UUID actorUserId, UUID userId, UUID projectId) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    VideoProject project = VideoAccess.requireProject(projectRepository, userId, projectId);
     VideoRender render =
         renderRepository
             .findLatestSucceeded(project.id())
@@ -281,9 +275,9 @@ public final class VideoRenderService {
   }
 
   /** Latest successful render thumbnail (FR-VID-015 preview support). */
-  public RenderStream latestThumbnail(UUID actorUserId, UUID workspaceId, UUID projectId) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    VideoProject project = VideoAccess.requireProject(projectRepository, workspaceId, projectId);
+  public RenderStream latestThumbnail(UUID actorUserId, UUID userId, UUID projectId) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    VideoProject project = VideoAccess.requireProject(projectRepository, userId, projectId);
     VideoRender render =
         renderRepository
             .findLatestSucceeded(project.id())

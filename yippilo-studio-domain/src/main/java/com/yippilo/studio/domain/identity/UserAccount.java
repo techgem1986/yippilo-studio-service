@@ -83,10 +83,6 @@ public record UserAccount(
     return lockedUntil != null && lockedUntil.isAfter(now);
   }
 
-  public boolean canAuthenticate(Instant now) {
-    return isActive() && !isLocked(now);
-  }
-
   public UserAccount registerFailedLogin(Instant now, int maxAttempts, Duration lockDuration) {
     int attempts = failedLoginAttempts + 1;
     Instant lock = attempts >= maxAttempts ? now.plus(lockDuration) : null;

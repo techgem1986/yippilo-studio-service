@@ -10,8 +10,8 @@ import static com.yippilo.studio.api.video.VideoDtos.UpdateSceneRequest;
 import static com.yippilo.studio.api.video.VideoDtos.UpdateVideoRequest;
 import static com.yippilo.studio.api.video.VideoDtos.VideoProjectResponse;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.media.port.ObjectStorageException;
 import com.yippilo.studio.application.media.port.ObjectStoragePort;
 import com.yippilo.studio.application.shared.ApplicationException;
@@ -59,13 +59,13 @@ public class VideoController {
   private final VideoProjectService projectService;
   private final VideoRenderService renderService;
   private final ObjectStoragePort storage;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public VideoController(
       VideoProjectService projectService,
       VideoRenderService renderService,
       ObjectStoragePort storage,
-      WorkspaceContextResolver contextResolver) {
+      UserContextResolver contextResolver) {
     this.projectService = projectService;
     this.renderService = renderService;
     this.storage = storage;
@@ -76,8 +76,8 @@ public class VideoController {
   @Operation(summary = "List video projects with manifests and render history")
   public List<VideoProjectResponse> list(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return projectService.list(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return projectService.list(context.userId(), context.userId()).stream()
         .map(VideoProjectResponse::from)
         .toList();
   }
@@ -88,11 +88,11 @@ public class VideoController {
       @Valid @RequestBody CreateVideoRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     VideoProjectService.ProjectDetail created =
         projectService.createFromScript(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             new VideoProjectService.CreateVideoCommand(body.scriptId(), body.title()));
     return ResponseEntity.created(URI.create("/api/v1/videos/" + created.project().id()))
         .body(VideoProjectResponse.from(created));
@@ -102,9 +102,8 @@ public class VideoController {
   @Operation(summary = "Project with manifest, scenes and render history")
   public VideoProjectResponse get(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return VideoProjectResponse.from(
-        projectService.get(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return VideoProjectResponse.from(projectService.get(context.userId(), context.userId(), id));
   }
 
   @PutMapping("/{id}")
@@ -114,11 +113,11 @@ public class VideoController {
       @Valid @RequestBody UpdateVideoRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return VideoProjectResponse.from(
         projectService.updateSettings(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             id,
             new UpdateSettingsCommand(
                 body.title(),
@@ -126,19 +125,23 @@ public class VideoController {
                 body.resolution(),
                 body.fps(),
                 body.subtitleStyle(),
+                body.captionStyle(),
                 body.brandWatermark(),
                 body.musicTrackId(),
                 body.clearMusicTrack() != null && body.clearMusicTrack(),
                 body.narrationTrackId(),
-                body.clearNarrationTrack() != null && body.clearNarrationTrack())));
+                body.clearNarrationTrack() != null && body.clearNarrationTrack(),
+                body.brandingEnabled(),
+                body.brandName(),
+                body.brandLogoAssetId())));
   }
 
   @DeleteMapping("/{id}")
   @Operation(summary = "Delete a video project (ADMIN) and its stored render outputs")
   public ResponseEntity<Void> delete(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    projectService.deleteProject(context.userId(), context.workspaceId(), id);
+    UserContext context = contextResolver.resolve(authentication, request);
+    projectService.deleteProject(context.userId(), context.userId(), id);
     return ResponseEntity.noContent().build();
   }
 
@@ -149,7 +152,7 @@ public class VideoController {
       @Valid @RequestBody SceneManifestRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     List<ManifestSceneCommand> scenes =
         body.scenes() == null
             ? List.of()
@@ -168,7 +171,7 @@ public class VideoController {
     return VideoProjectResponse.from(
         projectService.updateManifest(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             id,
             new UpdateManifestCommand(
                 body.revision(), body.aspectRatio(), body.resolution(), body.fps(), scenes)));
@@ -181,11 +184,11 @@ public class VideoController {
       @Valid @RequestBody AddSceneRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     VideoProjectService.ProjectDetail detail =
         projectService.addScene(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             id,
             new VideoProjectService.AddSceneCommand(
                 body.assetId(), body.durationSeconds(), body.subtitle()));
@@ -199,9 +202,9 @@ public class VideoController {
       @Valid @RequestBody ReorderScenesRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return VideoProjectResponse.from(
-        projectService.reorderScenes(context.userId(), context.workspaceId(), id, body.sceneIds()));
+        projectService.reorderScenes(context.userId(), context.userId(), id, body.sceneIds()));
   }
 
   @PatchMapping("/{id}/scenes/{sceneId}")
@@ -212,11 +215,11 @@ public class VideoController {
       @Valid @RequestBody UpdateSceneRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return VideoProjectResponse.from(
         projectService.updateScene(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             id,
             sceneId,
             new VideoProjectService.UpdateSceneCommand(
@@ -235,9 +238,9 @@ public class VideoController {
       @PathVariable UUID sceneId,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return VideoProjectResponse.from(
-        projectService.removeScene(context.userId(), context.workspaceId(), id, sceneId));
+        projectService.removeScene(context.userId(), context.userId(), id, sceneId));
   }
 
   @PostMapping("/{id}/render")
@@ -247,11 +250,11 @@ public class VideoController {
       @RequestBody(required = false) RenderRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     BackgroundJob job =
         renderService.requestRender(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             id,
             new RenderCommand(
                 body == null ? null : body.quality(), body == null ? null : body.idempotencyKey()));
@@ -265,34 +268,32 @@ public class VideoController {
       @PathVariable UUID renderId,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return accepted(
-        renderService.retryRender(context.userId(), context.workspaceId(), id, renderId));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return accepted(renderService.retryRender(context.userId(), context.userId(), id, renderId));
   }
 
   @GetMapping("/{id}/preview")
-  @Operation(summary = "Stream the latest successful render (workspace-protected)")
+  @Operation(summary = "Stream the latest successful render (user-protected)")
   public ResponseEntity<Resource> preview(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return stream(renderService.latestVideo(context.userId(), context.workspaceId(), id), false);
+    UserContext context = contextResolver.resolve(authentication, request);
+    return stream(renderService.latestVideo(context.userId(), context.userId(), id), false);
   }
 
   @GetMapping("/{id}/download")
   @Operation(summary = "Download the latest successful MP4")
   public ResponseEntity<Resource> download(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return stream(renderService.latestVideo(context.userId(), context.workspaceId(), id), true);
+    UserContext context = contextResolver.resolve(authentication, request);
+    return stream(renderService.latestVideo(context.userId(), context.userId(), id), true);
   }
 
   @GetMapping("/{id}/thumbnail")
   @Operation(summary = "Latest successful render thumbnail")
   public ResponseEntity<byte[]> thumbnail(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    RenderStream stream =
-        renderService.latestThumbnail(context.userId(), context.workspaceId(), id);
+    UserContext context = contextResolver.resolve(authentication, request);
+    RenderStream stream = renderService.latestThumbnail(context.userId(), context.userId(), id);
     byte[] bytes;
     try {
       bytes = storage.get(stream.objectKey());

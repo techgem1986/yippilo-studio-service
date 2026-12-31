@@ -28,12 +28,12 @@ public class JdbcAuditAdapter implements AuditPort {
   public void record(AuditEntry entry) {
     Instant now = clock.instant();
     jdbc.sql(
-            "INSERT INTO audit_logs (id, workspace_id, actor_user_id, action, entity_type,"
+            "INSERT INTO audit_logs (id, user_id, actor_user_id, action, entity_type,"
                 + " entity_id, detail, created_at) VALUES (?, ?::uuid, ?::uuid, ?, ?, ?, ?::jsonb,"
                 + " ?::timestamptz)")
         .params(
             idGenerator.nextId(),
-            entry.workspaceId(),
+            entry.userId(),
             entry.actorUserId(),
             entry.action(),
             entry.entityType(),

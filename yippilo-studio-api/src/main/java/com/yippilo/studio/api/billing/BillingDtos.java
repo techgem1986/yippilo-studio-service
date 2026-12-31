@@ -15,18 +15,13 @@ public final class BillingDtos {
   private BillingDtos() {}
 
   public record BillingAccountResponse(
-      UUID id,
-      UUID workspaceId,
-      String ledger,
-      String currency,
-      BigDecimal balance,
-      Instant createdAt) {
+      UUID id, UUID userId, String ledger, String currency, BigDecimal balance, Instant createdAt) {
 
     public static BillingAccountResponse from(BillingLedgerService.AccountView view) {
       BillingAccount account = view.account();
       return new BillingAccountResponse(
           account.id(),
-          account.workspaceId(),
+          account.userId(),
           account.ledger().name(),
           account.currency(),
           view.balance(),

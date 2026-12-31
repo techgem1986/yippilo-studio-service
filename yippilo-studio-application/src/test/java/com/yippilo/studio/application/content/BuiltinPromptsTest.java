@@ -25,12 +25,23 @@ class BuiltinPromptsTest {
     assertThat(keys).hasSize(builtins.size());
     assertThat(kinds).containsExactlyInAnyOrder("TOPIC", "SCRIPT", "REWRITE", "HOOK", "METADATA");
     assertThat(BuiltinPrompts.topic().content()).contains("TITLE | ANGLE | SCORE");
-    assertThat(BuiltinPrompts.script().content()).contains("Begin the response with [HOOK]");
+    assertThat(BuiltinPrompts.script().content()).contains("[HOOK]").contains("[SHOT 1]");
+    assertThat(BuiltinPrompts.script().content()).contains("SAY:").contains("SHOW:");
     assertThat(BuiltinPrompts.rewrite().content()).contains("Rewrite the script below");
     assertThat(BuiltinPrompts.hook().content()).contains("alternative opening hook");
+    assertThat(BuiltinPrompts.hook().content()).contains("twelve words or fewer");
     assertThat(BuiltinPrompts.metadata().content()).contains("[YOUTUBE]");
     assertThat(BuiltinPrompts.byKey(BuiltinPrompts.topic().templateKey())).isPresent();
     assertThat(BuiltinPrompts.byKey("missing")).isEmpty();
+  }
+
+  @Test
+  void everyBuiltinBudgetFitsTheShippedDefaultOutputTokenCeiling() {
+    // yippilo.providers.max-output-tokens defaults to 4000. A built-in budget above that ceiling
+    // would make script generation (and therefore video creation) fail with
+    // OUTPUT_TOKEN_CEILING_EXCEEDED before any provider call.
+    assertThat(BuiltinPrompts.all())
+        .allSatisfy(builtin -> assertThat(builtin.maxOutputTokens()).isLessThanOrEqualTo(4_000));
   }
 
   @Test

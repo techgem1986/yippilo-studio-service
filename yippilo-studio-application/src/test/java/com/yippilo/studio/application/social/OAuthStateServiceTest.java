@@ -24,7 +24,6 @@ import org.junit.jupiter.api.Test;
 class OAuthStateServiceTest {
 
   private static final Instant NOW = Instant.parse("2026-12-26T10:00:00Z");
-  private static final UUID WORKSPACE = UUID.randomUUID();
   private static final UUID USER = UUID.randomUUID();
 
   private SocialAccountRepository repository;
@@ -41,7 +40,7 @@ class OAuthStateServiceTest {
   @Test
   void createsPkceStateAndRejectsReuseExpiredOrMismatchedPlatform() {
     OAuthStateService.CreatedState created =
-        service.create(WORKSPACE, USER, SocialPlatform.YOUTUBE, "http://localhost:8080/cb");
+        service.create(USER, SocialPlatform.YOUTUBE, "http://localhost:8080/cb");
     assertThat(created.state()).isNotBlank();
     assertThat(created.codeVerifier()).isNotBlank();
     assertThat(created.codeChallenge()).isNotBlank().isNotEqualTo(created.codeVerifier());
@@ -57,7 +56,6 @@ class OAuthStateServiceTest {
     OAuthState valid =
         new OAuthState(
             "state-1",
-            WORKSPACE,
             USER,
             SocialPlatform.YOUTUBE,
             "verifier",
@@ -76,7 +74,6 @@ class OAuthStateServiceTest {
     OAuthState expired =
         new OAuthState(
             "state-2",
-            WORKSPACE,
             USER,
             SocialPlatform.YOUTUBE,
             "verifier",

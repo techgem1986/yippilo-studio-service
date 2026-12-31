@@ -19,7 +19,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcPromptTemplateRepository implements PromptTemplateRepository {
 
   private static final String TEMPLATE_COLUMNS =
-      "id, workspace_id, template_key, kind, active_version, created_at, updated_at";
+      "id, user_id, template_key, kind, active_version, created_at, updated_at";
   private static final String VERSION_COLUMNS =
       "id, template_id, version, content, created_by, created_at";
 
@@ -30,35 +30,34 @@ public class JdbcPromptTemplateRepository implements PromptTemplateRepository {
   }
 
   @Override
-  public List<PromptTemplate> listByWorkspace(UUID workspaceId) {
+  public List<PromptTemplate> listByUser(UUID userId) {
     return jdbc.sql(
             "SELECT "
                 + TEMPLATE_COLUMNS
-                + " FROM prompt_templates WHERE workspace_id = ? ORDER BY template_key")
-        .param(workspaceId)
+                + " FROM prompt_templates WHERE user_id = ? ORDER BY template_key")
+        .param(userId)
         .query(this::mapTemplate)
         .list();
   }
 
   @Override
-  public Optional<PromptTemplate> findByWorkspaceAndKey(UUID workspaceId, String templateKey) {
+  public Optional<PromptTemplate> findByUserAndKey(UUID userId, String templateKey) {
     return jdbc.sql(
             "SELECT "
                 + TEMPLATE_COLUMNS
-                + " FROM prompt_templates WHERE workspace_id = ? AND template_key = ?")
-        .params(workspaceId, templateKey)
+                + " FROM prompt_templates WHERE user_id = ? AND template_key = ?")
+        .params(userId, templateKey)
         .query(this::mapTemplate)
         .optional();
   }
 
   @Override
-  public Optional<PromptTemplate> findByWorkspaceAndKeyForUpdate(
-      UUID workspaceId, String templateKey) {
+  public Optional<PromptTemplate> findByUserAndKeyForUpdate(UUID userId, String templateKey) {
     return jdbc.sql(
             "SELECT "
                 + TEMPLATE_COLUMNS
-                + " FROM prompt_templates WHERE workspace_id = ? AND template_key = ? FOR UPDATE")
-        .params(workspaceId, templateKey)
+                + " FROM prompt_templates WHERE user_id = ? AND template_key = ? FOR UPDATE")
+        .params(userId, templateKey)
         .query(this::mapTemplate)
         .optional();
   }
@@ -68,13 +67,13 @@ public class JdbcPromptTemplateRepository implements PromptTemplateRepository {
       PromptTemplate template, PromptTemplateVersion version) {
     int inserted =
         jdbc.sql(
-                "INSERT INTO prompt_templates (id, workspace_id, template_key, kind,"
+                "INSERT INTO prompt_templates (id, user_id, template_key, kind,"
                     + " active_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?,"
                     + " ?::timestamptz, ?::timestamptz)"
-                    + " ON CONFLICT (workspace_id, template_key) DO NOTHING")
+                    + " ON CONFLICT (user_id, template_key) DO NOTHING")
             .params(
                 template.id(),
-                template.workspaceId(),
+                template.userId(),
                 template.templateKey(),
                 template.kind().name(),
                 template.activeVersion(),
@@ -102,11 +101,11 @@ public class JdbcPromptTemplateRepository implements PromptTemplateRepository {
   @Override
   public void insert(PromptTemplate template) {
     jdbc.sql(
-            "INSERT INTO prompt_templates (id, workspace_id, template_key, kind, active_version,"
+            "INSERT INTO prompt_templates (id, user_id, template_key, kind, active_version,"
                 + " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?::timestamptz, ?::timestamptz)")
         .params(
             template.id(),
-            template.workspaceId(),
+            template.userId(),
             template.templateKey(),
             template.kind().name(),
             template.activeVersion(),
@@ -164,7 +163,7 @@ public class JdbcPromptTemplateRepository implements PromptTemplateRepository {
   private PromptTemplate mapTemplate(ResultSet rs, int rowNum) throws SQLException {
     return new PromptTemplate(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getString("template_key"),
         PromptKind.parse(rs.getString("kind")),
         rs.getInt("active_version"),

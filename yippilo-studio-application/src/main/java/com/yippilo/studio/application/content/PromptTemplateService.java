@@ -6,7 +6,6 @@ import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.content.PromptKind;
 import com.yippilo.studio.domain.content.PromptTemplate;
 import com.yippilo.studio.domain.content.PromptTemplateVersion;
@@ -19,8 +18,8 @@ import java.util.UUID;
 
 /**
  * Versioned prompt template maintenance and resolution (FR-CONT-011). Built-in templates are seeded
- * per workspace and every change appends an immutable version; generation use cases always resolve
- * the active version so prompt evolution is auditable.
+ * per user and every change appends an immutable version; generation use cases always resolve the
+ * active version so prompt evolution is auditable.
  */
 public final class PromptTemplateService {
 
@@ -29,7 +28,6 @@ public final class PromptTemplateService {
       PromptTemplate template, String content, List<PromptTemplateVersion> versions) {}
 
   private final PromptTemplateRepository templateRepository;
-  private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -37,29 +35,27 @@ public final class PromptTemplateService {
 
   public PromptTemplateService(
       PromptTemplateRepository templateRepository,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
       Clock clock) {
     this.templateRepository = templateRepository;
-    this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
     this.clock = clock;
   }
 
-  public List<View> list(UUID actorUserId, UUID workspaceId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    ensureDefaults(workspaceId);
-    return templateRepository.listByWorkspace(workspaceId).stream().map(this::toView).toList();
+  public List<View> list(UUID actorUserId, UUID userId) {
+    ContentAccess.requireOwner(userId, actorUserId);
+    ensureDefaults(userId);
+    return templateRepository.listByUser(userId).stream().map(this::toView).toList();
   }
 
   /** Creates a template or appends a new active version when the key already exists. */
   public View createOrVersion(
-      UUID actorUserId, UUID workspaceId, String templateKey, String kindValue, String content) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, String templateKey, String kindValue, String content) {
+    ContentAccess.requireOwner(userId, actorUserId);
     PromptKind kind;
     try {
       kind = PromptKind.parse(kindValue);
@@ -71,23 +67,22 @@ public final class PromptTemplateService {
     }
     Instant now = clock.instant();
     return transactions.inTransaction(
-        () -> persistVersion(actorUserId, workspaceId, templateKey, kind, content, now));
+        () -> persistVersion(actorUserId, userId, templateKey, kind, content, now));
   }
 
   private View persistVersion(
       UUID actorUserId,
-      UUID workspaceId,
+      UUID userId,
       String templateKey,
       PromptKind kind,
       String content,
       Instant now) {
     Optional<PromptTemplate> existing =
-        templateRepository.findByWorkspaceAndKeyForUpdate(workspaceId, templateKey);
+        templateRepository.findByUserAndKeyForUpdate(userId, templateKey);
     if (existing.isEmpty()) {
       PromptTemplate created;
       try {
-        created =
-            new PromptTemplate(idGenerator.nextId(), workspaceId, templateKey, kind, 1, now, now);
+        created = new PromptTemplate(idGenerator.nextId(), userId, templateKey, kind, 1, now, now);
       } catch (IllegalArgumentException exception) {
         throw ContentErrors.invalid("INVALID_PROMPT_TEMPLATE", exception);
       }
@@ -97,7 +92,7 @@ public final class PromptTemplateService {
       templateRepository.insert(created);
       templateRepository.insertVersion(first);
       audit(
-          workspaceId,
+          userId,
           actorUserId,
           "PROMPT_TEMPLATE_CREATED",
           created.id(),
@@ -117,7 +112,7 @@ public final class PromptTemplateService {
     templateRepository.updateActiveVersion(current.id(), nextVersion, now);
     templateRepository.insertVersion(next);
     audit(
-        workspaceId,
+        userId,
         actorUserId,
         "PROMPT_TEMPLATE_VERSION_CREATED",
         current.id(),
@@ -129,16 +124,16 @@ public final class PromptTemplateService {
   }
 
   /** Resolves the active content for a built-in template key, seeding the default if needed. */
-  public String resolveContent(UUID workspaceId, String builtinKey) {
+  public String resolveContent(UUID userId, String builtinKey) {
     BuiltinPrompts.Builtin builtin =
         BuiltinPrompts.byKey(builtinKey)
             .orElseThrow(() ->
                 ApplicationException.serviceUnavailable(
                     "PROMPT_TEMPLATE_UNKNOWN", "Unknown built-in prompt template: " + builtinKey));
-    ensureDefault(workspaceId, builtin);
+    ensureDefault(userId, builtin);
     PromptTemplate template =
         templateRepository
-            .findByWorkspaceAndKey(workspaceId, builtinKey)
+            .findByUserAndKey(userId, builtinKey)
             .orElseThrow(() ->
                 ApplicationException.serviceUnavailable(
                     "PROMPT_TEMPLATE_MISSING",
@@ -152,24 +147,18 @@ public final class PromptTemplateService {
                 "The active version of prompt template " + builtinKey + " is missing."));
   }
 
-  private void ensureDefaults(UUID workspaceId) {
+  private void ensureDefaults(UUID userId) {
     for (BuiltinPrompts.Builtin builtin : BuiltinPrompts.all()) {
-      ensureDefault(workspaceId, builtin);
+      ensureDefault(userId, builtin);
     }
   }
 
-  private void ensureDefault(UUID workspaceId, BuiltinPrompts.Builtin builtin) {
+  private void ensureDefault(UUID userId, BuiltinPrompts.Builtin builtin) {
     Instant now = clock.instant();
     transactions.inTransaction(() -> {
       PromptTemplate template =
           new PromptTemplate(
-              idGenerator.nextId(),
-              workspaceId,
-              builtin.templateKey(),
-              builtin.kind(),
-              1,
-              now,
-              now);
+              idGenerator.nextId(), userId, builtin.templateKey(), builtin.kind(), 1, now, now);
       PromptTemplateVersion version =
           new PromptTemplateVersion(
               idGenerator.nextId(), template.id(), 1, builtin.content(), null, now);
@@ -187,13 +176,9 @@ public final class PromptTemplateService {
   }
 
   private void audit(
-      UUID workspaceId,
-      UUID actorUserId,
-      String action,
-      UUID templateId,
-      Map<String, Object> detail) {
+      UUID userId, UUID actorUserId, String action, UUID templateId, Map<String, Object> detail) {
     auditPort.record(
         new AuditEntry(
-            workspaceId, actorUserId, action, "prompt_template", templateId.toString(), detail));
+            userId, actorUserId, action, "prompt_template", templateId.toString(), detail));
   }
 }

@@ -7,14 +7,14 @@ import java.util.UUID;
 
 public interface BudgetRepository {
 
-  List<BudgetLimit> listByWorkspace(UUID workspaceId);
+  List<BudgetLimit> listByUser(UUID userId);
 
-  Optional<BudgetLimit> findCredentialMonthlyBudget(UUID workspaceId, UUID credentialId);
+  Optional<BudgetLimit> findCredentialMonthlyBudget(UUID userId, UUID credentialId);
 
-  Optional<BudgetLimit> findMatching(UUID workspaceId, String scope, UUID targetId, String period);
+  Optional<BudgetLimit> findMatching(UUID userId, String scope, UUID targetId, String period);
 
-  /** Upserts by (workspace, scope, target, period) and returns the stored row (with its id). */
+  /** Upserts by (user, scope, target, period) and returns the stored row (with its id). */
   BudgetLimit upsert(BudgetLimit limit);
 
-  void deleteCredentialBudgets(UUID workspaceId, UUID credentialId);
+  void deleteCredentialBudgets(UUID userId, UUID credentialId);
 }

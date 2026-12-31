@@ -8,6 +8,8 @@ public interface SpeechGenerationProvider {
       String externalModelId,
       String text,
       String voice,
+      /** ISO 639-1 language code for the narration script, or null when the provider decides. */
+      String languageCode,
       String requestId) {}
 
   record SpeechGenerationResult(

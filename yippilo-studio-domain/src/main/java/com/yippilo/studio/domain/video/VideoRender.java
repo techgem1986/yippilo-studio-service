@@ -3,6 +3,8 @@ package com.yippilo.studio.domain.video;
 import com.yippilo.studio.domain.content.AspectRatio;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -14,7 +16,7 @@ import java.util.UUID;
 public record VideoRender(
     UUID id,
     UUID projectId,
-    UUID workspaceId,
+    UUID userId,
     int version,
     RenderStatus status,
     int manifestRevision,
@@ -34,15 +36,68 @@ public record VideoRender(
     Instant startedAt,
     Instant finishedAt,
     UUID createdBy,
-    Instant createdAt) {
+    Instant createdAt,
+    Map<String, Object> qualityReport) {
 
   public static final String RENDERER_FFMPEG = "FFMPEG";
   public static final int MAX_FAILURE_REASON_LENGTH = 500;
 
+  /** Render without a stored publish-quality report (evaluated later by the quality gate). */
+  public VideoRender(
+      UUID id,
+      UUID projectId,
+      UUID userId,
+      int version,
+      RenderStatus status,
+      int manifestRevision,
+      RenderQuality quality,
+      AspectRatio aspectRatio,
+      VideoResolution resolution,
+      int fps,
+      String renderer,
+      UUID jobId,
+      UUID retriedFromRenderId,
+      String outputObjectKey,
+      String thumbnailObjectKey,
+      String outputContentType,
+      Long outputSizeBytes,
+      BigDecimal durationSeconds,
+      String failedReason,
+      Instant startedAt,
+      Instant finishedAt,
+      UUID createdBy,
+      Instant createdAt) {
+    this(
+        id,
+        projectId,
+        userId,
+        version,
+        status,
+        manifestRevision,
+        quality,
+        aspectRatio,
+        resolution,
+        fps,
+        renderer,
+        jobId,
+        retriedFromRenderId,
+        outputObjectKey,
+        thumbnailObjectKey,
+        outputContentType,
+        outputSizeBytes,
+        durationSeconds,
+        failedReason,
+        startedAt,
+        finishedAt,
+        createdBy,
+        createdAt,
+        Map.of());
+  }
+
   public VideoRender {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(projectId, "projectId");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     if (version < 1) {
       throw new IllegalArgumentException("version must be >= 1");
     }
@@ -74,6 +129,39 @@ public record VideoRender(
       }
     }
     Objects.requireNonNull(createdAt, "createdAt");
+    qualityReport =
+        qualityReport == null
+            ? Map.of()
+            : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(qualityReport));
+  }
+
+  /** Same render attempt carrying the publish-quality report produced by the quality gate. */
+  public VideoRender withQualityReport(Map<String, Object> report) {
+    return new VideoRender(
+        id,
+        projectId,
+        userId,
+        version,
+        status,
+        manifestRevision,
+        quality,
+        aspectRatio,
+        resolution,
+        fps,
+        renderer,
+        jobId,
+        retriedFromRenderId,
+        outputObjectKey,
+        thumbnailObjectKey,
+        outputContentType,
+        outputSizeBytes,
+        durationSeconds,
+        failedReason,
+        startedAt,
+        finishedAt,
+        createdBy,
+        createdAt,
+        report);
   }
 
   public VideoRender running(Instant now) {
@@ -83,7 +171,7 @@ public record VideoRender(
     return new VideoRender(
         id,
         projectId,
-        workspaceId,
+        userId,
         version,
         RenderStatus.RUNNING,
         manifestRevision,
@@ -103,7 +191,8 @@ public record VideoRender(
         startedAt == null ? now : startedAt,
         finishedAt,
         createdBy,
-        createdAt);
+        createdAt,
+        qualityReport);
   }
 
   public VideoRender succeeded(
@@ -122,7 +211,7 @@ public record VideoRender(
     return new VideoRender(
         id,
         projectId,
-        workspaceId,
+        userId,
         version,
         RenderStatus.SUCCEEDED,
         manifestRevision,
@@ -142,7 +231,8 @@ public record VideoRender(
         startedAt,
         now,
         createdBy,
-        createdAt);
+        createdAt,
+        qualityReport);
   }
 
   public VideoRender failed(String reason, Instant now) {
@@ -152,7 +242,7 @@ public record VideoRender(
     return new VideoRender(
         id,
         projectId,
-        workspaceId,
+        userId,
         version,
         RenderStatus.FAILED,
         manifestRevision,
@@ -172,6 +262,7 @@ public record VideoRender(
         startedAt,
         now,
         createdBy,
-        createdAt);
+        createdAt,
+        qualityReport);
   }
 }

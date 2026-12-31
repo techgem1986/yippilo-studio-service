@@ -4,8 +4,8 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * A platform-level OAuth developer app (one per provider, shared by every workspace). The client
- * secret is stored encrypted with {@code SecretCipher}; only the ciphertext is persisted.
+ * A platform-level OAuth developer app (one per provider, shared by every user). The client secret
+ * is stored encrypted with {@code SecretCipher}; only the ciphertext is persisted.
  */
 public record SocialOAuthApp(
     String provider,

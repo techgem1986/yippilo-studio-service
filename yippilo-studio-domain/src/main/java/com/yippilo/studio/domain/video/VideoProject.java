@@ -1,6 +1,7 @@
 package com.yippilo.studio.domain.video;
 
 import com.yippilo.studio.domain.content.AspectRatio;
+import com.yippilo.studio.domain.content.Branding;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
@@ -12,7 +13,7 @@ import java.util.UUID;
  */
 public record VideoProject(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID seriesId,
     UUID scriptId,
     String title,
@@ -24,16 +25,60 @@ public record VideoProject(
     UUID musicTrackId,
     UUID narrationTrackId,
     SubtitleStyle subtitleStyle,
+    String captionStyle,
     boolean brandWatermark,
     UUID createdBy,
     Instant createdAt,
-    Instant updatedAt) {
+    Instant updatedAt,
+    Branding branding) {
+
+  /** Convenience constructor for callers that predate the branding step (branding off). */
+  public VideoProject(
+      UUID id,
+      UUID userId,
+      UUID seriesId,
+      UUID scriptId,
+      String title,
+      VideoProductionStatus productionStatus,
+      AspectRatio aspectRatio,
+      VideoResolution resolution,
+      int fps,
+      int manifestRevision,
+      UUID musicTrackId,
+      UUID narrationTrackId,
+      SubtitleStyle subtitleStyle,
+      String captionStyle,
+      boolean brandWatermark,
+      UUID createdBy,
+      Instant createdAt,
+      Instant updatedAt) {
+    this(
+        id,
+        userId,
+        seriesId,
+        scriptId,
+        title,
+        productionStatus,
+        aspectRatio,
+        resolution,
+        fps,
+        manifestRevision,
+        musicTrackId,
+        narrationTrackId,
+        subtitleStyle,
+        captionStyle,
+        brandWatermark,
+        createdBy,
+        createdAt,
+        updatedAt,
+        Branding.NONE);
+  }
 
   public static final int MAX_TITLE_LENGTH = 200;
 
   public VideoProject {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     title = title == null ? "" : title.trim();
     if (title.isEmpty() || title.length() > MAX_TITLE_LENGTH) {
       throw new IllegalArgumentException("title must be 1..200 characters");
@@ -48,14 +93,23 @@ public record VideoProject(
       throw new IllegalArgumentException("manifestRevision must be >= 1");
     }
     Objects.requireNonNull(subtitleStyle, "subtitleStyle");
+    String rawCaptionStyle = captionStyle == null ? "" : captionStyle.trim();
+    captionStyle =
+        rawCaptionStyle.isEmpty()
+            ? ""
+            : CaptionStyleCatalog.find(rawCaptionStyle)
+                .map(CaptionStyleCatalog.CaptionStyleSpec::id)
+                .orElseThrow(() ->
+                    new IllegalArgumentException("captionStyle is not a known caption style"));
     Objects.requireNonNull(createdAt, "createdAt");
     Objects.requireNonNull(updatedAt, "updatedAt");
+    branding = branding == null ? Branding.NONE : branding;
   }
 
   public VideoProject withStatus(VideoProductionStatus status, Instant now) {
     return new VideoProject(
         id,
-        workspaceId,
+        userId,
         seriesId,
         scriptId,
         title,
@@ -67,16 +121,18 @@ public record VideoProject(
         musicTrackId,
         narrationTrackId,
         subtitleStyle,
+        captionStyle,
         brandWatermark,
         createdBy,
         createdAt,
-        now);
+        now,
+        branding);
   }
 
   public VideoProject withRevision(int newRevision, Instant now) {
     return new VideoProject(
         id,
-        workspaceId,
+        userId,
         seriesId,
         scriptId,
         title,
@@ -88,9 +144,11 @@ public record VideoProject(
         musicTrackId,
         narrationTrackId,
         subtitleStyle,
+        captionStyle,
         brandWatermark,
         createdBy,
         createdAt,
-        now);
+        now,
+        branding);
   }
 }

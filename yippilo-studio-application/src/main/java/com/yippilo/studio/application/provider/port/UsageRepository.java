@@ -24,11 +24,11 @@ public interface UsageRepository {
 
   Optional<GenerationUsage> findByReservationId(UUID reservationId);
 
-  /** Newest-first workspace usage records. */
-  List<GenerationUsage> listByWorkspace(UUID workspaceId, int offset, int limit);
+  /** Newest-first user usage records. */
+  List<GenerationUsage> listByUser(UUID userId, int offset, int limit);
 
-  long countByWorkspace(UUID workspaceId);
+  long countByUser(UUID userId);
 
   /** Per-provider aggregates within a half-open time range [from, to). */
-  List<UsageTotals> summarizeByProvider(UUID workspaceId, Instant from, Instant to);
+  List<UsageTotals> summarizeByProvider(UUID userId, Instant from, Instant to);
 }

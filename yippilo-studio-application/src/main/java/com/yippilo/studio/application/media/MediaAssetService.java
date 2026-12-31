@@ -9,7 +9,6 @@ import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.media.AssetSource;
 import com.yippilo.studio.domain.media.MediaAsset;
 import com.yippilo.studio.domain.media.MediaAssetVersion;
@@ -58,7 +57,6 @@ public final class MediaAssetService {
   private final ObjectStoragePort storage;
   private final MalwareScanPort malwareScanner;
   private final MediaContentPolicy contentPolicy;
-  private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -70,7 +68,6 @@ public final class MediaAssetService {
       ObjectStoragePort storage,
       MalwareScanPort malwareScanner,
       MediaContentPolicy contentPolicy,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -80,7 +77,6 @@ public final class MediaAssetService {
     this.storage = storage;
     this.malwareScanner = malwareScanner;
     this.contentPolicy = contentPolicy;
-    this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
@@ -90,14 +86,14 @@ public final class MediaAssetService {
 
   public PageResult<MediaAsset> list(
       UUID actorUserId,
-      UUID workspaceId,
+      UUID userId,
       String kind,
       UUID seriesId,
       UUID scriptId,
       String query,
       int page,
       int size) {
-    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
+    MediaAccess.requireOwner(userId, actorUserId);
     MediaKind parsedKind = null;
     if (kind != null && !kind.isBlank()) {
       parsedKind =
@@ -108,8 +104,8 @@ public final class MediaAssetService {
                       "Kind must be IMAGE, VIDEO_CLIP, AUDIO, MUSIC or SUBTITLE."));
     }
     String normalizedQuery = query == null || query.isBlank() ? null : query.trim();
-    return assetRepository.listByWorkspace(
-        workspaceId,
+    return assetRepository.listByUser(
+        userId,
         parsedKind,
         seriesId,
         scriptId,
@@ -118,20 +114,20 @@ public final class MediaAssetService {
         Math.min(Math.max(1, size), MAX_PAGE_SIZE));
   }
 
-  public MediaAsset get(UUID actorUserId, UUID workspaceId, UUID assetId) {
-    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    return MediaAccess.requireAsset(assetRepository, workspaceId, assetId);
+  public MediaAsset get(UUID actorUserId, UUID userId, UUID assetId) {
+    MediaAccess.requireOwner(userId, actorUserId);
+    return MediaAccess.requireAsset(assetRepository, userId, assetId);
   }
 
-  public List<MediaAssetVersion> versions(UUID actorUserId, UUID workspaceId, UUID assetId) {
-    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    MediaAsset asset = MediaAccess.requireAsset(assetRepository, workspaceId, assetId);
+  public List<MediaAssetVersion> versions(UUID actorUserId, UUID userId, UUID assetId) {
+    MediaAccess.requireOwner(userId, actorUserId);
+    MediaAsset asset = MediaAccess.requireAsset(assetRepository, userId, assetId);
     return assetRepository.listVersions(asset.id());
   }
 
-  public DownloadLink downloadLink(UUID actorUserId, UUID workspaceId, UUID assetId) {
-    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    MediaAsset asset = MediaAccess.requireAsset(assetRepository, workspaceId, assetId);
+  public DownloadLink downloadLink(UUID actorUserId, UUID userId, UUID assetId) {
+    MediaAccess.requireOwner(userId, actorUserId);
+    MediaAsset asset = MediaAccess.requireAsset(assetRepository, userId, assetId);
     MediaAssetVersion version =
         assetRepository
             .findVersion(asset.id(), asset.currentVersion())
@@ -142,8 +138,8 @@ public final class MediaAssetService {
     return new DownloadLink(uri, clock.instant().plus(signedUrlTtl), asset, version);
   }
 
-  public MediaAsset upload(UUID actorUserId, UUID workspaceId, UploadCommand command) {
-    MediaAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public MediaAsset upload(UUID actorUserId, UUID userId, UploadCommand command) {
+    MediaAccess.requireOwner(userId, actorUserId);
     contentPolicy.validateSize(command.sizeBytes());
     String declared = blankToNullOrTrim(command.declaredContentType());
     byte[] header = readPrefix(command.content());
@@ -170,7 +166,7 @@ public final class MediaAssetService {
     String license = boundedOptional("license", command.license(), 200);
     String attribution = boundedOptional("attribution", command.attribution(), 500);
     UUID assetId = idGenerator.nextId();
-    String objectKey = MediaObjectKeys.forVersion(workspaceId, assetId, 1, detected.extension());
+    String objectKey = MediaObjectKeys.forVersion(userId, assetId, 1, detected.extension());
     ObjectStoragePort.StoredObject stored;
     try (InputStream stream =
         new SequenceInputStream(new ByteArrayInputStream(header), command.content())) {
@@ -222,7 +218,7 @@ public final class MediaAssetService {
       asset =
           new MediaAsset(
               assetId,
-              workspaceId,
+              userId,
               kind,
               label,
               "",
@@ -271,7 +267,7 @@ public final class MediaAssetService {
         assetRepository.insertVersion(version);
         auditPort.record(
             new AuditEntry(
-                workspaceId,
+                userId,
                 actorUserId,
                 "MEDIA_UPLOADED",
                 "media_asset",
@@ -289,9 +285,9 @@ public final class MediaAssetService {
     }
   }
 
-  public void delete(UUID actorUserId, UUID workspaceId, UUID assetId) {
-    MediaAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    MediaAsset asset = MediaAccess.requireAsset(assetRepository, workspaceId, assetId);
+  public void delete(UUID actorUserId, UUID userId, UUID assetId) {
+    MediaAccess.requireOwner(userId, actorUserId);
+    MediaAsset asset = MediaAccess.requireAsset(assetRepository, userId, assetId);
     List<MediaAssetVersion> versions = assetRepository.listVersions(asset.id());
     // Preflight every object before deleting anything, so metadata is not invalidated and no
     // deletion starts when the storage tier cannot verify the first cleanup batch.
@@ -316,7 +312,7 @@ public final class MediaAssetService {
       assetRepository.deleteById(asset.id());
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "MEDIA_ASSET_DELETED",
               "media_asset",

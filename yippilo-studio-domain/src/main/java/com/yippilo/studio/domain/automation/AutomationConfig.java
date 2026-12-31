@@ -19,7 +19,7 @@ import java.util.UUID;
  */
 public record AutomationConfig(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID seriesId,
     boolean enabled,
     boolean paused,
@@ -28,6 +28,7 @@ public record AutomationConfig(
     List<Integer> daysOfWeek,
     String timezone,
     List<String> destinations,
+    List<UUID> socialAccountIds,
     boolean autoPublish,
     AutomationApprovalMode scriptApproval,
     AutomationApprovalMode videoApproval,
@@ -46,7 +47,7 @@ public record AutomationConfig(
 
   public AutomationConfig {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(seriesId, "seriesId");
     Objects.requireNonNull(frequency, "frequency");
     Objects.requireNonNull(timeOfDay, "timeOfDay");
@@ -87,6 +88,10 @@ public record AutomationConfig(
     daysOfWeek = days;
     timezone = zone;
     destinations = List.copyOf(normalizedDestinations);
+    socialAccountIds =
+        socialAccountIds == null
+            ? List.of()
+            : socialAccountIds.stream().filter(Objects::nonNull).distinct().toList();
     budget = budget == null ? Map.of() : Map.copyOf(budget);
   }
 
@@ -110,7 +115,7 @@ public record AutomationConfig(
       Instant updatedAt) {
     return new AutomationConfig(
         id,
-        workspaceId,
+        userId,
         seriesId,
         enabled,
         paused,
@@ -119,6 +124,7 @@ public record AutomationConfig(
         daysOfWeek,
         timezone,
         destinations,
+        socialAccountIds,
         autoPublish,
         scriptApproval,
         videoApproval,
@@ -157,7 +163,7 @@ public record AutomationConfig(
       Instant updatedAt) {
     return new AutomationConfig(
         id,
-        workspaceId,
+        userId,
         seriesId,
         enabled,
         paused,
@@ -166,6 +172,7 @@ public record AutomationConfig(
         daysOfWeek,
         timezone,
         destinations,
+        socialAccountIds,
         autoPublish,
         scriptApproval,
         videoApproval,

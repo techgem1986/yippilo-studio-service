@@ -20,7 +20,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcBackgroundJobRepository implements BackgroundJobRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, job_type, queue, status, progress, entity_id, idempotency_key, message,"
+      "id, user_id, job_type, queue, status, progress, entity_id, idempotency_key, message,"
           + " error_detail, attempts, created_at, updated_at";
 
   private final JdbcClient jdbc;
@@ -49,13 +49,13 @@ public class JdbcBackgroundJobRepository implements BackgroundJobRepository {
   public Optional<BackgroundJob> insertIfAbsent(BackgroundJob job) {
     int inserted =
         jdbc.sql(
-                "INSERT INTO background_jobs (id, workspace_id, job_type, queue, status, progress,"
+                "INSERT INTO background_jobs (id, user_id, job_type, queue, status, progress,"
                     + " entity_id, idempotency_key, message, error_detail, attempts, created_at,"
                     + " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?::uuid, ?, ?, ?, ?,"
                     + " ?::timestamptz, ?::timestamptz) ON CONFLICT (idempotency_key) DO NOTHING")
             .params(
                 job.id(),
-                job.workspaceId(),
+                job.userId(),
                 job.jobType(),
                 job.queue(),
                 job.status().name(),
@@ -132,11 +132,11 @@ public class JdbcBackgroundJobRepository implements BackgroundJobRepository {
   }
 
   @Override
-  public PageResult<BackgroundJob> listByWorkspace(
-      UUID workspaceId, String status, String jobType, int page, int size) {
-    StringBuilder where = new StringBuilder(" WHERE workspace_id = ?");
+  public PageResult<BackgroundJob> listByUser(
+      UUID userId, String status, String jobType, int page, int size) {
+    StringBuilder where = new StringBuilder(" WHERE user_id = ?");
     List<Object> filters = new ArrayList<>();
-    filters.add(workspaceId);
+    filters.add(userId);
     if (status != null) {
       where.append(" AND status = ?");
       filters.add(status);
@@ -193,7 +193,7 @@ public class JdbcBackgroundJobRepository implements BackgroundJobRepository {
   private BackgroundJob map(ResultSet rs, int rowNum) throws SQLException {
     return new BackgroundJob(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getString("job_type"),
         rs.getString("queue"),
         JobStatus.valueOf(rs.getString("status")),

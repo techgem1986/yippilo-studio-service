@@ -64,9 +64,6 @@ public class IdentityProperties {
     private String adminEmail = "";
     private String adminPassword = "";
     private String adminDisplayName = "Local Administrator";
-    private String workspaceName = "Local Workspace";
-    private String timezone = "UTC";
-    private String currency = "USD";
 
     public boolean isEnabled() {
       return enabled;
@@ -98,30 +95,6 @@ public class IdentityProperties {
 
     public void setAdminDisplayName(String adminDisplayName) {
       this.adminDisplayName = adminDisplayName;
-    }
-
-    public String getWorkspaceName() {
-      return workspaceName;
-    }
-
-    public void setWorkspaceName(String workspaceName) {
-      this.workspaceName = workspaceName;
-    }
-
-    public String getTimezone() {
-      return timezone;
-    }
-
-    public void setTimezone(String timezone) {
-      this.timezone = timezone;
-    }
-
-    public String getCurrency() {
-      return currency;
-    }
-
-    public void setCurrency(String currency) {
-      this.currency = currency;
     }
   }
 }

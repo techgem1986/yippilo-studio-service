@@ -12,7 +12,8 @@ import java.util.UUID;
  */
 public record SocialAccount(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
+    UUID aadScopeId,
     SocialPlatform platform,
     String externalAccountId,
     String accountName,
@@ -30,7 +31,7 @@ public record SocialAccount(
 
   public SocialAccount {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(platform, "platform");
     externalAccountId = requireText(externalAccountId, "externalAccountId", 160);
     accountName = requireText(accountName, "accountName", 200);
@@ -44,6 +45,14 @@ public record SocialAccount(
     Objects.requireNonNull(updatedAt, "updatedAt");
   }
 
+  /**
+   * Scope the token ciphertext is bound to: the legacy workspace id for rows migrated from the
+   * workspace model, otherwise the owning account.
+   */
+  public UUID tokenScopeId() {
+    return aadScopeId == null ? userId : aadScopeId;
+  }
+
   public boolean isConnected(Instant now) {
     return authorizationStatus == AuthorizationStatus.CONNECTED
         && (tokenExpiresAt == null || tokenExpiresAt.isAfter(now));
@@ -52,7 +61,8 @@ public record SocialAccount(
   public SocialAccount withStatus(AuthorizationStatus status, String error, Instant now) {
     return new SocialAccount(
         id,
-        workspaceId,
+        userId,
+        aadScopeId,
         platform,
         externalAccountId,
         accountName,

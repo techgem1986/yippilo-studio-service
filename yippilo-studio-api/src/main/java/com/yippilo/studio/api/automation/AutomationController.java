@@ -5,8 +5,8 @@ import static com.yippilo.studio.api.automation.AutomationDtos.AutomationConfigR
 import static com.yippilo.studio.api.automation.AutomationDtos.AutomationRunResponse;
 import static com.yippilo.studio.api.automation.AutomationDtos.PauseRequest;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.automation.AutomationConfigService;
 import com.yippilo.studio.application.automation.AutomationRunService;
 import com.yippilo.studio.domain.automation.AutomationConfig;
@@ -36,12 +36,12 @@ public class AutomationController {
 
   private final AutomationConfigService configService;
   private final AutomationRunService runService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public AutomationController(
       AutomationConfigService configService,
       AutomationRunService runService,
-      WorkspaceContextResolver contextResolver) {
+      UserContextResolver contextResolver) {
     this.configService = configService;
     this.runService = runService;
     this.contextResolver = contextResolver;
@@ -51,8 +51,8 @@ public class AutomationController {
   @Operation(summary = "List per-series automation configurations")
   public List<AutomationConfigResponse> list(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return configService.list(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return configService.list(context.userId(), context.userId()).stream()
         .map(AutomationConfigResponse::from)
         .toList();
   }
@@ -64,9 +64,9 @@ public class AutomationController {
       @RequestBody AutomationConfigRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     AutomationConfig created =
-        configService.create(context.userId(), context.workspaceId(), body.toCommand());
+        configService.create(context.userId(), context.userId(), body.toCommand());
     return ResponseEntity.created(URI.create("/api/v1/automation/configurations/" + created.id()))
         .body(AutomationConfigResponse.from(created));
   }
@@ -75,9 +75,8 @@ public class AutomationController {
   @Operation(summary = "Automation configuration details")
   public AutomationConfigResponse get(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return AutomationConfigResponse.from(
-        configService.get(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return AutomationConfigResponse.from(configService.get(context.userId(), context.userId(), id));
   }
 
   @PutMapping("/configurations/{id}")
@@ -87,17 +86,17 @@ public class AutomationController {
       @RequestBody AutomationConfigRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return AutomationConfigResponse.from(
-        configService.update(context.userId(), context.workspaceId(), id, body.toCommand()));
+        configService.update(context.userId(), context.userId(), id, body.toCommand()));
   }
 
   @DeleteMapping("/configurations/{id}")
   @Operation(summary = "Delete automation configuration (ADMIN)")
   public ResponseEntity<Void> delete(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    configService.delete(context.userId(), context.workspaceId(), id);
+    UserContext context = contextResolver.resolve(authentication, request);
+    configService.delete(context.userId(), context.userId(), id);
     return ResponseEntity.noContent().build();
   }
 
@@ -108,28 +107,27 @@ public class AutomationController {
       @RequestBody(required = false) PauseRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return AutomationConfigResponse.from(
         configService.pause(
-            context.userId(), context.workspaceId(), id, body == null ? null : body.reason()));
+            context.userId(), context.userId(), id, body == null ? null : body.reason()));
   }
 
   @PostMapping("/{id}/resume")
   @Operation(summary = "Resume automation for a series")
   public AutomationConfigResponse resume(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return AutomationConfigResponse.from(
-        configService.resume(context.userId(), context.workspaceId(), id));
+        configService.resume(context.userId(), context.userId(), id));
   }
 
   @PostMapping("/{id}/run")
   @Operation(summary = "Trigger one automation run now (same gates as a scheduled run)")
   public AutomationRunResponse runNow(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return AutomationRunResponse.from(
-        runService.runNow(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return AutomationRunResponse.from(runService.runNow(context.userId(), context.userId(), id));
   }
 
   @GetMapping("/runs")
@@ -138,8 +136,8 @@ public class AutomationController {
       @RequestParam(required = false) UUID seriesId,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return runService.list(context.userId(), context.workspaceId(), seriesId).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return runService.list(context.userId(), context.userId(), seriesId).stream()
         .map(AutomationRunResponse::from)
         .toList();
   }

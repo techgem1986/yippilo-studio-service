@@ -73,6 +73,7 @@ class FfmpegCommandBuilderTest {
     assertThat(args).contains(DIR.resolve("out.mp4").toString());
     String filter = args.get(args.indexOf("-filter_complex") + 1);
     assertThat(filter)
+        .contains("scale=720*2:1280*2:flags=lanczos")
         .contains("zoompan=z='min(zoom+0.003750,1.18)'")
         .contains(
             "format=rgba,tpad=stop_mode=clone:stop_duration=2,fps=24,trim=duration=2,"
@@ -82,13 +83,95 @@ class FfmpegCommandBuilderTest {
         .contains("xfade=transition=fade:duration=0.5:offset=1.5")
         .doesNotContain("concat=n=2")
         .contains("amix=inputs=2:duration=longest:normalize=0")
-        .contains("sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400")
+        .contains("sidechaincompress=threshold=0.03:ratio=8:attack=20:release=1000")
         .contains("loudnorm=I=-14:TP=-1.5:LRA=7")
         .contains("gblur=sigma=24")
         .contains("out_color_matrix=bt709:out_range=tv")
         .contains("scale=720:1280");
     // User content is never embedded in the filter graph: only labels and server numbers.
     assertThat(filter).doesNotContain("scene-1.png").doesNotContain("subtitle");
+  }
+
+  @Test
+  void keepsTheFilterGraphWellFormedForASquareStillwithMotionOverABlurredBackdrop() {
+    MediaRenderer.SceneInput square =
+        new MediaRenderer.SceneInput(
+            DIR.resolve("scene-1.png"),
+            VisualType.IMAGE,
+            new BigDecimal("3"),
+            MotionEffect.SLOW_ZOOM_IN,
+            TransitionKind.CUT,
+            List.of(),
+            false); // a square still on a 9:16 frame: blurred backdrop, no cover crop
+    MediaRenderer.RenderRequest request =
+        new MediaRenderer.RenderRequest(
+            DIR,
+            1080,
+            1920,
+            30,
+            RenderQuality.STANDARD,
+            List.of(square),
+            null,
+            null,
+            null,
+            DIR.resolve("out.mp4"),
+            DIR.resolve("thumb.jpg"));
+
+    List<String> args = FfmpegCommandBuilder.videoPlan(request).arguments();
+    String filter = args.get(args.indexOf("-filter_complex") + 1);
+
+    // A label immediately followed by a comma ("[comp0],scale=…") makes FFmpeg read an empty
+    // filter name and abort the render with "No such filter: ''" (exit 8).
+    assertThat(filter).doesNotContain("],").doesNotContain(",,").doesNotContain((";,"));
+    assertThat(filter).contains("[comp0]scale=1080*2:1920*2:flags=lanczos,zoompan=");
+    assertThat(filter).contains("gblur=sigma=24");
+  }
+
+  @Test
+  void delaysTheNarrationByTheBrandedWelcomeFrameInBothAudioPasses() {
+    MediaRenderer.SceneInput intro =
+        new MediaRenderer.SceneInput(
+            DIR.resolve("brand-intro.png"),
+            VisualType.IMAGE,
+            new BigDecimal("2"),
+            MotionEffect.NONE,
+            TransitionKind.CUT,
+            List.of(),
+            true);
+    MediaRenderer.SceneInput scene =
+        new MediaRenderer.SceneInput(
+            DIR.resolve("scene-1.png"),
+            VisualType.IMAGE,
+            new BigDecimal("4"),
+            MotionEffect.NONE,
+            TransitionKind.CUT,
+            List.of(),
+            true);
+    MediaRenderer.RenderRequest request =
+        new MediaRenderer.RenderRequest(
+            DIR,
+            1080,
+            1920,
+            30,
+            RenderQuality.STANDARD,
+            List.of(intro, scene),
+            DIR.resolve("music.mp3"),
+            DIR.resolve("narration.wav"),
+            null,
+            DIR.resolve("out.mp4"),
+            DIR.resolve("thumb.jpg"),
+            null,
+            null,
+            new BigDecimal("2.0"));
+
+    List<String> args = FfmpegCommandBuilder.videoPlan(request).arguments();
+    String filter = args.get(args.indexOf("-filter_complex") + 1);
+    // The narration starts after the 2 s welcome frame; the music bed is not delayed.
+    assertThat(filter).contains("adelay=2000:all=1");
+    assertThat(filter).contains("atrim=duration=6");
+    // The loudness measurement pass mixes the same delayed narration, so the two agree.
+    List<String> measure = FfmpegCommandBuilder.audioLoudnessPlan(request).arguments();
+    assertThat(measure.get(measure.indexOf("-filter_complex") + 1)).contains("adelay=2000:all=1");
   }
 
   @Test
@@ -195,6 +278,38 @@ class FfmpegCommandBuilderTest {
             DIR.resolve("out.mp4"),
             DIR.resolve("thumb.jpg"));
     assertThat(FfmpegCommandBuilder.audioLoudnessPlan(silent)).isNull();
+  }
+
+  @Test
+  void drawsCaptionsFromOneAssFileWithLibassAndBundledFonts() {
+    MediaRenderer.SceneInput scene =
+        image("scene-1.png", "4", MotionEffect.NONE, TransitionKind.CUT, null);
+    MediaRenderer.RenderRequest request =
+        new MediaRenderer.RenderRequest(
+            DIR,
+            1080,
+            1920,
+            30,
+            RenderQuality.STANDARD,
+            List.of(scene),
+            null,
+            null,
+            null,
+            DIR.resolve("out.mp4"),
+            DIR.resolve("thumb.jpg"),
+            DIR.resolve("captions.ass"),
+            DIR.resolve("fonts"));
+
+    FfmpegCommandBuilder.Plan plan = FfmpegCommandBuilder.videoPlan(request);
+    String filter = plan.arguments().get(plan.arguments().indexOf("-filter_complex") + 1);
+
+    assertThat(filter)
+        .contains("ass=filename='")
+        .contains("captions.ass'")
+        .contains(":fontsdir='")
+        .contains("fonts'")
+        .contains("[vsubs]");
+    assertThat(plan.arguments()).contains("-map", "[vsubs]");
   }
 
   @Test

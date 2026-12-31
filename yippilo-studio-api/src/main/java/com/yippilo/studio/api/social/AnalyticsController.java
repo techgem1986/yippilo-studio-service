@@ -2,8 +2,8 @@ package com.yippilo.studio.api.social;
 
 import static com.yippilo.studio.api.social.SocialDtos.AnalyticsOverviewResponse;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.social.SocialAnalyticsService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -14,17 +14,17 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Workspace social analytics endpoints (FR-SOC-014). */
+/** User social analytics endpoints (FR-SOC-014). */
 @RestController
 @RequestMapping("/api/v1/analytics")
 @Tag(name = "Analytics")
 public class AnalyticsController {
 
   private final SocialAnalyticsService analyticsService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public AnalyticsController(
-      SocialAnalyticsService analyticsService, WorkspaceContextResolver contextResolver) {
+      SocialAnalyticsService analyticsService, UserContextResolver contextResolver) {
     this.analyticsService = analyticsService;
     this.contextResolver = contextResolver;
   }
@@ -33,17 +33,17 @@ public class AnalyticsController {
   @Operation(summary = "Analytics overview with provider-supported engagement metrics")
   public AnalyticsOverviewResponse overview(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return AnalyticsOverviewResponse.from(
-        analyticsService.overview(context.userId(), context.workspaceId()));
+        analyticsService.overview(context.userId(), context.userId()));
   }
 
   @PostMapping("/engagement/sync")
   @Operation(summary = "Capture fresh engagement snapshots for published posts")
   public AnalyticsOverviewResponse sync(Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    analyticsService.captureSnapshots(context.workspaceId());
+    UserContext context = contextResolver.resolve(authentication, request);
+    analyticsService.captureSnapshots(context.userId());
     return AnalyticsOverviewResponse.from(
-        analyticsService.overview(context.userId(), context.workspaceId()));
+        analyticsService.overview(context.userId(), context.userId()));
   }
 }

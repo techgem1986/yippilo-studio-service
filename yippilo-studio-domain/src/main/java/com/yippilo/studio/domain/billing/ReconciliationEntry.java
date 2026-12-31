@@ -12,7 +12,7 @@ import java.util.UUID;
  */
 public record ReconciliationEntry(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID reservationId,
     UUID referenceId,
     BillingLedger ledger,
@@ -25,7 +25,7 @@ public record ReconciliationEntry(
 
   public ReconciliationEntry {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(referenceId, "referenceId");
     Objects.requireNonNull(ledger, "ledger");
     requireNonNegative(estimatedAmount, "estimatedAmount");

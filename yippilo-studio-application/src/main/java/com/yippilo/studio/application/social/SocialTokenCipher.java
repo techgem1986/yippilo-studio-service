@@ -8,8 +8,9 @@ import java.util.UUID;
 
 /**
  * Encrypts/decrypts social OAuth tokens with the shared AES-256-GCM {@link SecretCipher}
- * (FR-SOC-010, SRS §10). AAD is bound to {@code workspaceId|platform|accountKey} so ciphertext from
- * one account cannot be replayed for another. Tokens are never logged or returned in API responses.
+ * (FR-SOC-010, SRS §10). AAD is bound to {@code scopeId|accountId} so ciphertext from one account
+ * cannot be replayed for another; migrated rows keep their legacy workspace scope ({@code
+ * SocialAccount.tokenScopeId()}). Tokens are never logged or returned in API responses.
  */
 public final class SocialTokenCipher {
 
@@ -21,9 +22,9 @@ public final class SocialTokenCipher {
     this.cipher = cipher;
   }
 
-  public EncryptedSecret encrypt(UUID workspaceId, UUID accountId, String token) {
+  public EncryptedSecret encrypt(UUID scopeId, UUID accountId, String token) {
     try {
-      SecretCipher.EncryptedSecret encrypted = cipher.encrypt(token, aad(workspaceId, accountId));
+      SecretCipher.EncryptedSecret encrypted = cipher.encrypt(token, aad(scopeId, accountId));
       return new EncryptedSecret(encrypted.ciphertext(), encrypted.keyVersion());
     } catch (SecretCipherUnavailableException exception) {
       throw exception;
@@ -36,12 +37,12 @@ public final class SocialTokenCipher {
     }
   }
 
-  public String decrypt(UUID workspaceId, UUID accountId, byte[] ciphertext, String keyVersion) {
+  public String decrypt(UUID scopeId, UUID accountId, byte[] ciphertext, String keyVersion) {
     if (ciphertext == null) {
       return null;
     }
     try {
-      return cipher.decrypt(ciphertext, keyVersion, aad(workspaceId, accountId));
+      return cipher.decrypt(ciphertext, keyVersion, aad(scopeId, accountId));
     } catch (SecretCipherUnavailableException exception) {
       throw exception;
     } catch (RuntimeException exception) {
@@ -53,12 +54,7 @@ public final class SocialTokenCipher {
     }
   }
 
-  private static String aad(UUID workspaceId, UUID accountId) {
-    return "social:" + workspaceId + "|" + accountId;
-  }
-
-  /** Visible for tests: the AAD string a token is bound to. */
-  static String aadFor(UUID workspaceId, UUID accountId) {
-    return aad(workspaceId, accountId);
+  private static String aad(UUID scopeId, UUID accountId) {
+    return "social:" + scopeId + "|" + accountId;
   }
 }

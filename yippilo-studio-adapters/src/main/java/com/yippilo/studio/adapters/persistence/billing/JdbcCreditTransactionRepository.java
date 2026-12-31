@@ -22,7 +22,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcCreditTransactionRepository implements CreditTransactionRepository {
 
   private static final String COLUMNS =
-      "id, billing_account_id, workspace_id, ledger, transaction_type, amount, currency,"
+      "id, billing_account_id, user_id, ledger, transaction_type, amount, currency,"
           + " reference_id, description, created_at";
 
   private final JdbcClient jdbc;
@@ -34,13 +34,13 @@ public class JdbcCreditTransactionRepository implements CreditTransactionReposit
   @Override
   public CreditTransaction append(CreditTransaction transaction) {
     jdbc.sql(
-            "INSERT INTO credit_transactions (id, billing_account_id, workspace_id, ledger,"
+            "INSERT INTO credit_transactions (id, billing_account_id, user_id, ledger,"
                 + " transaction_type, amount, currency, reference_id, description, created_at)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz)")
         .params(
             transaction.id(),
             transaction.billingAccountId(),
-            transaction.workspaceId(),
+            transaction.userId(),
             transaction.ledger().name(),
             transaction.type().name(),
             transaction.amount(),
@@ -53,45 +53,44 @@ public class JdbcCreditTransactionRepository implements CreditTransactionReposit
   }
 
   @Override
-  public List<CreditTransaction> listByWorkspace(
-      UUID workspaceId, BillingLedger ledger, int offset, int limit) {
+  public List<CreditTransaction> listByUser(
+      UUID userId, BillingLedger ledger, int offset, int limit) {
     if (ledger == null) {
       return jdbc.sql(
               "SELECT "
                   + COLUMNS
-                  + " FROM credit_transactions WHERE workspace_id = ?"
+                  + " FROM credit_transactions WHERE user_id = ?"
                   + " ORDER BY created_at DESC, id LIMIT ? OFFSET ?")
-          .params(workspaceId, Math.max(1, limit), Math.max(0, offset))
+          .params(userId, Math.max(1, limit), Math.max(0, offset))
           .query(this::map)
           .list();
     }
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM credit_transactions WHERE workspace_id = ? AND ledger ="
+                + " FROM credit_transactions WHERE user_id = ? AND ledger ="
                 + " ? ORDER BY created_at DESC, id LIMIT ? OFFSET ?")
-        .params(workspaceId, ledger.name(), Math.max(1, limit), Math.max(0, offset))
+        .params(userId, ledger.name(), Math.max(1, limit), Math.max(0, offset))
         .query(this::map)
         .list();
   }
 
   @Override
-  public long countByWorkspace(UUID workspaceId, BillingLedger ledger) {
+  public long countByUser(UUID userId, BillingLedger ledger) {
     if (ledger == null) {
-      return jdbc.sql("SELECT count(*) FROM credit_transactions WHERE workspace_id = ?")
-          .param(workspaceId)
+      return jdbc.sql("SELECT count(*) FROM credit_transactions WHERE user_id = ?")
+          .param(userId)
           .query(Long.class)
           .single();
     }
-    return jdbc.sql(
-            "SELECT count(*) FROM credit_transactions WHERE workspace_id = ? AND ledger = ?")
-        .params(workspaceId, ledger.name())
+    return jdbc.sql("SELECT count(*) FROM credit_transactions WHERE user_id = ? AND ledger = ?")
+        .params(userId, ledger.name())
         .query(Long.class)
         .single();
   }
 
   @Override
-  public LedgerTotals totals(UUID workspaceId, BillingLedger ledger, String currency) {
+  public LedgerTotals totals(UUID userId, BillingLedger ledger, String currency) {
     String currencyValue =
         currency == null ? "" : currency.trim().toUpperCase(java.util.Locale.ROOT);
     return jdbc.sql(
@@ -101,8 +100,8 @@ public class JdbcCreditTransactionRepository implements CreditTransactionReposit
                 + " COALESCE(SUM(amount) FILTER (WHERE transaction_type = 'DEBIT'), 0) AS debit,"
                 + " COALESCE(SUM(amount) FILTER (WHERE transaction_type = 'RELEASE'), 0) AS release,"
                 + " COALESCE(SUM(amount) FILTER (WHERE transaction_type = 'REFUND'), 0) AS refund"
-                + " FROM credit_transactions WHERE workspace_id = ? AND ledger = ? AND currency = ?")
-        .params(workspaceId, ledger.name(), currencyValue)
+                + " FROM credit_transactions WHERE user_id = ? AND ledger = ? AND currency = ?")
+        .params(userId, ledger.name(), currencyValue)
         .query((rs, rowNum) ->
             new LedgerTotals(
                 rs.getBigDecimal("top_up"),
@@ -118,7 +117,7 @@ public class JdbcCreditTransactionRepository implements CreditTransactionReposit
     return new CreditTransaction(
         rs.getObject("id", UUID.class),
         rs.getObject("billing_account_id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         BillingLedger.valueOf(rs.getString("ledger")),
         CreditTransactionType.valueOf(rs.getString("transaction_type")),
         amount,

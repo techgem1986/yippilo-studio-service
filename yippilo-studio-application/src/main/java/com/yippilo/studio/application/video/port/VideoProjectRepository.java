@@ -17,7 +17,7 @@ public interface VideoProjectRepository {
   /** Loads the project with a row lock for serialised manifest revision and render allocation. */
   Optional<VideoProject> findByIdForUpdate(UUID id);
 
-  List<VideoProject> listByWorkspace(UUID workspaceId);
+  List<VideoProject> listByUser(UUID userId);
 
   boolean deleteById(UUID id);
 }

@@ -5,6 +5,7 @@ import com.yippilo.studio.domain.automation.AutomationApprovalMode;
 import com.yippilo.studio.domain.automation.AutomationConfig;
 import com.yippilo.studio.domain.automation.AutomationFrequency;
 import com.yippilo.studio.domain.automation.AutomationSchedule;
+import com.yippilo.studio.domain.content.ApprovalMode;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.format.DateTimeParseException;
@@ -23,24 +24,38 @@ final class AutomationConfigSupport {
 
   static AutomationConfig build(
       UUID id,
-      UUID workspaceId,
+      UUID userId,
       UUID seriesId,
       AutomationConfigService.SaveCommand command,
       UUID createdBy,
       Instant createdAt,
       Instant updatedAt,
-      AutomationConfig current) {
+      AutomationConfig current,
+      ApprovalMode seriesApprovalMode) {
     AutomationFrequency frequency =
         AutomationFrequency.parse(command.frequency())
             .orElseThrow(() ->
                 ApplicationException.validation(
                     "INVALID_AUTOMATION_FREQUENCY", "frequency must be DAILY or WEEKLY."));
     LocalTime timeOfDay = parseTime(command.timeOfDay());
+    // Omitted gates fall back to the configuration being updated, then to the series policy. A
+    // FULLY_AUTOMATED series runs without a manual gate; every other policy keeps the safe MANUAL
+    // default. Without this an omitted gate silently parked every journey run at the script gate.
     AutomationApprovalMode scriptApproval =
-        parseApproval(command.scriptApproval(), "scriptApproval");
-    AutomationApprovalMode videoApproval = parseApproval(command.videoApproval(), "videoApproval");
+        parseApproval(
+            command.scriptApproval(),
+            "scriptApproval",
+            current == null ? defaultApproval(seriesApprovalMode) : current.scriptApproval());
+    AutomationApprovalMode videoApproval =
+        parseApproval(
+            command.videoApproval(),
+            "videoApproval",
+            current == null ? defaultApproval(seriesApprovalMode) : current.videoApproval());
     AutomationApprovalMode publishingApproval =
-        parseApproval(command.publishingApproval(), "publishingApproval");
+        parseApproval(
+            command.publishingApproval(),
+            "publishingApproval",
+            current == null ? defaultApproval(seriesApprovalMode) : current.publishingApproval());
     boolean enabled =
         command.enabled() != null ? command.enabled() : (current == null || current.enabled());
     boolean autoPublish =
@@ -51,6 +66,8 @@ final class AutomationConfigSupport {
     String pauseReason = current == null ? null : current.pauseReason();
     List<Integer> days = command.daysOfWeek() == null ? List.of() : command.daysOfWeek();
     List<String> destinations = command.destinations() == null ? List.of() : command.destinations();
+    List<UUID> socialAccountIds =
+        command.socialAccountIds() == null ? List.of() : command.socialAccountIds();
     Map<String, Object> budget = command.budget() == null ? Map.of() : command.budget();
     Instant nextRunAt;
     try {
@@ -66,7 +83,7 @@ final class AutomationConfigSupport {
     try {
       return new AutomationConfig(
           id,
-          workspaceId,
+          userId,
           seriesId,
           enabled,
           paused,
@@ -75,6 +92,7 @@ final class AutomationConfigSupport {
           days,
           command.timezone(),
           destinations,
+          socialAccountIds,
           autoPublish,
           scriptApproval,
           videoApproval,
@@ -104,13 +122,23 @@ final class AutomationConfigSupport {
     }
   }
 
-  private static AutomationApprovalMode parseApproval(String value, String field) {
+  private static AutomationApprovalMode parseApproval(
+      String value, String field, AutomationApprovalMode fallback) {
     if (value == null || value.isBlank()) {
-      return AutomationApprovalMode.MANUAL;
+      return fallback;
     }
     return AutomationApprovalMode.parse(value)
         .orElseThrow(() ->
             ApplicationException.validation(
                 "INVALID_APPROVAL_MODE", field + " must be MANUAL or AUTOMATIC."));
+  }
+
+  /**
+   * Series policy → gate default: only an explicitly fully automated series runs without a gate.
+   */
+  private static AutomationApprovalMode defaultApproval(ApprovalMode seriesApprovalMode) {
+    return seriesApprovalMode == ApprovalMode.FULLY_AUTOMATED
+        ? AutomationApprovalMode.AUTOMATIC
+        : AutomationApprovalMode.MANUAL;
   }
 }

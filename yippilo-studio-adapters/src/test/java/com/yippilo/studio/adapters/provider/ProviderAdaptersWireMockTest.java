@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
+import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
 import com.yippilo.studio.application.provider.ai.CredentialContext;
 import com.yippilo.studio.application.provider.ai.DiscoveredModel;
 import com.yippilo.studio.application.provider.ai.ImageGenerationProvider;
@@ -29,6 +30,8 @@ import com.yippilo.studio.domain.provider.Capability;
 import com.yippilo.studio.domain.provider.DiscoverySource;
 import com.yippilo.studio.domain.provider.HealthStatus;
 import com.yippilo.studio.domain.provider.ValidationStatus;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigDecimal;
@@ -37,6 +40,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
+import javax.imageio.ImageIO;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,6 +79,17 @@ class ProviderAdaptersWireMockTest {
       return Files.readString(Path.of("src/test/resources/wiremock", name));
     } catch (IOException exception) {
       throw new UncheckedIOException("Could not read WireMock fixture " + name, exception);
+    }
+  }
+
+  /** A tiny valid PNG so the adapter can read real image dimensions back from the response. */
+  private static byte[] png(int width, int height) {
+    BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+    try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+      ImageIO.write(image, "png", out);
+      return out.toByteArray();
+    } catch (IOException exception) {
+      throw new UncheckedIOException("Could not encode a test PNG", exception);
     }
   }
 
@@ -284,7 +300,7 @@ class ProviderAdaptersWireMockTest {
     SpeechGenerationProvider.SpeechGenerationResult speech =
         adapter.generate(
             new SpeechGenerationProvider.SpeechGenerationRequest(
-                ctx, "aura-asteria-en", "hello", "voice", "req-2"));
+                ctx, "aura-asteria-en", "hello", "voice", null, "req-2"));
     assertThat(speech.audioBytes()).containsExactly(1, 2, 3);
     assertThat(speech.mimeType()).isEqualTo("audio/mpeg");
   }
@@ -354,8 +370,22 @@ class ProviderAdaptersWireMockTest {
     SpeechGenerationProvider.SpeechGenerationResult speech =
         adapter.generate(
             new SpeechGenerationProvider.SpeechGenerationRequest(
-                ctx, "eleven_multilingual_v2", "hello", null, "req-1"));
+                ctx, "eleven_multilingual_v2", "hello", null, null, "req-1"));
     assertThat(speech.audioBytes()).containsExactly(7, 8);
+
+    // A multilingual model receives the narration language; other models must not get the field.
+    SpeechGenerationProvider.SpeechGenerationResult spanish =
+        adapter.generate(
+            new SpeechGenerationProvider.SpeechGenerationRequest(
+                ctx, "eleven_multilingual_v2", "hola", null, "es", "req-3"));
+    assertThat(spanish.audioBytes()).containsExactly(7, 8);
+    adapter.generate(
+        new SpeechGenerationProvider.SpeechGenerationRequest(
+            ctx, "eleven_monolingual_v1", "hello", null, "es", "req-4"));
+    server.verify(
+        1,
+        postRequestedFor(urlPathEqualTo("/el/v1/text-to-speech/voice-1"))
+            .withRequestBody(containing("\"language_code\":\"es\"")));
 
     MusicGenerationProvider.MusicGenerationResult music =
         adapter.generate(
@@ -568,7 +598,7 @@ class ProviderAdaptersWireMockTest {
     var speech =
         adapter.generate(
             new com.yippilo.studio.application.provider.ai.SpeechGenerationProvider
-                .SpeechGenerationRequest(ctx, "@cf/deepgram/aura-1-tts", "Hello", null, "r"));
+                .SpeechGenerationRequest(ctx, "@cf/deepgram/aura-1-tts", "Hello", null, null, "r"));
     assertThat(speech.audioBytes()).containsExactly(3, 4);
     assertThat(speech.mimeType()).isEqualTo("audio/mpeg");
 
@@ -688,6 +718,151 @@ class ProviderAdaptersWireMockTest {
   }
 
   @Test
+  void cloudflareImageRequestOmitsFrameSizeForModelsThatDoNotDeclareIt() {
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "image/png")
+                    .withBody(png(16, 16))));
+
+    CloudflareWorkersAiProviderAdapter adapter = new CloudflareWorkersAiProviderAdapter(TRANSPORT);
+    ImageGenerationProvider.ImageGenerationResult image =
+        adapter.generate(
+            new ImageGenerationProvider.ImageGenerationRequest(
+                cloudflareContext(),
+                "@cf/black-forest-labs/flux-1-schnell",
+                "a dog",
+                768,
+                1344,
+                "req-flux-size"));
+
+    // flux-1-schnell declares only prompt and steps with additionalProperties: false, so sending a
+    // frame size makes Cloudflare answer 5006 "Additional or unevaluated properties".
+    assertThat(server.getAllServeEvents().get(0).getRequest().getBodyAsString())
+        .contains("\"prompt\":\"a dog\"")
+        .doesNotContain("width")
+        .doesNotContain("height");
+    // The square frame the model actually returned is recorded, not the requested 9:16 size.
+    assertThat(image.width()).isEqualTo(16);
+    assertThat(image.height()).isEqualTo(16);
+  }
+
+  @Test
+  void cloudflareImageFrameSizeIsSentClampedToModelsThatDeclareIt() {
+    String phoenixPath = CF_ACCOUNT + "/run/@cf/leonardo/phoenix-1.0";
+    server.stubFor(
+        post(urlPathEqualTo(phoenixPath))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "image/png")
+                    .withBody(png(8, 12))));
+
+    CloudflareWorkersAiProviderAdapter adapter = new CloudflareWorkersAiProviderAdapter(TRANSPORT);
+    ImageGenerationProvider.ImageGenerationResult vertical =
+        adapter.generate(
+            new ImageGenerationProvider.ImageGenerationRequest(
+                cloudflareContext(),
+                "@cf/leonardo/phoenix-1.0",
+                "a cat",
+                768,
+                1344,
+                "req-phoenix-vertical"));
+    adapter.generate(
+        new ImageGenerationProvider.ImageGenerationRequest(
+            cloudflareContext(),
+            "@cf/leonardo/phoenix-1.0",
+            "a cat",
+            4096,
+            4096,
+            "req-phoenix-huge"));
+
+    List<ServeEvent> events = server.getAllServeEvents();
+    assertThat(events).hasSize(2);
+    // phoenix-1.0 declares width/height up to 2048 per side, so the vertical frame is passed
+    // through.
+    assertThat(events.get(1).getRequest().getBodyAsString())
+        .contains("\"width\":768")
+        .contains("\"height\":1344");
+    // Larger requests are clamped to the documented maximum instead of being rejected.
+    assertThat(events.get(0).getRequest().getBodyAsString())
+        .contains("\"width\":2048")
+        .contains("\"height\":2048");
+    assertThat(vertical.width()).isEqualTo(8);
+    assertThat(vertical.height()).isEqualTo(12);
+  }
+
+  @Test
+  void cloudflareWhisperWordTimestampsBecomeWordTimings() {
+    server.stubFor(
+        post(urlPathEqualTo(CF_ACCOUNT + "/run/@cf/openai/whisper"))
+            .withRequestBody(containing("\"audio\":[1,2]"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"success\":true,\"result\":{\"text\":\"hello whisper world\","
+                            + "\"word_count\":3,\"words\":["
+                            + "{\"word\":\"hello\",\"start\":0.0,\"end\":0.4},"
+                            + "{\"word\":\"whisper\",\"start\":0.4,\"end\":1.05},"
+                            + "{\"word\":\"world\",\"start\":1.05,\"end\":1.6}]}}")));
+
+    CloudflareWorkersAiProviderAdapter adapter = new CloudflareWorkersAiProviderAdapter(TRANSPORT);
+    var transcription =
+        adapter.transcribe(
+            new SpeechRecognitionProvider.TranscriptionRequest(
+                cloudflareContext(),
+                "@cf/openai/whisper",
+                new byte[] {1, 2},
+                "audio/mpeg",
+                "en",
+                "req-whisper-words"));
+
+    assertThat(transcription.transcript()).isEqualTo("hello whisper world");
+    // The audio goes out as an array of unsigned byte values, which is what the Workers AI
+    // speech-recognition input schema declares (a base64 string is rejected with error 5006).
+    server.verify(1, postRequestedFor(urlPathEqualTo(CF_ACCOUNT + "/run/@cf/openai/whisper")));
+    assertThat(transcription.words())
+        .extracting(SpeechRecognitionProvider.WordTiming::word)
+        .containsExactly("hello", "whisper", "world");
+    // Whisper reports seconds; WordTiming carries milliseconds.
+    assertThat(transcription.words().get(0).startMs()).isZero();
+    assertThat(transcription.words().get(0).endMs()).isEqualTo(400);
+    assertThat(transcription.words().get(1).startMs()).isEqualTo(400);
+    assertThat(transcription.words().get(1).endMs()).isEqualTo(1050);
+    assertThat(transcription.words().get(2).startMs()).isEqualTo(1050);
+    assertThat(transcription.words().get(2).endMs()).isEqualTo(1600);
+
+    // A model that reports words without timestamps (the real-time flux model carries only a
+    // confidence) yields no timings, so the renderer falls back to estimated caption timing
+    // instead of mistaking the words for timed ones.
+    server.stubFor(
+        post(urlPathEqualTo(CF_ACCOUNT + "/run/@cf/deepgram/flux"))
+            .willReturn(
+                aResponse()
+                    .withStatus(200)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"success\":true,\"result\":{\"text\":\"hello flux\","
+                            + "\"words\":[{\"word\":\"hello\",\"confidence\":0.9},"
+                            + "{\"word\":\"flux\",\"confidence\":0.8}]}}")));
+    var untimed =
+        adapter.transcribe(
+            new SpeechRecognitionProvider.TranscriptionRequest(
+                cloudflareContext(),
+                "@cf/deepgram/flux",
+                new byte[] {1, 2},
+                "audio/mpeg",
+                "en",
+                "req-flux-words"));
+    assertThat(untimed.transcript()).isEqualTo("hello flux");
+    assertThat(untimed.words()).isEmpty();
+  }
+
+  @Test
   void cloudflareErrorsAreClassifiedByProviderErrorCode() {
     CloudflareWorkersAiProviderAdapter adapter = new CloudflareWorkersAiProviderAdapter(TRANSPORT);
     CredentialContext ctx = cloudflareContext();
@@ -717,6 +892,28 @@ class ProviderAdaptersWireMockTest {
                     .withBody(
                         "{\"success\":false,\"errors\":[{\"code\":3036,\"message\":\"You have used"
                             + " up your daily free allocation of 10,000 neurons.\"}]}")));
+    assertThatThrownBy(() -> adapter.generate(fluxRequest(ctx)))
+        .isInstanceOfSatisfying(
+            ProviderCallException.class,
+            failure -> {
+              assertThat(failure.failureType()).isEqualTo(ProviderFailureType.RATE_LIMITED);
+              assertThat(failure.retryable()).isFalse();
+              assertThat(failure.getMessage()).contains("10,000 neurons");
+            });
+
+    // 4006 is how Cloudflare's image models report the same daily allocation: HTTP 400, but a
+    // quota rejection rather than an invalid request.
+    server.resetAll();
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .willReturn(
+                aResponse()
+                    .withStatus(400)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"success\":false,\"errors\":[{\"code\":4006,\"message\":\"you have used up"
+                            + " your daily free allocation of 10,000 neurons, please upgrade to"
+                            + " Cloudflare's Workers Paid plan if you would like to continue\"}]}")));
     assertThatThrownBy(() -> adapter.generate(fluxRequest(ctx)))
         .isInstanceOfSatisfying(
             ProviderCallException.class,

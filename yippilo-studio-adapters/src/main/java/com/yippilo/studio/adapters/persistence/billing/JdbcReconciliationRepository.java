@@ -18,7 +18,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcReconciliationRepository implements ReconciliationRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, reservation_id, reference_id, ledger, estimated_amount, actual_amount,"
+      "id, user_id, reservation_id, reference_id, ledger, estimated_amount, actual_amount,"
           + " released_amount, currency, outcome, created_at";
 
   private final JdbcClient jdbc;
@@ -30,12 +30,12 @@ public class JdbcReconciliationRepository implements ReconciliationRepository {
   @Override
   public ReconciliationEntry append(ReconciliationEntry entry) {
     jdbc.sql(
-            "INSERT INTO reconciliation_entries (id, workspace_id, reservation_id, reference_id,"
+            "INSERT INTO reconciliation_entries (id, user_id, reservation_id, reference_id,"
                 + " ledger, estimated_amount, actual_amount, released_amount, currency, outcome,"
                 + " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz)")
         .params(
             entry.id(),
-            entry.workspaceId(),
+            entry.userId(),
             entry.reservationId(),
             entry.referenceId(),
             entry.ledger().name(),
@@ -50,13 +50,13 @@ public class JdbcReconciliationRepository implements ReconciliationRepository {
   }
 
   @Override
-  public List<ReconciliationEntry> listByWorkspace(UUID workspaceId, int limit) {
+  public List<ReconciliationEntry> listByUser(UUID userId, int limit) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM reconciliation_entries WHERE workspace_id = ?"
+                + " FROM reconciliation_entries WHERE user_id = ?"
                 + " ORDER BY created_at DESC, id LIMIT ?")
-        .params(workspaceId, Math.max(1, limit))
+        .params(userId, Math.max(1, limit))
         .query(this::map)
         .list();
   }
@@ -64,7 +64,7 @@ public class JdbcReconciliationRepository implements ReconciliationRepository {
   private ReconciliationEntry map(ResultSet rs, int rowNum) throws SQLException {
     return new ReconciliationEntry(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("reservation_id", UUID.class),
         rs.getObject("reference_id", UUID.class),
         BillingLedger.valueOf(rs.getString("ledger")),

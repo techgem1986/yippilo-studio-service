@@ -10,7 +10,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
-/** Read-only audit trail queries for the workspace activity feed (T069). */
+/** Read-only audit trail queries for the user activity feed (T069). */
 @Repository
 public class JdbcAuditQueryAdapter implements AuditQueryPort {
 
@@ -23,11 +23,11 @@ public class JdbcAuditQueryAdapter implements AuditQueryPort {
   }
 
   @Override
-  public List<ActivityEntry> recent(UUID workspaceId, int limit) {
+  public List<ActivityEntry> recent(UUID userId, int limit) {
     return jdbc.sql(
             "SELECT id, action, entity_type, entity_id, created_at FROM audit_logs"
-                + " WHERE workspace_id = ? ORDER BY created_at DESC, id LIMIT ?")
-        .params(workspaceId, Math.min(Math.max(1, limit), MAX_LIMIT))
+                + " WHERE user_id = ? ORDER BY created_at DESC, id LIMIT ?")
+        .params(userId, Math.min(Math.max(1, limit), MAX_LIMIT))
         .query(this::map)
         .list();
   }

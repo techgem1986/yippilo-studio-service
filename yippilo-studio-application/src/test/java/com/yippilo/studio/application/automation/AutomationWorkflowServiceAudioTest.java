@@ -12,6 +12,7 @@ import com.yippilo.studio.application.automation.port.AutomationConfigRepository
 import com.yippilo.studio.application.automation.port.AutomationRunRepository;
 import com.yippilo.studio.application.content.ScriptService;
 import com.yippilo.studio.application.content.TopicService;
+import com.yippilo.studio.application.content.port.ContentSeriesRepository;
 import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.application.media.MediaGenerationService;
 import com.yippilo.studio.application.notification.NotificationService;
@@ -59,7 +60,7 @@ import org.mockito.ArgumentCaptor;
 class AutomationWorkflowServiceAudioTest {
 
   private static final Instant NOW = Instant.parse("2026-12-30T10:00:00Z");
-  private static final UUID WORKSPACE_ID = UUID.randomUUID();
+  private static final UUID USER_ID = UUID.randomUUID();
   private static final UUID ACTOR_ID = UUID.randomUUID();
   private static final UUID SERIES_ID = UUID.randomUUID();
   private static final UUID CONFIG_ID = UUID.randomUUID();
@@ -97,6 +98,7 @@ class AutomationWorkflowServiceAudioTest {
             admissionService,
             topicService,
             scriptService,
+            mock(ContentSeriesRepository.class),
             videoProjectService,
             mock(VideoRenderService.class),
             mediaGenerationService,
@@ -111,7 +113,7 @@ class AutomationWorkflowServiceAudioTest {
     AutomationConfig config =
         new AutomationConfig(
             CONFIG_ID,
-            WORKSPACE_ID,
+            USER_ID,
             SERIES_ID,
             true,
             false,
@@ -119,6 +121,7 @@ class AutomationWorkflowServiceAudioTest {
             LocalTime.of(9, 0),
             List.of(),
             "UTC",
+            List.of(),
             List.of(),
             false,
             AutomationApprovalMode.AUTOMATIC,
@@ -134,7 +137,7 @@ class AutomationWorkflowServiceAudioTest {
     AutomationRun run =
         new AutomationRun(
             RUN_ID,
-            WORKSPACE_ID,
+            USER_ID,
             CONFIG_ID,
             SERIES_ID,
             NOW,
@@ -151,26 +154,19 @@ class AutomationWorkflowServiceAudioTest {
     when(runRepository.update(any())).thenAnswer(invocation -> invocation.getArgument(0));
     when(configRepository.findById(CONFIG_ID)).thenReturn(Optional.of(config));
     when(admissionService.check(config)).thenReturn(AutomationAdmissionService.Decision.permit());
-    when(topicService.generate(eq(ACTOR_ID), eq(WORKSPACE_ID), eq(SERIES_ID), eq(1), any(), any()))
+    when(topicService.generate(eq(ACTOR_ID), eq(USER_ID), eq(SERIES_ID), eq(1), any(), any()))
         .thenReturn(succeededJob("TOPIC_GENERATION", SERIES_ID));
-    when(topicService.list(ACTOR_ID, WORKSPACE_ID, SERIES_ID))
+    when(topicService.list(ACTOR_ID, USER_ID, SERIES_ID))
         .thenReturn(
             List.of(
                 new Topic(
-                    TOPIC_ID,
-                    WORKSPACE_ID,
-                    SERIES_ID,
-                    "Idea",
-                    "Angle",
-                    90,
-                    TopicStatus.IDEA,
-                    NOW)));
-    when(scriptService.generate(eq(ACTOR_ID), eq(WORKSPACE_ID), eq(TOPIC_ID), any(), any()))
+                    TOPIC_ID, USER_ID, SERIES_ID, "Idea", "Angle", 90, TopicStatus.IDEA, NOW)));
+    when(scriptService.generate(eq(ACTOR_ID), eq(USER_ID), eq(TOPIC_ID), any(), any()))
         .thenReturn(succeededJob("SCRIPT_GENERATION", SCRIPT_ID));
     Script script =
         new Script(
             SCRIPT_ID,
-            WORKSPACE_ID,
+            USER_ID,
             SERIES_ID,
             TOPIC_ID,
             "Short Title",
@@ -184,13 +180,13 @@ class AutomationWorkflowServiceAudioTest {
             NOW);
     ScriptScene scriptScene =
         new ScriptScene(SCENE_ID, 1, "Hello world narration.", "Visual prompt", 8);
-    when(scriptService.get(ACTOR_ID, WORKSPACE_ID, SCRIPT_ID))
+    when(scriptService.get(ACTOR_ID, USER_ID, SCRIPT_ID))
         .thenReturn(new ScriptService.ScriptDetail(script, List.of(scriptScene), List.of()));
 
     VideoProject project =
         new VideoProject(
             PROJECT_ID,
-            WORKSPACE_ID,
+            USER_ID,
             SERIES_ID,
             SCRIPT_ID,
             "Short Title",
@@ -202,6 +198,7 @@ class AutomationWorkflowServiceAudioTest {
             null,
             null,
             SubtitleStyle.CAPTION_BLOCK,
+            "",
             false,
             ACTOR_ID,
             NOW,
@@ -220,17 +217,17 @@ class AutomationWorkflowServiceAudioTest {
             "Hello world narration.",
             NOW,
             NOW);
-    when(videoProjectService.createFromScript(eq(ACTOR_ID), eq(WORKSPACE_ID), any()))
+    when(videoProjectService.createFromScript(eq(ACTOR_ID), eq(USER_ID), any()))
         .thenReturn(new VideoProjectService.ProjectDetail(project, List.of(scene), List.of()));
-    when(mediaGenerationService.generateImage(eq(ACTOR_ID), eq(WORKSPACE_ID), any()))
+    when(mediaGenerationService.generateImage(eq(ACTOR_ID), eq(USER_ID), any()))
         .thenReturn(succeededJob("IMAGE_GENERATION", IMAGE_ASSET_ID));
   }
 
   @Test
   void generatesAndAttachesNarrationAndMusicTracks() {
-    when(mediaGenerationService.generateNarration(eq(ACTOR_ID), eq(WORKSPACE_ID), any()))
+    when(mediaGenerationService.generateNarration(eq(ACTOR_ID), eq(USER_ID), any()))
         .thenReturn(succeededJob("VOICE_GENERATION", NARRATION_ASSET_ID));
-    when(mediaGenerationService.generateMusic(eq(ACTOR_ID), eq(WORKSPACE_ID), any()))
+    when(mediaGenerationService.generateMusic(eq(ACTOR_ID), eq(USER_ID), any()))
         .thenReturn(succeededJob("MUSIC_GENERATION", MUSIC_ASSET_ID));
 
     AutomationRun finished = service.executeRun(RUN_ID);
@@ -242,16 +239,16 @@ class AutomationWorkflowServiceAudioTest {
     ArgumentCaptor<VideoProjectService.UpdateSettingsCommand> settings =
         ArgumentCaptor.forClass(VideoProjectService.UpdateSettingsCommand.class);
     verify(videoProjectService, org.mockito.Mockito.times(2))
-        .updateSettings(eq(ACTOR_ID), eq(WORKSPACE_ID), eq(PROJECT_ID), settings.capture());
+        .updateSettings(eq(ACTOR_ID), eq(USER_ID), eq(PROJECT_ID), settings.capture());
     assertThat(settings.getAllValues().get(0).narrationTrackId()).isEqualTo(NARRATION_ASSET_ID);
     assertThat(settings.getAllValues().get(1).musicTrackId()).isEqualTo(MUSIC_ASSET_ID);
   }
 
   @Test
   void skipsAudioGracefullyAndRecordsNoticesWhenRoutesAreUnavailable() {
-    when(mediaGenerationService.generateNarration(eq(ACTOR_ID), eq(WORKSPACE_ID), any()))
+    when(mediaGenerationService.generateNarration(eq(ACTOR_ID), eq(USER_ID), any()))
         .thenThrow(ApplicationException.validation("TASK_NOT_ROUTED", "No voice route"));
-    when(mediaGenerationService.generateMusic(eq(ACTOR_ID), eq(WORKSPACE_ID), any()))
+    when(mediaGenerationService.generateMusic(eq(ACTOR_ID), eq(USER_ID), any()))
         .thenThrow(ApplicationException.validation("TASK_NOT_ROUTED", "No music route"));
 
     AutomationRun finished = service.executeRun(RUN_ID);
@@ -262,13 +259,13 @@ class AutomationWorkflowServiceAudioTest {
         .contains("Voiceover skipped: TASK_NOT_ROUTED")
         .contains("Background music skipped: TASK_NOT_ROUTED");
     verify(videoProjectService, never())
-        .updateSettings(eq(ACTOR_ID), eq(WORKSPACE_ID), eq(PROJECT_ID), any());
+        .updateSettings(eq(ACTOR_ID), eq(USER_ID), eq(PROJECT_ID), any());
   }
 
   private static BackgroundJob succeededJob(String type, UUID entityId) {
     return new BackgroundJob(
         UUID.randomUUID(),
-        WORKSPACE_ID,
+        USER_ID,
         type,
         "queue",
         JobStatus.SUCCEEDED,

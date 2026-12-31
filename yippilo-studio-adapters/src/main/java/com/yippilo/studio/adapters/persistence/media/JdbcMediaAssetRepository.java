@@ -22,7 +22,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcMediaAssetRepository implements MediaAssetRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, kind, label, prompt, provider_id, model_id, source, licensing,"
+      "id, user_id, kind, label, prompt, provider_id, model_id, source, licensing,"
           + " attribution, provenance, content_type, size_bytes, width, height, duration_seconds,"
           + " cost_usd, cost_type, current_version, series_id, script_id, scene_id, created_by,"
           + " created_at, updated_at";
@@ -40,7 +40,7 @@ public class JdbcMediaAssetRepository implements MediaAssetRepository {
   @Override
   public void insert(MediaAsset asset) {
     jdbc.sql(
-            "INSERT INTO media_assets (id, workspace_id, kind, label, prompt, provider_id, model_id,"
+            "INSERT INTO media_assets (id, user_id, kind, label, prompt, provider_id, model_id,"
                 + " source, licensing, attribution, provenance, content_type, size_bytes, width,"
                 + " height, duration_seconds, cost_usd, cost_type, current_version, series_id,"
                 + " script_id, scene_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?,"
@@ -48,7 +48,7 @@ public class JdbcMediaAssetRepository implements MediaAssetRepository {
                 + " ?::timestamptz)")
         .params(
             asset.id(),
-            asset.workspaceId(),
+            asset.userId(),
             asset.kind().name(),
             asset.label(),
             asset.prompt(),
@@ -118,17 +118,11 @@ public class JdbcMediaAssetRepository implements MediaAssetRepository {
   }
 
   @Override
-  public PageResult<MediaAsset> listByWorkspace(
-      UUID workspaceId,
-      MediaKind kind,
-      UUID seriesId,
-      UUID scriptId,
-      String query,
-      int page,
-      int size) {
-    StringBuilder where = new StringBuilder(" WHERE workspace_id = ?");
+  public PageResult<MediaAsset> listByUser(
+      UUID userId, MediaKind kind, UUID seriesId, UUID scriptId, String query, int page, int size) {
+    StringBuilder where = new StringBuilder(" WHERE user_id = ?");
     List<Object> filters = new ArrayList<>();
-    filters.add(workspaceId);
+    filters.add(userId);
     if (kind != null) {
       where.append(" AND kind = ?");
       filters.add(kind.name());
@@ -222,7 +216,7 @@ public class JdbcMediaAssetRepository implements MediaAssetRepository {
   private MediaAsset mapAsset(ResultSet rs, int rowNum) throws SQLException {
     return new MediaAsset(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         MediaKind.valueOf(rs.getString("kind")),
         rs.getString("label"),
         rs.getString("prompt"),

@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Built-in prompt templates seeded per workspace (FR-CONT-011). Each template documents the exact
+ * Built-in prompt templates seeded per user (FR-CONT-011). Each template documents the exact
  * line-oriented output format that {@link TopicIdeaParser}, {@link ScriptTextAnalyzer} and {@link
  * PlatformMetadataParser} understand, so model output can be parsed deterministically.
  */
@@ -73,11 +73,29 @@ public final class BuiltinPrompts {
         Topic: {{topicTitle}}
         Angle: {{topicAngle}}
 
-        Begin the response with [HOOK] and a single-sentence hook, then break the narration into scenes labelled [SCENE 1], [SCENE 2], ... and finish with [CTA] and one call to action.
-        Write only the script text. Target about {{wordBudget}} words of narration.
+        Output format (follow it exactly):
+        [HOOK]
+        one sentence of ten words or fewer that stops the scroll.
+
+        [BIBLE]
+        one line fixing the recurring characters (age, hair, clothing), the setting and the colour palette.
+
+        [SHOT 1]
+        SAY: the words spoken over this shot (twelve words or fewer, one idea).
+        SHOW: what the picture must show — subject, action and camera (wide / close-up / detail).
+
+        [SHOT 2]
+        ...continue with one [SHOT n] block per picture; aim for 2.5 to 5 seconds per shot (about 10 to 14 shots for 40 seconds, 15 to 20 for 60 seconds). The first shot carries the most striking image.
+
+        The last [SHOT n] is the ending: SAY is a short call to action, or one line that loops back to the hook, and SHOW is a fresh closing image.
+
+        [CTA]
+        repeat the call to action above as a single line of ten words or fewer (or leave the section out when the last shot loops back to the hook).
+
+        Rules: write only the script text. Say what is actually true; never present a later retelling as ancient history or fact. No on-screen text. Keep the narration within about {{wordBudget}} words so it fits {{durationSeconds}} seconds. Hard limits, count the words: [HOOK] ten or fewer, [CTA] ten or fewer, every SAY line twelve or fewer — a longer line makes one picture sit on screen for too long.
         """,
         "You are a short-form video scriptwriter. Follow the requested output format exactly.",
-        1600);
+        2400);
   }
 
   public static Builtin rewrite() {
@@ -85,7 +103,7 @@ public final class BuiltinPrompts {
         REWRITE_KEY,
         PromptKind.REWRITE,
         """
-        Rewrite the script below to be clearer and more engaging while preserving the [HOOK], [SCENE n] and [CTA] structure.
+        Rewrite the script below to be clearer and more engaging while preserving the [HOOK], [BIBLE], [SHOT n] (SAY:/SHOW:), [SCENE n] and [CTA] structure.
 
         Series: {{seriesName}}
         Language: {{language}}
@@ -99,7 +117,7 @@ public final class BuiltinPrompts {
         Rewrite the script below as instructed above and return only the rewritten script starting with [HOOK].
         """,
         "You are a short-form video script editor. Follow the requested output format exactly.",
-        1600);
+        2400);
   }
 
   public static Builtin hook() {
@@ -107,7 +125,7 @@ public final class BuiltinPrompts {
         HOOK_KEY,
         PromptKind.HOOK,
         """
-        Write one alternative opening hook (one sentence, at most 30 words) for this script.
+        Write one alternative opening hook (one sentence of twelve words or fewer) for this script.
         Keep it in {{language}} and match a {{tone}} tone for {{audience}}.
 
         Script:

@@ -1,7 +1,6 @@
 package com.yippilo.studio.application.provider;
 
 import com.yippilo.studio.application.provider.ai.ProviderCallException;
-import com.yippilo.studio.application.provider.ai.ProviderFailureType;
 import com.yippilo.studio.application.shared.ApplicationException;
 
 /** Maps provider adapter failures to explicit, secret-free application errors. */
@@ -50,9 +49,5 @@ final class ProviderErrors {
               || "PROVIDER_DISABLED".equals(exception.code())
               || "CAPABILITY_NOT_SUPPORTED".equals(exception.code());
     };
-  }
-
-  static ProviderFailureType failureTypeOf(ProviderCallException exception) {
-    return exception.failureType();
   }
 }

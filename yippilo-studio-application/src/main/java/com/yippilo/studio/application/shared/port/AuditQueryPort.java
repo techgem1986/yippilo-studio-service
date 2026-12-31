@@ -10,6 +10,6 @@ public interface AuditQueryPort {
   /** One audit record reduced to what the activity feed shows. */
   record ActivityEntry(UUID id, Instant at, String kind, String message) {}
 
-  /** Newest-first audit activity for a workspace. */
-  List<ActivityEntry> recent(UUID workspaceId, int limit);
+  /** Newest-first audit activity for a user. */
+  List<ActivityEntry> recent(UUID userId, int limit);
 }

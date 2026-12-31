@@ -104,9 +104,6 @@ yippilo:
       admin-email: ${YIPPILO_BOOTSTRAP_ADMIN_EMAIL:admin@yippilo.local}
       admin-password: ${YIPPILO_BOOTSTRAP_ADMIN_PASSWORD:}
       admin-display-name: ${YIPPILO_BOOTSTRAP_ADMIN_DISPLAY_NAME:Local Administrator}
-      workspace-name: ${YIPPILO_BOOTSTRAP_WORKSPACE_NAME:Local Workspace}
-      timezone: ${YIPPILO_BOOTSTRAP_TIMEZONE:UTC}
-      currency: ${YIPPILO_BOOTSTRAP_CURRENCY:USD}
   security:
     # Master key material for AES-256-GCM credential/token encryption (base64-encoded 32-byte keys).
     # Supplied via environment; no secret is committed to source control.
@@ -140,7 +137,9 @@ yippilo:
     allow-loopback-endpoints: ${YIPPILO_PROVIDERS_ALLOW_LOOPBACK_ENDPOINTS:false}
     seed-catalog: ${YIPPILO_PROVIDERS_SEED_CATALOG:true}
     max-input-tokens: ${YIPPILO_PROVIDERS_MAX_INPUT_TOKENS:8000}
-    max-output-tokens: ${YIPPILO_PROVIDERS_MAX_OUTPUT_TOKENS:2000}
+    # Must cover the largest built-in prompt budget (script/rewrite need 2400), otherwise script
+    # generation — and with it video creation — fails with OUTPUT_TOKEN_CEILING_EXCEEDED.
+    max-output-tokens: ${YIPPILO_PROVIDERS_MAX_OUTPUT_TOKENS:4000}
     retry-backoff: ${YIPPILO_PROVIDERS_RETRY_BACKOFF:200ms}
     cloudflare:
       # Client-side pacing for Cloudflare Workers AI, kept below the documented per-task limits
@@ -162,6 +161,9 @@ yippilo:
   social:
     frontend-base-url: ${YIPPILO_FRONTEND_BASE_URL:http://localhost:3000}
     oauth-callback-base-url: ${YIPPILO_OAUTH_CALLBACK_BASE_URL:http://localhost:8080}
+    # Public origin of this API used for HOSTED_RELAY media links. When blank the OAuth callback base
+    # URL is used, because that address is already the API's public origin (one exposure of the API
+    # then covers both OAuth callbacks and the signed media relay the social platforms fetch from).
     relay-base-url: ${YIPPILO_SOCIAL_RELAY_BASE_URL:}
     publish-poll-interval-ms: ${YIPPILO_PUBLISH_POLL_INTERVAL_MS:30000}
     google:

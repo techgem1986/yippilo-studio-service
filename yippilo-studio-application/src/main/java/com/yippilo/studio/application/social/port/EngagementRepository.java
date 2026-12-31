@@ -13,7 +13,7 @@ public interface EngagementRepository {
 
   Optional<EngagementSnapshot> findLatestForJob(UUID jobId);
 
-  List<EngagementSnapshot> listByWorkspace(UUID workspaceId, int limit);
+  List<EngagementSnapshot> listByUser(UUID userId, int limit);
 
-  List<PublishingJob> listPublishedByWorkspace(UUID workspaceId);
+  List<PublishingJob> listPublishedByUser(UUID userId);
 }

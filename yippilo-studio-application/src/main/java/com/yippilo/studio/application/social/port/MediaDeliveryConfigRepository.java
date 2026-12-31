@@ -4,25 +4,19 @@ import com.yippilo.studio.domain.social.MediaDeliveryConfig;
 import com.yippilo.studio.domain.social.MediaDeliveryMode;
 import java.time.Instant;
 import java.util.Optional;
-import java.util.UUID;
 
-/** Persistence port for workspace media-delivery configuration (SRS §3.2). */
+/** Persistence port for the platform media-delivery configuration (SRS §3.2). */
 public interface MediaDeliveryConfigRepository {
 
-  Optional<MediaDeliveryConfig> findByWorkspace(UUID workspaceId);
+  Optional<MediaDeliveryConfig> find();
 
-  /** Inserts or updates the config row; returns the stored row. */
+  /** Inserts or updates the singleton config row; returns the stored row. */
   MediaDeliveryConfig upsert(MediaDeliveryConfig config);
 
-  default MediaDeliveryConfig getOrDefault(UUID workspaceId) {
-    return findByWorkspace(workspaceId)
+  default MediaDeliveryConfig getOrDefault() {
+    return find()
         .orElseGet(() ->
             new MediaDeliveryConfig(
-                workspaceId,
-                MediaDeliveryMode.TEMPORARY_SIGNED_HOSTING,
-                null,
-                900,
-                null,
-                Instant.EPOCH));
+                MediaDeliveryMode.TEMPORARY_SIGNED_HOSTING, null, 900, null, Instant.EPOCH));
   }
 }

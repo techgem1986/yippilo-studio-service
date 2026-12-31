@@ -7,11 +7,11 @@ import java.util.UUID;
 
 public interface TaskMappingRepository {
 
-  List<TaskMapping> listAll(UUID workspaceId);
+  List<TaskMapping> listAll();
 
-  Optional<TaskMapping> findByTask(UUID workspaceId, String task);
+  Optional<TaskMapping> findByTask(String task);
 
-  void upsert(UUID workspaceId, TaskMapping mapping);
+  void upsert(TaskMapping mapping);
 
-  int clearForWorkspaceAndProvider(UUID workspaceId, UUID providerId);
+  int clearForProvider(UUID providerId);
 }

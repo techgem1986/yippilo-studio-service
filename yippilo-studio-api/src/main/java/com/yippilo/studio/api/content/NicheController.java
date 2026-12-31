@@ -3,8 +3,8 @@ package com.yippilo.studio.api.content;
 import static com.yippilo.studio.api.content.ContentDtos.NicheRequest;
 import static com.yippilo.studio.api.content.ContentDtos.NicheResponse;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.content.SeriesService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -20,16 +20,16 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Workspace custom niche endpoints (FR-CONT-002). */
+/** User custom niche endpoints (FR-CONT-002). */
 @RestController
 @RequestMapping("/api/v1/niches")
 @Tag(name = "Content")
 public class NicheController {
 
   private final SeriesService seriesService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
-  public NicheController(SeriesService seriesService, WorkspaceContextResolver contextResolver) {
+  public NicheController(SeriesService seriesService, UserContextResolver contextResolver) {
     this.seriesService = seriesService;
     this.contextResolver = contextResolver;
   }
@@ -37,8 +37,8 @@ public class NicheController {
   @GetMapping
   @Operation(summary = "List custom niches")
   public List<NicheResponse> list(Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return seriesService.listNiches(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return seriesService.listNiches(context.userId(), context.userId()).stream()
         .map(NicheResponse::from)
         .toList();
   }
@@ -50,9 +50,9 @@ public class NicheController {
       @Valid @RequestBody NicheRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return NicheResponse.from(
         seriesService.createNiche(
-            context.userId(), context.workspaceId(), body.name(), body.description()));
+            context.userId(), context.userId(), body.name(), body.description()));
   }
 }

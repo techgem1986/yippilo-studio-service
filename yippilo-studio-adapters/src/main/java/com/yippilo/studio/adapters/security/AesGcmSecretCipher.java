@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
  *
  * <p>Key material comes from {@code yippilo.security.encryption-key}: either a single base64
  * 32-byte key or comma-separated {@code keyId:base64Key} entries. Ciphertext layout is {@code
- * IV(12) || ciphertext || tag(16)}; the associated data binds it to the workspace/provider pair.
+ * IV(12) || ciphertext || tag(16)}; the associated data binds it to the user/provider pair.
  */
 @Component
 public class AesGcmSecretCipher implements SecretCipher {

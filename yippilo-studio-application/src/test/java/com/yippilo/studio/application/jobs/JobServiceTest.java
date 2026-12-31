@@ -26,7 +26,7 @@ import org.mockito.ArgumentCaptor;
 class JobServiceTest {
 
   private static final Instant NOW = Instant.parse("2026-12-25T10:00:00Z");
-  private static final UUID WORKSPACE_ID = new UUID(0, 1);
+  private static final UUID USER_ID = new UUID(0, 1);
   private static final UUID ACTOR_ID = new UUID(0, 2);
 
   private BackgroundJobRepository repository;
@@ -45,19 +45,19 @@ class JobServiceTest {
 
   private JobService.JobStartCommand command(String key) {
     return new JobService.JobStartCommand(
-        WORKSPACE_ID, ACTOR_ID, "TOPIC_GENERATION", "topic-generation", null, key);
+        USER_ID, ACTOR_ID, "TOPIC_GENERATION", "topic-generation", null, key);
   }
 
   private BackgroundJob job(JobStatus status, int attempts) {
     return new BackgroundJob(
         new UUID(0, 555),
-        WORKSPACE_ID,
+        USER_ID,
         "TOPIC_GENERATION",
         "topic-generation",
         status,
         10,
         null,
-        "TOPIC_GENERATION:" + WORKSPACE_ID + ":key-1",
+        "TOPIC_GENERATION:" + USER_ID + ":key-1",
         null,
         null,
         attempts,
@@ -73,13 +73,13 @@ class JobServiceTest {
     BackgroundJob running =
         new BackgroundJob(
             new UUID(0, 101),
-            WORKSPACE_ID,
+            USER_ID,
             "TOPIC_GENERATION",
             "topic-generation",
             JobStatus.RUNNING,
             10,
             null,
-            "TOPIC_GENERATION:" + WORKSPACE_ID + ":key-1",
+            "TOPIC_GENERATION:" + USER_ID + ":key-1",
             null,
             null,
             1,
@@ -95,7 +95,7 @@ class JobServiceTest {
     ArgumentCaptor<BackgroundJob> inserted = ArgumentCaptor.forClass(BackgroundJob.class);
     verify(repository).insertIfAbsent(inserted.capture());
     assertThat(inserted.getValue().idempotencyKey())
-        .isEqualTo("TOPIC_GENERATION:" + WORKSPACE_ID + ":key-1");
+        .isEqualTo("TOPIC_GENERATION:" + USER_ID + ":key-1");
     assertThat(inserted.getValue().status()).isEqualTo(JobStatus.QUEUED);
   }
 
@@ -139,7 +139,7 @@ class JobServiceTest {
     BackgroundJob otherType =
         new BackgroundJob(
             new UUID(0, 556),
-            WORKSPACE_ID,
+            USER_ID,
             "SCRIPT_GENERATION",
             "script-generation",
             JobStatus.SUCCEEDED,
@@ -173,13 +173,13 @@ class JobServiceTest {
     BackgroundJob queued =
         new BackgroundJob(
             new UUID(0, 101),
-            WORKSPACE_ID,
+            USER_ID,
             "TOPIC_GENERATION",
             "yippilo.topic.jobs",
             JobStatus.QUEUED,
             0,
             null,
-            "TOPIC_GENERATION:" + WORKSPACE_ID + ":key-q",
+            "TOPIC_GENERATION:" + USER_ID + ":key-q",
             null,
             null,
             0,

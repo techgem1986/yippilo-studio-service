@@ -302,6 +302,21 @@ public class GoogleGeminiProviderAdapter
         "Gemini returned HTTP " + response.status() + ".");
   }
 
+  /** Closest supported Imagen aspect ratio for a requested pixel size, or null when unknown. */
+  private static String aspectRatio(int width, int height) {
+    if (width <= 0 || height <= 0) {
+      return null;
+    }
+    double ratio = (double) width / height;
+    if (ratio < 0.85) {
+      return "9:16";
+    }
+    if (ratio > 1.15) {
+      return "16:9";
+    }
+    return "1:1";
+  }
+
   private static String modelPath(String externalModelId) {
     String id =
         externalModelId.startsWith("models/")
@@ -371,7 +386,15 @@ public class GoogleGeminiProviderAdapter
     CredentialContext context = request.context();
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("instances", List.of(Map.of("prompt", request.prompt())));
-    payload.put("parameters", Map.of("sampleCount", 1));
+    Map<String, Object> parameters = new LinkedHashMap<>();
+    parameters.put("sampleCount", 1);
+    // Imagen derives the frame from aspectRatio ("9:16", "16:9", "1:1"); without it every image
+    // comes back square and a vertical video has to letterbox it.
+    String aspectRatio = aspectRatio(request.width(), request.height());
+    if (aspectRatio != null) {
+      parameters.put("aspectRatio", aspectRatio);
+    }
+    payload.put("parameters", parameters);
     ProviderHttpTransport.Response response =
         transport.postJson(
             resolve(context, "/v1beta/models/" + modelPath(request.externalModelId()) + ":predict"),

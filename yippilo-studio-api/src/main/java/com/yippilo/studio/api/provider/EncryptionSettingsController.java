@@ -2,8 +2,8 @@ package com.yippilo.studio.api.provider;
 
 import static com.yippilo.studio.api.provider.ProviderDtos.KeyRotationResponse;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.provider.EncryptionRotationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -20,19 +20,19 @@ import org.springframework.web.bind.annotation.RestController;
 public class EncryptionSettingsController {
 
   private final EncryptionRotationService rotationService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public EncryptionSettingsController(
-      EncryptionRotationService rotationService, WorkspaceContextResolver contextResolver) {
+      EncryptionRotationService rotationService, UserContextResolver contextResolver) {
     this.rotationService = rotationService;
     this.contextResolver = contextResolver;
   }
 
   @PostMapping("/rotate")
-  @Operation(summary = "Re-encrypt workspace credentials under the active master key version")
+  @Operation(summary = "Re-encrypt user credentials under the active master key version")
   public KeyRotationResponse rotate(Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return KeyRotationResponse.from(
-        rotationService.rotate(context.userId(), context.workspaceId()));
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    return KeyRotationResponse.from(rotationService.rotate(context.userId(), context.userId()));
   }
 }

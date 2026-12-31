@@ -5,8 +5,8 @@ import static com.yippilo.studio.api.billing.BillingDtos.CreditBalanceResponse;
 import static com.yippilo.studio.api.billing.BillingDtos.CreditTransactionPageResponse;
 import static com.yippilo.studio.api.billing.BillingDtos.ReconciliationEntryResponse;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.billing.BillingLedgerService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -25,10 +25,10 @@ import org.springframework.web.bind.annotation.RestController;
 public class BillingController {
 
   private final BillingLedgerService ledgerService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public BillingController(
-      BillingLedgerService ledgerService, WorkspaceContextResolver contextResolver) {
+      BillingLedgerService ledgerService, UserContextResolver contextResolver) {
     this.ledgerService = ledgerService;
     this.contextResolver = contextResolver;
   }
@@ -37,8 +37,8 @@ public class BillingController {
   @Operation(summary = "Separate BYOK and managed billing accounts")
   public List<BillingAccountResponse> accounts(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return ledgerService.accounts(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return ledgerService.accounts(context.userId(), context.userId()).stream()
         .map(BillingAccountResponse::from)
         .toList();
   }
@@ -46,9 +46,8 @@ public class BillingController {
   @GetMapping("/credits")
   @Operation(summary = "Available managed credits per currency")
   public CreditBalanceResponse credits(Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return CreditBalanceResponse.from(
-        ledgerService.credits(context.userId(), context.workspaceId()));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return CreditBalanceResponse.from(ledgerService.credits(context.userId(), context.userId()));
   }
 
   @GetMapping("/transactions")
@@ -59,17 +58,17 @@ public class BillingController {
       @RequestParam(defaultValue = "50") int size,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return CreditTransactionPageResponse.from(
-        ledgerService.transactions(context.userId(), context.workspaceId(), ledger, page, size));
+        ledgerService.transactions(context.userId(), context.userId(), ledger, page, size));
   }
 
   @GetMapping("/reconciliation")
   @Operation(summary = "Billing reconciliation history, actual vs estimated cost")
   public List<ReconciliationEntryResponse> reconciliation(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return ledgerService.reconciliation(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return ledgerService.reconciliation(context.userId(), context.userId()).stream()
         .map(ReconciliationEntryResponse::from)
         .toList();
   }

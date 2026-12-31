@@ -15,7 +15,6 @@ import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.social.port.SocialAccountRepository;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider.OAuthProviderException;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.social.SocialPlatform;
 import java.time.Clock;
 import java.time.Instant;
@@ -32,8 +31,7 @@ import org.junit.jupiter.api.Test;
 class SocialAccountServiceTest {
 
   private static final Instant NOW = Instant.parse("2026-12-26T10:00:00Z");
-  private static final UUID WORKSPACE = new UUID(0, 1);
-  private static final UUID USER = new UUID(0, 2);
+  private static final UUID USER = new UUID(0, 1);
 
   private SocialAccountRepository repository;
   private SocialOAuthProvider provider;
@@ -52,7 +50,6 @@ class SocialAccountServiceTest {
             new OAuthStateService(repository, mock(IdGenerator.class), clock),
             mock(SocialTokenCipher.class),
             List.of(provider),
-            mock(WorkspaceService.class),
             mock(AuditPort.class),
             mock(TransactionRunner.class),
             mock(IdGenerator.class),
@@ -68,7 +65,7 @@ class SocialAccountServiceTest {
                 "OAUTH_PROVIDER_NOT_CONFIGURED",
                 "Google OAuth is not configured (set YIPPILO_SOCIAL_GOOGLE_CLIENT_ID/SECRET)."));
 
-    assertThatThrownBy(() -> service.startConnect(USER, WORKSPACE, SocialPlatform.YOUTUBE, null))
+    assertThatThrownBy(() -> service.startConnect(USER, USER, SocialPlatform.YOUTUBE, null))
         .isInstanceOf(ApplicationException.class)
         .satisfies(thrown -> {
           ApplicationException exception = (ApplicationException) thrown;
@@ -86,7 +83,7 @@ class SocialAccountServiceTest {
         .thenReturn(List.of("https://www.googleapis.com/auth/youtube.upload"));
 
     SocialAccountService.OAuthStart start =
-        service.startConnect(USER, WORKSPACE, SocialPlatform.YOUTUBE, "My channel");
+        service.startConnect(USER, USER, SocialPlatform.YOUTUBE, "My channel");
 
     assertThat(start.platform()).isEqualTo(SocialPlatform.YOUTUBE);
     assertThat(start.authorizationUrl()).contains("state=state-1");
@@ -137,7 +134,7 @@ class SocialAccountServiceTest {
 
   @Test
   void startConnectRejectsPlatformWithoutProvider() {
-    assertThatThrownBy(() -> service.startConnect(USER, WORKSPACE, SocialPlatform.INSTAGRAM, null))
+    assertThatThrownBy(() -> service.startConnect(USER, USER, SocialPlatform.INSTAGRAM, null))
         .isInstanceOf(ApplicationException.class)
         .satisfies(thrown ->
             assertThat(((ApplicationException) thrown).code())

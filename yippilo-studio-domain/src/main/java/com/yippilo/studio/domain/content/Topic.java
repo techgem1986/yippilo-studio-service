@@ -7,7 +7,7 @@ import java.util.UUID;
 /** A generated topic idea for a series (FR-CONT-006/007). Titles are unique per series. */
 public record Topic(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID seriesId,
     String title,
     String angle,
@@ -17,7 +17,7 @@ public record Topic(
 
   public Topic {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(seriesId, "seriesId");
     if (title == null || title.isBlank() || title.trim().length() > 240) {
       throw new IllegalArgumentException("title must be 1..240 characters");
@@ -35,6 +35,6 @@ public record Topic(
   }
 
   public Topic withStatus(TopicStatus newStatus) {
-    return new Topic(id, workspaceId, seriesId, title, angle, score, newStatus, createdAt);
+    return new Topic(id, userId, seriesId, title, angle, score, newStatus, createdAt);
   }
 }

@@ -28,6 +28,7 @@ class VideoProjectTest {
         null,
         null,
         SubtitleStyle.CAPTION_BLOCK,
+        "",
         false,
         UUID.randomUUID(),
         NOW,
@@ -78,6 +79,7 @@ class VideoProjectTest {
                 null,
                 null,
                 SubtitleStyle.CAPTION_BLOCK,
+                "",
                 false,
                 null,
                 NOW,
@@ -126,8 +128,8 @@ class VideoProjectTest {
     assertThat(running.startedAt()).isEqualTo(NOW.plusSeconds(1));
     VideoRender succeeded =
         running.succeeded(
-            "workspaces/ws/videos/p/renders/r/output.mp4",
-            "workspaces/ws/videos/p/renders/r/thumbnail.jpg",
+            "users/ws/videos/p/renders/r/output.mp4",
+            "users/ws/videos/p/renders/r/thumbnail.jpg",
             "video/mp4",
             2048,
             new BigDecimal("4.5"),
@@ -166,5 +168,57 @@ class VideoProjectTest {
     assertThatThrownBy(() -> VideoResolution.parse("4k"))
         .isInstanceOf(IllegalArgumentException.class);
     assertThat(project().manifestRevision()).isEqualTo(1);
+  }
+
+  @Test
+  void keepsTheCaptionStyleOnCopiesAndRejectsUnknownStyles() {
+    VideoProject project =
+        new VideoProject(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            null,
+            null,
+            "Karaoke captions",
+            VideoProductionStatus.DRAFT,
+            AspectRatio.PORTRAIT,
+            VideoResolution.P1080,
+            30,
+            1,
+            null,
+            null,
+            SubtitleStyle.WORD_BY_WORD,
+            " Karaoke ",
+            false,
+            UUID.randomUUID(),
+            NOW,
+            NOW);
+
+    assertThat(project.captionStyle()).isEqualTo("karaoke");
+    assertThat(project.withRevision(2, NOW).captionStyle()).isEqualTo("karaoke");
+    assertThat(project.withStatus(VideoProductionStatus.RENDERING, NOW).captionStyle())
+        .isEqualTo("karaoke");
+
+    assertThatThrownBy(() ->
+            new VideoProject(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                null,
+                null,
+                "Bad style",
+                VideoProductionStatus.DRAFT,
+                AspectRatio.PORTRAIT,
+                VideoResolution.P1080,
+                30,
+                1,
+                null,
+                null,
+                SubtitleStyle.CAPTION_BLOCK,
+                "neon-unicorn",
+                false,
+                null,
+                NOW,
+                NOW))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("captionStyle");
   }
 }

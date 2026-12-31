@@ -38,19 +38,25 @@ public final class ContentDtos {
   }
 
   public record CreateSeriesRequest(
-      @NotNull UUID projectId,
-      @NotBlank @Size(max = 160) String name,
+      @Size(max = 160) String name,
       @NotBlank @Size(max = 120) String nicheName,
       @NotBlank @Size(max = 64) String language,
       @NotBlank @Size(max = 80) String tone,
       @NotBlank @Size(max = 200) String audience,
       @NotNull @Min(10) @Max(3600) Integer targetDurationSeconds,
       @NotBlank @Pattern(regexp = "9:16|16:9|1:1") String aspectRatio,
-      @NotBlank @Size(max = 120) String visualStyle,
+      @NotBlank @Size(max = 200) String visualStyle,
       @Size(max = 160) String narrationVoice,
+      List<String> backgroundMusic,
+      String captionStyle,
+      List<String> visualEffects,
       @NotBlank String approvalMode,
       Map<String, Object> schedule,
-      Map<String, Object> budget) {}
+      Map<String, Object> budget,
+      @Pattern(regexp = "SERIES|ONE_TIME") String mode,
+      Boolean brandingEnabled,
+      @Size(max = 80) String brandName,
+      UUID brandLogoAssetId) {}
 
   public record UpdateSeriesRequest(
       @Size(min = 1, max = 160) String name,
@@ -59,17 +65,22 @@ public final class ContentDtos {
       @Size(max = 200) String audience,
       @Min(10) @Max(3600) Integer targetDurationSeconds,
       @Pattern(regexp = "9:16|16:9|1:1") String aspectRatio,
-      @Size(min = 1, max = 120) String visualStyle,
+      @Size(min = 1, max = 200) String visualStyle,
       @Size(max = 160) String narrationVoice,
+      List<String> backgroundMusic,
+      String captionStyle,
+      List<String> visualEffects,
       Boolean automationEnabled,
       String approvalMode,
       Map<String, Object> schedule,
-      Map<String, Object> budget) {}
+      Map<String, Object> budget,
+      Boolean brandingEnabled,
+      @Size(max = 80) String brandName,
+      UUID brandLogoAssetId) {}
 
   public record SeriesResponse(
       UUID id,
-      UUID workspaceId,
-      UUID projectId,
+      UUID userId,
       String name,
       UUID nicheId,
       String nicheName,
@@ -80,17 +91,23 @@ public final class ContentDtos {
       String aspectRatio,
       String visualStyle,
       String narrationVoice,
+      List<String> backgroundMusic,
+      String captionStyle,
+      List<String> visualEffects,
       boolean automationEnabled,
       String approvalMode,
       Map<String, Object> schedule,
       Map<String, Object> budget,
+      String mode,
+      boolean brandingEnabled,
+      String brandName,
+      UUID brandLogoAssetId,
       Instant createdAt) {
 
     public static SeriesResponse from(ContentSeries series) {
       return new SeriesResponse(
           series.id(),
-          series.workspaceId(),
-          series.projectId(),
+          series.userId(),
           series.name(),
           series.nicheId(),
           series.nicheName(),
@@ -101,10 +118,17 @@ public final class ContentDtos {
           series.aspectRatio().value(),
           series.visualStyle(),
           series.narrationVoice(),
+          series.backgroundMusic(),
+          series.captionStyle(),
+          series.visualEffects(),
           series.automationEnabled(),
           series.approvalMode().name(),
           series.schedule().toMap(),
           series.budget().toMap(),
+          series.mode().name(),
+          series.branding().enabled(),
+          series.branding().name(),
+          series.branding().logoAssetId(),
           series.createdAt());
     }
   }
@@ -112,7 +136,7 @@ public final class ContentDtos {
   public record TopicResponse(
       UUID id,
       UUID seriesId,
-      UUID workspaceId,
+      UUID userId,
       String title,
       String angle,
       int score,
@@ -123,7 +147,7 @@ public final class ContentDtos {
       return new TopicResponse(
           topic.id(),
           topic.seriesId(),
-          topic.workspaceId(),
+          topic.userId(),
           topic.title(),
           topic.angle(),
           topic.score(),
@@ -140,7 +164,6 @@ public final class ContentDtos {
   /** Converts API commands into the application service commands. */
   public static SeriesService.CreateSeriesCommand toCommand(CreateSeriesRequest body) {
     return new SeriesService.CreateSeriesCommand(
-        body.projectId(),
         body.name(),
         body.nicheName(),
         body.language(),
@@ -150,9 +173,16 @@ public final class ContentDtos {
         body.aspectRatio(),
         body.visualStyle(),
         body.narrationVoice(),
+        body.backgroundMusic(),
+        body.captionStyle(),
+        body.visualEffects(),
         body.approvalMode(),
         body.schedule(),
-        body.budget());
+        body.budget(),
+        body.mode(),
+        body.brandingEnabled(),
+        body.brandName(),
+        body.brandLogoAssetId());
   }
 
   public static SeriesService.UpdateSeriesCommand toCommand(UpdateSeriesRequest body) {
@@ -165,10 +195,16 @@ public final class ContentDtos {
         body.aspectRatio(),
         body.visualStyle(),
         body.narrationVoice(),
+        body.backgroundMusic(),
+        body.captionStyle(),
+        body.visualEffects(),
         body.automationEnabled(),
         body.approvalMode(),
         body.schedule(),
-        body.budget());
+        body.budget(),
+        body.brandingEnabled(),
+        body.brandName(),
+        body.brandLogoAssetId());
   }
 
   public record SceneResponse(
@@ -207,7 +243,7 @@ public final class ContentDtos {
 
   public record ScriptResponse(
       UUID id,
-      UUID workspaceId,
+      UUID userId,
       UUID seriesId,
       UUID topicId,
       String title,
@@ -225,7 +261,7 @@ public final class ContentDtos {
       Script script = detail.script();
       return new ScriptResponse(
           script.id(),
-          script.workspaceId(),
+          script.userId(),
           script.seriesId(),
           script.topicId(),
           script.title(),

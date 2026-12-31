@@ -25,12 +25,12 @@ public class JdbcBalanceSnapshotRepository implements BalanceSnapshotRepository 
   public void insert(ProviderBalanceSnapshot snapshot) {
     Instant capturedAt = Instant.now();
     jdbc.sql(
-            "INSERT INTO provider_balance_snapshots (id, workspace_id, provider_id, credential_id,"
+            "INSERT INTO provider_balance_snapshots (id, user_id, provider_id, credential_id,"
                 + " balance, unit, currency, detail, captured_at)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz)")
         .params(
             snapshot.id(),
-            snapshot.workspaceId(),
+            snapshot.userId(),
             snapshot.providerId(),
             snapshot.credentialId(),
             snapshot.balance(),
@@ -42,23 +42,23 @@ public class JdbcBalanceSnapshotRepository implements BalanceSnapshotRepository 
   }
 
   @Override
-  public Optional<ProviderBalanceSnapshot> latest(UUID workspaceId, UUID providerId) {
+  public Optional<ProviderBalanceSnapshot> latest(UUID userId, UUID providerId) {
     return jdbc.sql(
-            "SELECT id, workspace_id, provider_id, credential_id, balance, unit, currency, detail"
-                + " FROM provider_balance_snapshots WHERE workspace_id = ? AND provider_id = ?"
+            "SELECT id, user_id, provider_id, credential_id, balance, unit, currency, detail"
+                + " FROM provider_balance_snapshots WHERE user_id = ? AND provider_id = ?"
                 + " ORDER BY captured_at DESC LIMIT 1")
-        .params(workspaceId, providerId)
+        .params(userId, providerId)
         .query(this::map)
         .optional();
   }
 
   @Override
-  public List<ProviderBalanceSnapshot> listByWorkspaceProvider(UUID workspaceId, UUID providerId) {
+  public List<ProviderBalanceSnapshot> listByUserProvider(UUID userId, UUID providerId) {
     return jdbc.sql(
-            "SELECT id, workspace_id, provider_id, credential_id, balance, unit, currency, detail"
-                + " FROM provider_balance_snapshots WHERE workspace_id = ? AND provider_id = ?"
+            "SELECT id, user_id, provider_id, credential_id, balance, unit, currency, detail"
+                + " FROM provider_balance_snapshots WHERE user_id = ? AND provider_id = ?"
                 + " ORDER BY captured_at DESC")
-        .params(workspaceId, providerId)
+        .params(userId, providerId)
         .query(this::map)
         .list();
   }
@@ -66,7 +66,7 @@ public class JdbcBalanceSnapshotRepository implements BalanceSnapshotRepository 
   private ProviderBalanceSnapshot map(ResultSet rs, int rowNum) throws SQLException {
     return new ProviderBalanceSnapshot(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("provider_id", UUID.class),
         rs.getObject("credential_id", UUID.class),
         rs.getBigDecimal("balance"),

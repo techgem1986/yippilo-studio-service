@@ -7,7 +7,7 @@ import java.util.UUID;
 /** Engagement snapshot captured from a publishing provider (FR-SOC-014). */
 public record EngagementSnapshot(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID jobId,
     SocialPlatform platform,
     Long views,
@@ -19,7 +19,7 @@ public record EngagementSnapshot(
 
   public EngagementSnapshot {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(jobId, "jobId");
     Objects.requireNonNull(platform, "platform");
     Objects.requireNonNull(capturedAt, "capturedAt");

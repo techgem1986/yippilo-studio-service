@@ -17,7 +17,6 @@ import com.yippilo.studio.application.social.port.SocialOAuthProvider;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider.OAuthAccountInfo;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider.OAuthProviderException;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider.OAuthTokenResponse;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.social.AuthorizationStatus;
 import com.yippilo.studio.domain.social.SocialAccount;
 import com.yippilo.studio.domain.social.SocialPlatform;
@@ -41,8 +40,7 @@ import org.mockito.ArgumentCaptor;
 class SocialAccountCallbackTest {
 
   private static final Instant NOW = Instant.parse("2026-12-29T10:00:00Z");
-  private static final UUID WORKSPACE = new UUID(0, 1);
-  private static final UUID USER = new UUID(0, 2);
+  private static final UUID USER = new UUID(0, 1);
   private static final UUID ACCOUNT_ID = new UUID(0, 9);
 
   private SocialAccountRepository repository;
@@ -98,7 +96,6 @@ class SocialAccountCallbackTest {
             new OAuthStateService(repository, idGenerator, clock),
             tokenCipher,
             List.of(google, meta),
-            mock(WorkspaceService.class),
             mock(AuditPort.class),
             directTransactions(),
             idGenerator,
@@ -110,7 +107,6 @@ class SocialAccountCallbackTest {
     OAuthState state =
         new OAuthState(
             "state-1",
-            WORKSPACE,
             USER,
             platform,
             "verifier-1",
@@ -157,7 +153,8 @@ class SocialAccountCallbackTest {
     SocialAccount facebook =
         new SocialAccount(
             ACCOUNT_ID,
-            WORKSPACE,
+            USER,
+            null,
             SocialPlatform.FACEBOOK,
             "page-1",
             "Demo Page",

@@ -19,7 +19,7 @@ public interface ScriptRepository {
 
   Optional<Script> findByTopicId(UUID topicId);
 
-  List<Script> listByWorkspace(UUID workspaceId, UUID seriesId);
+  List<Script> listByUser(UUID userId, UUID seriesId);
 
   void insertVersion(ScriptVersion version);
 

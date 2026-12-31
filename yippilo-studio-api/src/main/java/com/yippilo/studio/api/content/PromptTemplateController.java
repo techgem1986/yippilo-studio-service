@@ -3,8 +3,8 @@ package com.yippilo.studio.api.content;
 import static com.yippilo.studio.api.content.ContentDtos.PromptTemplateRequest;
 import static com.yippilo.studio.api.content.ContentDtos.PromptTemplateResponse;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.content.PromptTemplateService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -27,10 +27,10 @@ import org.springframework.web.bind.annotation.RestController;
 public class PromptTemplateController {
 
   private final PromptTemplateService promptTemplateService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public PromptTemplateController(
-      PromptTemplateService promptTemplateService, WorkspaceContextResolver contextResolver) {
+      PromptTemplateService promptTemplateService, UserContextResolver contextResolver) {
     this.promptTemplateService = promptTemplateService;
     this.contextResolver = contextResolver;
   }
@@ -39,8 +39,8 @@ public class PromptTemplateController {
   @Operation(summary = "List prompt templates with their active content and versions")
   public List<PromptTemplateResponse> list(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return promptTemplateService.list(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return promptTemplateService.list(context.userId(), context.userId()).stream()
         .map(PromptTemplateResponse::from)
         .toList();
   }
@@ -52,13 +52,9 @@ public class PromptTemplateController {
       @Valid @RequestBody PromptTemplateRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return PromptTemplateResponse.from(
         promptTemplateService.createOrVersion(
-            context.userId(),
-            context.workspaceId(),
-            body.templateKey(),
-            body.kind(),
-            body.content()));
+            context.userId(), context.userId(), body.templateKey(), body.kind(), body.content()));
   }
 }

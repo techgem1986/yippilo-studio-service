@@ -10,6 +10,6 @@ public enum CreditTransactionType {
   RELEASE,
   /** Charged credits returned by a refund. */
   REFUND,
-  /** Managed credits added to the workspace. */
+  /** Managed credits added to the user. */
   TOPUP;
 }

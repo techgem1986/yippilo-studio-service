@@ -5,24 +5,18 @@ import java.util.Optional;
 
 /** Publishing destinations (FR-SOC-001/004/007, OpenAPI platform enum). */
 public enum SocialPlatform {
-  YOUTUBE("youtube", "Google"),
-  FACEBOOK("facebook", "Meta"),
-  INSTAGRAM("instagram", "Meta");
+  YOUTUBE("youtube"),
+  FACEBOOK("facebook"),
+  INSTAGRAM("instagram");
 
   private final String wire;
-  private final String oauthProvider;
 
-  SocialPlatform(String wire, String oauthProvider) {
+  SocialPlatform(String wire) {
     this.wire = wire;
-    this.oauthProvider = oauthProvider;
   }
 
   public String wire() {
     return wire;
-  }
-
-  public String oauthProvider() {
-    return oauthProvider;
   }
 
   public static Optional<SocialPlatform> parse(String value) {

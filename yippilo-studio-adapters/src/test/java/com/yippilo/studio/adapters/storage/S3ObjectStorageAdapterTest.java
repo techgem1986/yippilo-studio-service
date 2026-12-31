@@ -25,12 +25,24 @@ class S3ObjectStorageAdapterTest {
     S3ObjectStorageAdapter adapter =
         new S3ObjectStorageAdapter(settings("http://seaweedfs:8333", "http://localhost:8333"));
 
-    URI url =
-        adapter.presignedGetUrl("workspaces/ws/media/asset/v1/file.png", Duration.ofMinutes(2));
+    URI url = adapter.presignedGetUrl("users/ws/media/asset/v1/file.png", Duration.ofMinutes(2));
 
     assertThat(url.getHost()).isEqualTo("localhost");
     assertThat(url.getPort()).isEqualTo(8333);
-    assertThat(url.getPath()).isEqualTo("/yippilo-media/workspaces/ws/media/asset/v1/file.png");
+    assertThat(url.getPath()).isEqualTo("/yippilo-media/users/ws/media/asset/v1/file.png");
+    assertThat(url.getQuery()).contains("X-Amz-Signature=").contains("X-Amz-Expires=120");
+  }
+
+  @Test
+  void internalPresignedUrlUsesTheServiceEndpoint() {
+    S3ObjectStorageAdapter adapter =
+        new S3ObjectStorageAdapter(settings("http://seaweedfs:8333", "http://localhost:8333"));
+
+    URI url =
+        adapter.presignedInternalGetUrl("users/ws/media/asset/v1/file.png", Duration.ofMinutes(2));
+
+    assertThat(url.getHost()).isEqualTo("seaweedfs");
+    assertThat(url.getPort()).isEqualTo(8333);
     assertThat(url.getQuery()).contains("X-Amz-Signature=").contains("X-Amz-Expires=120");
   }
 

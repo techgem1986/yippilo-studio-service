@@ -12,11 +12,11 @@ import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
-/** Explicit SQL adapter for persisted workspace notifications (FR-AUTO-012). */
+/** Explicit SQL adapter for persisted user notifications (FR-AUTO-012). */
 @Repository
 public class JdbcNotificationRepository implements NotificationRepository {
 
-  private static final String COLUMNS = "id, workspace_id, level, title, body, read, created_at";
+  private static final String COLUMNS = "id, user_id, level, title, body, read, created_at";
 
   private final JdbcClient jdbc;
 
@@ -27,11 +27,11 @@ public class JdbcNotificationRepository implements NotificationRepository {
   @Override
   public Notification insert(Notification notification) {
     jdbc.sql(
-            "INSERT INTO notifications (id, workspace_id, level, title, body, read, created_at)"
+            "INSERT INTO notifications (id, user_id, level, title, body, read, created_at)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?::timestamptz)")
         .params(
             notification.id(),
-            notification.workspaceId(),
+            notification.userId(),
             notification.level().name(),
             notification.title(),
             notification.body(),
@@ -42,27 +42,27 @@ public class JdbcNotificationRepository implements NotificationRepository {
   }
 
   @Override
-  public List<Notification> listByWorkspace(UUID workspaceId, boolean unreadOnly, int limit) {
+  public List<Notification> listByUser(UUID userId, boolean unreadOnly, int limit) {
     String sql =
         "SELECT "
             + COLUMNS
-            + " FROM notifications WHERE workspace_id = ?"
+            + " FROM notifications WHERE user_id = ?"
             + (unreadOnly ? " AND read = FALSE" : "")
             + " ORDER BY created_at DESC, id LIMIT ?";
-    return jdbc.sql(sql).params(workspaceId, Math.max(1, limit)).query(this::map).list();
+    return jdbc.sql(sql).params(userId, Math.max(1, limit)).query(this::map).list();
   }
 
   @Override
-  public int markAllRead(UUID workspaceId) {
-    return jdbc.sql("UPDATE notifications SET read = TRUE WHERE workspace_id = ? AND read = FALSE")
-        .param(workspaceId)
+  public int markAllRead(UUID userId) {
+    return jdbc.sql("UPDATE notifications SET read = TRUE WHERE user_id = ? AND read = FALSE")
+        .param(userId)
         .update();
   }
 
   private Notification map(ResultSet rs, int rowNum) throws SQLException {
     return new Notification(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         NotificationLevel.valueOf(rs.getString("level")),
         rs.getString("title"),
         rs.getString("body"),

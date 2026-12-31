@@ -1,7 +1,7 @@
 package com.yippilo.studio.api.settings;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.settings.DevelopmentResetService;
 import com.yippilo.studio.application.settings.SystemSettingsService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /** Runtime settings and the development-only seeded-data reset (T072, OpenAPI Settings). */
 @RestController
-@RequestMapping("/api/v1/settings")
+@RequestMapping({"/api/v1/admin/settings", "/api/v1/settings"})
 @Tag(name = "Settings")
 public class SettingsController {
 
@@ -46,12 +46,12 @@ public class SettingsController {
 
   private final SystemSettingsService settingsService;
   private final DevelopmentResetService resetService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public SettingsController(
       SystemSettingsService settingsService,
       DevelopmentResetService resetService,
-      WorkspaceContextResolver contextResolver) {
+      UserContextResolver contextResolver) {
     this.settingsService = settingsService;
     this.resetService = resetService;
     this.contextResolver = contextResolver;
@@ -60,8 +60,8 @@ public class SettingsController {
   @GetMapping
   @Operation(summary = "Runtime settings (renderer, billing mode, storage bucket, key version)")
   public SettingsResponse get(Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return SettingsResponse.from(settingsService.get(context.userId(), context.workspaceId()));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return SettingsResponse.from(settingsService.get(context.userId(), context.userId()));
   }
 
   @PutMapping
@@ -70,17 +70,17 @@ public class SettingsController {
       @RequestBody SettingsRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return SettingsResponse.from(
         settingsService.updateAiBillingMode(
-            context.userId(), context.workspaceId(), body.aiBillingMode()));
+            context.userId(), context.userId(), body.aiBillingMode()));
   }
 
   @PostMapping("/reset")
   @Operation(summary = "Reset seeded data (development/test profiles only)")
   public ResponseEntity<Void> reset(Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    resetService.reset(context.userId(), context.workspaceId());
+    UserContext context = contextResolver.resolve(authentication, request);
+    resetService.reset(context.userId(), context.userId());
     return ResponseEntity.noContent().build();
   }
 }

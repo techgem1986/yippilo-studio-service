@@ -19,7 +19,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcBudgetRepository implements BudgetRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, scope, target_id, period, amount, currency, updated_at";
+      "id, user_id, scope, target_id, period, amount, currency, updated_at";
 
   private final JdbcClient jdbc;
 
@@ -28,38 +28,38 @@ public class JdbcBudgetRepository implements BudgetRepository {
   }
 
   @Override
-  public List<BudgetLimit> listByWorkspace(UUID workspaceId) {
+  public List<BudgetLimit> listByUser(UUID userId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM budget_limits WHERE workspace_id = ?"
+                + " FROM budget_limits WHERE user_id = ?"
                 + " ORDER BY scope, target_id NULLS FIRST, period")
-        .param(workspaceId)
+        .param(userId)
         .query(this::map)
         .list();
   }
 
   @Override
-  public Optional<BudgetLimit> findCredentialMonthlyBudget(UUID workspaceId, UUID credentialId) {
+  public Optional<BudgetLimit> findCredentialMonthlyBudget(UUID userId, UUID credentialId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM budget_limits WHERE workspace_id = ?"
+                + " FROM budget_limits WHERE user_id = ?"
                 + " AND scope = 'CREDENTIAL' AND target_id = ? AND period = 'MONTHLY'")
-        .params(workspaceId, credentialId)
+        .params(userId, credentialId)
         .query(this::map)
         .optional();
   }
 
   @Override
   public Optional<BudgetLimit> findMatching(
-      UUID workspaceId, String scope, UUID targetId, String period) {
+      UUID userId, String scope, UUID targetId, String period) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM budget_limits WHERE workspace_id = ? AND scope = ?"
+                + " FROM budget_limits WHERE user_id = ? AND scope = ?"
                 + " AND target_id IS NOT DISTINCT FROM ? AND period = ?")
-        .params(workspaceId, scope, targetId, period)
+        .params(userId, scope, targetId, period)
         .query(this::map)
         .optional();
   }
@@ -67,15 +67,15 @@ public class JdbcBudgetRepository implements BudgetRepository {
   @Override
   public BudgetLimit upsert(BudgetLimit limit) {
     return jdbc.sql(
-            "INSERT INTO budget_limits (id, workspace_id, scope, target_id, period, amount,"
+            "INSERT INTO budget_limits (id, user_id, scope, target_id, period, amount,"
                 + " currency, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, now())"
-                + " ON CONFLICT (workspace_id, scope, target_id, period) DO UPDATE SET"
+                + " ON CONFLICT (user_id, scope, target_id, period) DO UPDATE SET"
                 + " amount = EXCLUDED.amount, currency = EXCLUDED.currency, updated_at = now()"
                 + " RETURNING "
                 + COLUMNS)
         .params(
             limit.id(),
-            limit.workspaceId(),
+            limit.userId(),
             limit.scope().name(),
             limit.targetId(),
             limit.period().name(),
@@ -86,11 +86,11 @@ public class JdbcBudgetRepository implements BudgetRepository {
   }
 
   @Override
-  public void deleteCredentialBudgets(UUID workspaceId, UUID credentialId) {
+  public void deleteCredentialBudgets(UUID userId, UUID credentialId) {
     jdbc.sql(
-            "DELETE FROM budget_limits WHERE workspace_id = ? AND scope = 'CREDENTIAL'"
+            "DELETE FROM budget_limits WHERE user_id = ? AND scope = 'CREDENTIAL'"
                 + " AND target_id = ?")
-        .params(workspaceId, credentialId)
+        .params(userId, credentialId)
         .update();
   }
 
@@ -98,7 +98,7 @@ public class JdbcBudgetRepository implements BudgetRepository {
     BigDecimal amount = rs.getBigDecimal("amount");
     return new BudgetLimit(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         BudgetScope.valueOf(rs.getString("scope")),
         rs.getObject("target_id", UUID.class),
         BudgetPeriod.valueOf(rs.getString("period")),

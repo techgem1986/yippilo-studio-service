@@ -24,8 +24,4 @@ public record EmailToken(
     Objects.requireNonNull(expiresAt, "expiresAt");
     Objects.requireNonNull(createdAt, "createdAt");
   }
-
-  public boolean isUsable(Instant now) {
-    return consumedAt == null && expiresAt.isAfter(now);
-  }
 }

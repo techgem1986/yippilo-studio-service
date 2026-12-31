@@ -31,10 +31,22 @@ public interface MediaRenderer {
       BigDecimal durationSeconds,
       MotionEffect motionEffect,
       TransitionKind transition,
-      List<SubtitleCue> subtitleCues) {
+      List<SubtitleCue> subtitleCues,
+      boolean coverCrop) {
 
     public SceneInput {
       subtitleCues = subtitleCues == null ? List.of() : List.copyOf(subtitleCues);
+    }
+
+    /** Scene without cover-crop information (blurred backdrop fit for stills). */
+    public SceneInput(
+        Path file,
+        VisualType visualType,
+        BigDecimal durationSeconds,
+        MotionEffect motionEffect,
+        TransitionKind transition,
+        List<SubtitleCue> subtitleCues) {
+      this(file, visualType, durationSeconds, motionEffect, transition, subtitleCues, false);
     }
   }
 
@@ -50,7 +62,84 @@ public interface MediaRenderer {
       Path narrationFile,
       Path watermarkImage,
       Path outputFile,
-      Path thumbnailFile) {}
+      Path thumbnailFile,
+      Path subtitleFile,
+      Path fontsDir,
+      /**
+       * Seconds of video before the narration starts (the branded welcome frame). The narration is
+       * delayed by this much in the audio mix so it still lines up with the first scene.
+       */
+      BigDecimal narrationDelaySeconds) {
+
+    public RenderRequest {
+      narrationDelaySeconds =
+          narrationDelaySeconds == null || narrationDelaySeconds.signum() < 0
+              ? BigDecimal.ZERO
+              : narrationDelaySeconds;
+    }
+
+    /** Render request without a welcome-frame offset (the narration starts with the video). */
+    public RenderRequest(
+        Path workDir,
+        int width,
+        int height,
+        int fps,
+        RenderQuality quality,
+        List<SceneInput> scenes,
+        Path musicFile,
+        Path narrationFile,
+        Path watermarkImage,
+        Path outputFile,
+        Path thumbnailFile,
+        Path subtitleFile,
+        Path fontsDir) {
+      this(
+          workDir,
+          width,
+          height,
+          fps,
+          quality,
+          scenes,
+          musicFile,
+          narrationFile,
+          watermarkImage,
+          outputFile,
+          thumbnailFile,
+          subtitleFile,
+          fontsDir,
+          BigDecimal.ZERO);
+    }
+
+    /** Render request without an ASS subtitle file (uses per-scene caption PNG overlays). */
+    public RenderRequest(
+        Path workDir,
+        int width,
+        int height,
+        int fps,
+        RenderQuality quality,
+        List<SceneInput> scenes,
+        Path musicFile,
+        Path narrationFile,
+        Path watermarkImage,
+        Path outputFile,
+        Path thumbnailFile) {
+      this(
+          workDir,
+          width,
+          height,
+          fps,
+          quality,
+          scenes,
+          musicFile,
+          narrationFile,
+          watermarkImage,
+          outputFile,
+          thumbnailFile,
+          null,
+          null,
+          BigDecimal.ZERO);
+    }
+  }
 
   /** Validated render output metadata. */
   record RenderResult(
@@ -59,7 +148,20 @@ public interface MediaRenderer {
       BigDecimal durationSeconds,
       int width,
       int height,
-      boolean hasAudio) {}
+      boolean hasAudio,
+      BigDecimal integratedLoudness) {
+
+    /** Result without a measured integrated loudness (audio missing or unmeasurable). */
+    public RenderResult(
+        Path outputFile,
+        Path thumbnailFile,
+        BigDecimal durationSeconds,
+        int width,
+        int height,
+        boolean hasAudio) {
+      this(outputFile, thumbnailFile, durationSeconds, width, height, hasAudio, null);
+    }
+  }
 
   RenderResult render(RenderRequest request);
 

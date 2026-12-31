@@ -158,7 +158,7 @@ public final class IdentityService {
     if (!policy.allowRegistration()) {
       throw ApplicationException.forbidden(
           "REGISTRATION_DISABLED",
-          "Self-registration is disabled. Ask a workspace administrator for an invitation.");
+          "Self-registration is disabled. Ask a user administrator for an invitation.");
     }
     validatePassword(rawPassword);
     Instant now = clock.instant();
@@ -285,12 +285,12 @@ public final class IdentityService {
   // ---CONTINUE---
 
   private void audit(
-      UUID workspaceId,
+      UUID userId,
       UUID actorId,
       String action,
       String entityType,
       String entityId,
       Map<String, Object> detail) {
-    auditPort.record(new AuditEntry(workspaceId, actorId, action, entityType, entityId, detail));
+    auditPort.record(new AuditEntry(userId, actorId, action, entityType, entityId, detail));
   }
 }

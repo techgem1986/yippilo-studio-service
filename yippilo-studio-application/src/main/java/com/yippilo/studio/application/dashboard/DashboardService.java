@@ -3,10 +3,10 @@ package com.yippilo.studio.application.dashboard;
 import com.yippilo.studio.application.automation.port.AutomationConfigRepository;
 import com.yippilo.studio.application.provider.UsageQueryService;
 import com.yippilo.studio.application.provider.port.ProviderRepository;
+import com.yippilo.studio.application.shared.OwnerGuard;
 import com.yippilo.studio.application.shared.port.AuditQueryPort;
 import com.yippilo.studio.application.social.port.PublishingJobRepository;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.provider.Provider;
 import com.yippilo.studio.domain.social.PublishingJob;
 import com.yippilo.studio.domain.social.PublishingStatus;
@@ -19,10 +19,10 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Workspace dashboard summary (T069, FR-BILL-006, FR-AI-014, FR-SOC-013): video counts, upcoming
+ * User dashboard summary (T069, FR-BILL-006, FR-AI-014, FR-SOC-013): video counts, upcoming
  * publishing, provider health, active automation, AI expenditure (estimated vs provider-reported
- * actual) and the recent activity feed. Every figure comes from persisted workspace state; nothing
- * is estimated locally.
+ * actual) and the recent activity feed. Every figure comes from persisted user state; nothing is
+ * estimated locally.
  */
 public final class DashboardService {
 
@@ -40,7 +40,6 @@ public final class DashboardService {
   private static final int UPCOMING_LIMIT = 5;
   private static final int ACTIVITY_LIMIT = 10;
 
-  private final WorkspaceService workspaceService;
   private final VideoProjectRepository projectRepository;
   private final PublishingJobRepository publishingJobRepository;
   private final ProviderRepository providerRepository;
@@ -49,14 +48,12 @@ public final class DashboardService {
   private final AuditQueryPort auditQueryPort;
 
   public DashboardService(
-      WorkspaceService workspaceService,
       VideoProjectRepository projectRepository,
       PublishingJobRepository publishingJobRepository,
       ProviderRepository providerRepository,
       AutomationConfigRepository automationConfigRepository,
       UsageQueryService usageQueryService,
       AuditQueryPort auditQueryPort) {
-    this.workspaceService = workspaceService;
     this.projectRepository = projectRepository;
     this.publishingJobRepository = publishingJobRepository;
     this.providerRepository = providerRepository;
@@ -65,45 +62,42 @@ public final class DashboardService {
     this.auditQueryPort = auditQueryPort;
   }
 
-  /** Recent workspace activity feed (newest first, membership-scoped). */
-  public List<AuditQueryPort.ActivityEntry> activity(UUID actorUserId, UUID workspaceId) {
-    workspaceService.get(workspaceId, actorUserId);
-    return auditQueryPort.recent(workspaceId, 50);
+  /** Recent user activity feed (newest first, membership-scoped). */
+  public List<AuditQueryPort.ActivityEntry> activity(UUID actorUserId, UUID userId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
+    return auditQueryPort.recent(userId, 50);
   }
 
-  public Summary summary(UUID actorUserId, UUID workspaceId) {
-    workspaceService.get(workspaceId, actorUserId);
-    List<VideoProject> projects = projectRepository.listByWorkspace(workspaceId);
+  public Summary summary(UUID actorUserId, UUID userId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
+    List<VideoProject> projects = projectRepository.listByUser(userId);
     int generated =
         (int)
             projects.stream()
                 .filter(project -> project.productionStatus() != VideoProductionStatus.DRAFT)
                 .count();
     int published =
-        publishingJobRepository.listByStatus(PublishingStatus.PUBLISHED).stream()
-            .filter(job -> job.workspaceId().equals(workspaceId))
-            .toList()
-            .size();
+        publishingJobRepository.countByUserAndStatus(userId, PublishingStatus.PUBLISHED);
 
     List<PublishingJob> upcoming = new ArrayList<>();
     for (String status : List.of("SCHEDULED", "APPROVAL_REQUIRED")) {
       for (PublishingJob job :
-          publishingJobRepository.listByWorkspace(workspaceId, status, 0, UPCOMING_LIMIT).items()) {
+          publishingJobRepository.listByUser(userId, status, 0, UPCOMING_LIMIT).items()) {
         if (upcoming.size() < UPCOMING_LIMIT) {
           upcoming.add(job);
         }
       }
     }
 
-    List<Provider> providers = providerRepository.findAllForWorkspace(workspaceId);
+    List<Provider> providers = providerRepository.findAll();
     int automationActive =
         (int)
-            automationConfigRepository.listByWorkspace(workspaceId).stream()
+            automationConfigRepository.listByUser(userId).stream()
                 .filter(config -> config.enabled() && !config.paused())
                 .count();
 
     UsageQueryService.UsageSummary usage =
-        usageQueryService.summary(actorUserId, workspaceId, null, null);
+        usageQueryService.summary(actorUserId, userId, null, null);
     Map<String, Object> expenditure = new LinkedHashMap<>();
     expenditure.put("requests", usage.requests());
     expenditure.put("inputTokens", usage.inputTokens());
@@ -121,6 +115,6 @@ public final class DashboardService {
         providers,
         automationActive,
         expenditure,
-        auditQueryPort.recent(workspaceId, ACTIVITY_LIMIT));
+        auditQueryPort.recent(userId, ACTIVITY_LIMIT));
   }
 }

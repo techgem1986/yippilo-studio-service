@@ -10,14 +10,12 @@ import java.util.function.Supplier;
  */
 public final class ConcurrencyLimiter {
 
-  private final int maxConcurrent;
   private final Semaphore permits;
 
   public ConcurrencyLimiter(int maxConcurrent) {
     if (maxConcurrent < 1) {
       throw new IllegalArgumentException("maxConcurrent must be >= 1");
     }
-    this.maxConcurrent = maxConcurrent;
     this.permits = new Semaphore(maxConcurrent, true);
   }
 
@@ -37,10 +35,6 @@ public final class ConcurrencyLimiter {
       work.run();
       return null;
     });
-  }
-
-  public int maxConcurrent() {
-    return maxConcurrent;
   }
 
   public int availablePermits() {

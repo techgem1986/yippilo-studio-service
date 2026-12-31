@@ -8,7 +8,6 @@ import com.yippilo.studio.application.social.port.SocialAccountRepository;
 import com.yippilo.studio.application.social.port.SocialPublishingProvider;
 import com.yippilo.studio.application.social.port.SocialPublishingProvider.EngagementMetrics;
 import com.yippilo.studio.application.social.port.SocialPublishingProvider.SocialAccountCredentials;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.social.EngagementSnapshot;
 import com.yippilo.studio.domain.social.PublishingJob;
 import com.yippilo.studio.domain.social.PublishingStatus;
@@ -22,7 +21,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Workspace social analytics (FR-SOC-014, T056): polls provider-supported engagement metrics for
+ * User social analytics (FR-SOC-014, T056): polls provider-supported engagement metrics for
  * published posts into snapshots and builds an overview that distinguishes available, partial and
  * unavailable metrics (never fabricating numbers a provider does not report).
  */
@@ -42,7 +41,6 @@ public final class SocialAnalyticsService {
   private final SocialAccountRepository accountRepository;
   private final SocialAccountService accountService;
   private final List<SocialPublishingProvider> publishingProviders;
-  private final WorkspaceService workspaceService;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
   private final java.time.Clock clock;
@@ -53,7 +51,6 @@ public final class SocialAnalyticsService {
       SocialAccountRepository accountRepository,
       SocialAccountService accountService,
       List<SocialPublishingProvider> publishingProviders,
-      WorkspaceService workspaceService,
       TransactionRunner transactions,
       IdGenerator idGenerator,
       java.time.Clock clock) {
@@ -62,7 +59,6 @@ public final class SocialAnalyticsService {
     this.accountRepository = accountRepository;
     this.accountService = accountService;
     this.publishingProviders = publishingProviders;
-    this.workspaceService = workspaceService;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
     this.clock = clock;
@@ -72,9 +68,9 @@ public final class SocialAnalyticsService {
    * Captures a fresh engagement snapshot for every published job that has an external post id and a
    * connected account with a provider that supports engagement. Returns the number captured.
    */
-  public int captureSnapshots(UUID workspaceId) {
+  public int captureSnapshots(UUID userId) {
     int captured = 0;
-    for (PublishingJob job : engagementRepository.listPublishedByWorkspace(workspaceId)) {
+    for (PublishingJob job : engagementRepository.listPublishedByUser(userId)) {
       if (job.status() != PublishingStatus.PUBLISHED
           || job.externalPostId() == null
           || job.externalPostId().isBlank()) {
@@ -103,7 +99,7 @@ public final class SocialAnalyticsService {
           engagementRepository.insert(
               new EngagementSnapshot(
                   idGenerator.nextId(),
-                  workspaceId,
+                  userId,
                   job.id(),
                   job.platform(),
                   m.views(),
@@ -123,14 +119,14 @@ public final class SocialAnalyticsService {
   }
 
   /**
-   * Builds the workspace analytics overview from stored snapshots and publishing outcomes.
-   * Availability is PARTIAL when some published posts have no capturable metrics, UNAVAILABLE when
-   * no provider-supported metrics exist yet, AVAILABLE when every published post has a snapshot.
+   * Builds the user analytics overview from stored snapshots and publishing outcomes. Availability
+   * is PARTIAL when some published posts have no capturable metrics, UNAVAILABLE when no
+   * provider-supported metrics exist yet, AVAILABLE when every published post has a snapshot.
    */
-  public AnalyticsOverview overview(UUID actorUserId, UUID workspaceId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    List<PublishingJob> jobs = engagementRepository.listPublishedByWorkspace(workspaceId);
-    List<PublishingJob> allJobs = jobRepository.listByWorkspace(workspaceId, null, 0, 200).items();
+  public AnalyticsOverview overview(UUID actorUserId, UUID userId) {
+    SocialAccess.requireOwner(userId, actorUserId);
+    List<PublishingJob> jobs = engagementRepository.listPublishedByUser(userId);
+    List<PublishingJob> allJobs = jobRepository.listByUser(userId, null, 0, 200).items();
     long publishedCount = jobs.size();
     long succeeded = allJobs.stream().filter(j -> j.status() == PublishingStatus.PUBLISHED).count();
     long attempted =
@@ -201,7 +197,7 @@ public final class SocialAnalyticsService {
       totalWatch = BigDecimal.ZERO;
     }
     List<Map<String, Object>> audienceGrowth = new ArrayList<>();
-    for (EngagementSnapshot snapshot : engagementRepository.listByWorkspace(workspaceId, 200)) {
+    for (EngagementSnapshot snapshot : engagementRepository.listByUser(userId, 200)) {
       Map<String, Object> point = new LinkedHashMap<>();
       point.put("platform", snapshot.platform().name());
       point.put("views", snapshot.views());

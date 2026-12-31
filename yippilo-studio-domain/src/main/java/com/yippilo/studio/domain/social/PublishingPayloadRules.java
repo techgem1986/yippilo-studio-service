@@ -1,6 +1,5 @@
 package com.yippilo.studio.domain.social;
 
-import java.math.BigDecimal;
 import java.util.Locale;
 import java.util.Optional;
 
@@ -75,19 +74,5 @@ public final class PublishingPayloadRules {
   public static boolean facebookReelEligible(String accountType) {
     return accountType != null
         && (accountType.equalsIgnoreCase("PAGE") || accountType.equalsIgnoreCase("REELS"));
-  }
-
-  public static boolean videoWithinPlatformDuration(SocialPlatform platform, BigDecimal seconds) {
-    if (seconds == null) {
-      return true;
-    }
-    return switch (platform) {
-      case YOUTUBE ->
-          seconds.compareTo(new BigDecimal("60")) <= 0
-              ? true
-              : seconds.compareTo(new BigDecimal("43200")) <= 0;
-      case INSTAGRAM -> seconds.compareTo(new BigDecimal("180")) <= 0;
-      case FACEBOOK -> seconds.compareTo(new BigDecimal("14400")) <= 0;
-    };
   }
 }

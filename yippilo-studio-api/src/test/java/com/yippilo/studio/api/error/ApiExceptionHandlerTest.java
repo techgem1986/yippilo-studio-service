@@ -11,6 +11,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 
 class ApiExceptionHandlerTest {
 
@@ -43,6 +44,17 @@ class ApiExceptionHandlerTest {
         .doesNotContain("secret internals");
   }
 
+  /** A video player closing the stream must not turn into a 500 problem body it cannot read. */
+  @Test
+  void ignoresAStreamTheClientAborted() throws Exception {
+    MockHttpServletResponse response =
+        mockMvc.perform(get("/test/abort")).andReturn().getResponse();
+
+    assertThat(response.getContentAsString()).isEmpty();
+    assertThat(response.getStatus()).isNotEqualTo(500);
+    assertThat(response.getContentType()).isNotEqualTo(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+  }
+
   @RestController
   static class FailingController {
 
@@ -54,6 +66,12 @@ class ApiExceptionHandlerTest {
     @GetMapping("/test/boom")
     String boom() {
       throw new IllegalStateException("secret internals");
+    }
+
+    @GetMapping("/test/abort")
+    String abort() throws java.io.IOException {
+      throw new AsyncRequestNotUsableException(
+          "ServletOutputStream failed to write: java.io.IOException: Connection reset by peer");
     }
   }
 }

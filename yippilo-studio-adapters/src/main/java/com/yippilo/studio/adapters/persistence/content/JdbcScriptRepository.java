@@ -18,7 +18,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcScriptRepository implements ScriptRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, series_id, topic_id, title, body, version, status, word_count,"
+      "id, user_id, series_id, topic_id, title, body, version, status, word_count,"
           + " estimated_duration_seconds, platform_metadata, created_at, updated_at";
   private static final String VERSION_COLUMNS =
       "id, script_id, version, note, body, word_count, estimated_duration_seconds, created_at";
@@ -33,13 +33,13 @@ public class JdbcScriptRepository implements ScriptRepository {
   @Override
   public void insert(Script script) {
     jdbc.sql(
-            "INSERT INTO scripts (id, workspace_id, series_id, topic_id, title, body, version,"
+            "INSERT INTO scripts (id, user_id, series_id, topic_id, title, body, version,"
                 + " status, word_count, estimated_duration_seconds, platform_metadata, created_at,"
                 + " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::timestamptz,"
                 + " ?::timestamptz)")
         .params(
             script.id(),
-            script.workspaceId(),
+            script.userId(),
             script.seriesId(),
             script.topicId(),
             script.title(),
@@ -97,22 +97,20 @@ public class JdbcScriptRepository implements ScriptRepository {
   }
 
   @Override
-  public List<Script> listByWorkspace(UUID workspaceId, UUID seriesId) {
+  public List<Script> listByUser(UUID userId, UUID seriesId) {
     if (seriesId == null) {
       return jdbc.sql(
-              "SELECT "
-                  + COLUMNS
-                  + " FROM scripts WHERE workspace_id = ? ORDER BY updated_at DESC, id")
-          .param(workspaceId)
+              "SELECT " + COLUMNS + " FROM scripts WHERE user_id = ? ORDER BY updated_at DESC, id")
+          .param(userId)
           .query(this::map)
           .list();
     }
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM scripts WHERE workspace_id = ? AND series_id = ?"
+                + " FROM scripts WHERE user_id = ? AND series_id = ?"
                 + " ORDER BY updated_at DESC, id")
-        .params(workspaceId, seriesId)
+        .params(userId, seriesId)
         .query(this::map)
         .list();
   }
@@ -149,7 +147,7 @@ public class JdbcScriptRepository implements ScriptRepository {
   private Script map(ResultSet rs, int rowNum) throws SQLException {
     return new Script(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("series_id", UUID.class),
         rs.getObject("topic_id", UUID.class),
         rs.getString("title"),

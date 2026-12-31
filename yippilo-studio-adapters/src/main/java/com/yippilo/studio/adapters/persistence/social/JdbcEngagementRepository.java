@@ -29,12 +29,12 @@ public class JdbcEngagementRepository implements EngagementRepository {
   @Override
   public void insert(EngagementSnapshot snapshot) {
     jdbc.sql(
-            "INSERT INTO engagement_snapshots (id, workspace_id, job_id, platform, views,"
+            "INSERT INTO engagement_snapshots (id, user_id, job_id, platform, views,"
                 + " watch_minutes, likes, comments, shares, captured_at) VALUES (?, ?, ?, ?, ?, ?,"
                 + " ?, ?, ?, ?::timestamptz)")
         .params(
             snapshot.id(),
-            snapshot.workspaceId(),
+            snapshot.userId(),
             snapshot.jobId(),
             snapshot.platform().name(),
             snapshot.views(),
@@ -49,7 +49,7 @@ public class JdbcEngagementRepository implements EngagementRepository {
   @Override
   public Optional<EngagementSnapshot> findLatestForJob(UUID jobId) {
     return jdbc.sql(
-            "SELECT id, workspace_id, job_id, platform, views, watch_minutes, likes, comments,"
+            "SELECT id, user_id, job_id, platform, views, watch_minutes, likes, comments,"
                 + " shares, captured_at FROM engagement_snapshots WHERE job_id = ?"
                 + " ORDER BY captured_at DESC LIMIT 1")
         .param(jobId)
@@ -58,23 +58,23 @@ public class JdbcEngagementRepository implements EngagementRepository {
   }
 
   @Override
-  public List<EngagementSnapshot> listByWorkspace(UUID workspaceId, int limit) {
+  public List<EngagementSnapshot> listByUser(UUID userId, int limit) {
     return jdbc.sql(
-            "SELECT id, workspace_id, job_id, platform, views, watch_minutes, likes, comments,"
-                + " shares, captured_at FROM engagement_snapshots WHERE workspace_id = ?"
+            "SELECT id, user_id, job_id, platform, views, watch_minutes, likes, comments,"
+                + " shares, captured_at FROM engagement_snapshots WHERE user_id = ?"
                 + " ORDER BY captured_at DESC LIMIT ?")
-        .params(workspaceId, Math.max(1, limit))
+        .params(userId, Math.max(1, limit))
         .query(this::map)
         .list();
   }
 
   @Override
-  public List<PublishingJob> listPublishedByWorkspace(UUID workspaceId) {
+  public List<PublishingJob> listPublishedByUser(UUID userId) {
     return jdbc
         .sql(
-            "SELECT id, workspace_id, video_project_id, social_account_id FROM publishing_jobs"
-                + " WHERE workspace_id = ? AND status = 'PUBLISHED' ORDER BY published_at DESC")
-        .param(workspaceId)
+            "SELECT id, user_id, video_project_id, social_account_id FROM publishing_jobs"
+                + " WHERE user_id = ? AND status = 'PUBLISHED' ORDER BY published_at DESC")
+        .param(userId)
         .query((rs, rowNum) -> jobRepository.findById(rs.getObject("id", UUID.class)).orElse(null))
         .list()
         .stream()
@@ -85,7 +85,7 @@ public class JdbcEngagementRepository implements EngagementRepository {
   private EngagementSnapshot map(ResultSet rs, int rowNum) throws SQLException {
     return new EngagementSnapshot(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("job_id", UUID.class),
         SocialPlatform.valueOf(rs.getString("platform")),
         rs.getObject("views", Long.class),

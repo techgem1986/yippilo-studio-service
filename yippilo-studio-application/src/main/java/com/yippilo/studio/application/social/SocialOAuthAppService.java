@@ -1,5 +1,6 @@
 package com.yippilo.studio.application.social;
 
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.provider.port.SecretCipher;
 import com.yippilo.studio.application.provider.port.SecretCipherUnavailableException;
 import com.yippilo.studio.application.shared.ApplicationException;
@@ -11,7 +12,6 @@ import com.yippilo.studio.application.social.port.OAuthAppCredentials;
 import com.yippilo.studio.application.social.port.SocialOAuthApp;
 import com.yippilo.studio.application.social.port.SocialOAuthAppRepository;
 import com.yippilo.studio.application.social.port.SocialOAuthCredentialSource;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -22,9 +22,9 @@ import java.util.UUID;
 
 /**
  * Platform-level OAuth developer app credentials (FR-SOC-001/004/007). In a multi-tenant deployment
- * one Google/Meta app serves every workspace: the operator configures it once (environment
- * variables) or a workspace administrator stores it in-app, encrypted at rest, so end users only
- * ever click "Connect". Secrets are never returned — callers see a masked view.
+ * one Google/Meta app serves every user: the operator configures it once (environment variables) or
+ * a user administrator stores it in-app, encrypted at rest, so end users only ever click "Connect".
+ * Secrets are never returned — callers see a masked view.
  */
 public final class SocialOAuthAppService {
 
@@ -46,7 +46,7 @@ public final class SocialOAuthAppService {
   private final SocialOAuthAppRepository repository;
   private final SocialOAuthCredentialSource environment;
   private final SecretCipher secretCipher;
-  private final WorkspaceService workspaceService;
+  private final AdminGuard adminGuard;
   private final TransactionRunner transactions;
   private final AuditPort auditPort;
   private final Clock clock;
@@ -55,29 +55,29 @@ public final class SocialOAuthAppService {
       SocialOAuthAppRepository repository,
       SocialOAuthCredentialSource environment,
       SecretCipher secretCipher,
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       TransactionRunner transactions,
       AuditPort auditPort,
       Clock clock) {
     this.repository = repository;
     this.environment = environment;
     this.secretCipher = secretCipher;
-    this.workspaceService = workspaceService;
+    this.adminGuard = adminGuard;
     this.transactions = transactions;
     this.auditPort = auditPort;
     this.clock = clock;
   }
 
-  /** Lists the masked app configuration per provider (workspace administrators only). */
-  public List<OAuthAppView> list(UUID actorUserId, UUID workspaceId) {
-    SocialAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
+  /** Lists the masked app configuration per provider (user administrators only). */
+  public List<OAuthAppView> list(UUID actorUserId, UUID userId) {
+    adminGuard.requireAdmin(actorUserId);
     return PROVIDERS.stream().map(this::view).toList();
   }
 
-  /** Stores (or replaces) the app credentials for a provider; requires a workspace ADMIN. */
+  /** Stores (or replaces) the app credentials for a provider; requires a user ADMIN. */
   public OAuthAppView save(
-      UUID actorUserId, UUID workspaceId, String provider, String clientId, String clientSecret) {
-    SocialAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, String provider, String clientId, String clientSecret) {
+    adminGuard.requireAdmin(actorUserId);
     String normalized = normalizeProvider(provider);
     if (environment.resolve(normalized).isPresent()) {
       throw ApplicationException.conflict(
@@ -111,7 +111,7 @@ public final class SocialOAuthAppService {
                       now));
           auditPort.record(
               new AuditEntry(
-                  workspaceId,
+                  userId,
                   actorUserId,
                   "SOCIAL_OAUTH_APP_CONFIGURED",
                   "social_oauth_app",
@@ -123,14 +123,14 @@ public final class SocialOAuthAppService {
   }
 
   /** Removes the stored app credentials for a provider (falls back to the environment, if any). */
-  public List<OAuthAppView> clear(UUID actorUserId, UUID workspaceId, String provider) {
-    SocialAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
+  public List<OAuthAppView> clear(UUID actorUserId, UUID userId, String provider) {
+    adminGuard.requireAdmin(actorUserId);
     String normalized = normalizeProvider(provider);
     transactions.inTransaction(() -> {
       repository.deleteByProvider(normalized);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "SOCIAL_OAUTH_APP_REMOVED",
               "social_oauth_app",
@@ -138,7 +138,7 @@ public final class SocialOAuthAppService {
               Map.of("provider", normalized)));
       return null;
     });
-    return list(actorUserId, workspaceId);
+    return list(actorUserId, userId);
   }
 
   /**

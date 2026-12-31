@@ -40,7 +40,7 @@ class VideoRenderExecutorTest {
 
   private static final Instant NOW = Instant.parse("2026-12-26T10:00:00Z");
   private static final UUID PROJECT_ID = new UUID(0, 1);
-  private static final UUID WORKSPACE_ID = new UUID(0, 2);
+  private static final UUID USER_ID = new UUID(0, 2);
   private static final UUID RENDER_ID = new UUID(0, 3);
   private static final UUID JOB_ID = new UUID(0, 4);
 
@@ -58,7 +58,7 @@ class VideoRenderExecutorTest {
         new VideoRender(
             RENDER_ID,
             PROJECT_ID,
-            WORKSPACE_ID,
+            USER_ID,
             1,
             RenderStatus.QUEUED,
             1,
@@ -82,7 +82,7 @@ class VideoRenderExecutorTest {
     VideoProject changedProject =
         new VideoProject(
             PROJECT_ID,
-            WORKSPACE_ID,
+            USER_ID,
             null,
             null,
             "Changed project",
@@ -94,6 +94,7 @@ class VideoRenderExecutorTest {
             null,
             null,
             SubtitleStyle.CAPTION_BLOCK,
+            "",
             false,
             null,
             NOW,
@@ -123,7 +124,7 @@ class VideoRenderExecutorTest {
             Clock.fixed(NOW, ZoneOffset.UTC),
             Path.of("target", "render-test"));
 
-    executor.execute(JOB_ID, RENDER_ID, PROJECT_ID, WORKSPACE_ID);
+    executor.execute(JOB_ID, RENDER_ID, PROJECT_ID, USER_ID);
 
     ArgumentCaptor<VideoRender> failedAttempt = ArgumentCaptor.forClass(VideoRender.class);
     verify(renderRepository).update(failedAttempt.capture());

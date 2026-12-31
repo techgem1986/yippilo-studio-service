@@ -21,17 +21,11 @@ public interface MediaAssetRepository {
   Optional<MediaAsset> findByIdForUpdate(UUID id);
 
   /**
-   * Lists workspace-scoped assets, newest first. Every filter is optional: kind, series, script and
-   * a case-insensitive search across label/prompt.
+   * Lists user-scoped assets, newest first. Every filter is optional: kind, series, script and a
+   * case-insensitive search across label/prompt.
    */
-  PageResult<MediaAsset> listByWorkspace(
-      UUID workspaceId,
-      MediaKind kind,
-      UUID seriesId,
-      UUID scriptId,
-      String query,
-      int page,
-      int size);
+  PageResult<MediaAsset> listByUser(
+      UUID userId, MediaKind kind, UUID seriesId, UUID scriptId, String query, int page, int size);
 
   boolean deleteById(UUID id);
 

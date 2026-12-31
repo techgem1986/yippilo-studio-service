@@ -9,7 +9,7 @@ import java.util.UUID;
 /** Persistence port for per-series automation configurations (FR-AUTO-001..008). */
 public interface AutomationConfigRepository {
 
-  List<AutomationConfig> listByWorkspace(UUID workspaceId);
+  List<AutomationConfig> listByUser(UUID userId);
 
   Optional<AutomationConfig> findById(UUID id);
 

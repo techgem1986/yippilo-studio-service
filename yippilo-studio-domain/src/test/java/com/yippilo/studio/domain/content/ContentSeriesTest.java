@@ -18,7 +18,6 @@ class ContentSeriesTest {
     return new ContentSeries(
         UUID.randomUUID(),
         UUID.randomUUID(),
-        UUID.randomUUID(),
         "Tech in 60 Seconds",
         null,
         "AI & Consumer Tech",
@@ -29,6 +28,9 @@ class ContentSeriesTest {
         AspectRatio.PORTRAIT,
         "Cinematic",
         "Serena · English (warm)",
+        List.of("creepy-melody", "horror-piano"),
+        "karaoke",
+        List.of("GLITCH"),
         false,
         ApprovalMode.REVIEW_BEFORE_PUBLISH,
         new SeriesSchedule(ScheduleFrequency.WEEKLY, List.of(1, 3, 5), "09:00"),
@@ -44,13 +46,122 @@ class ContentSeriesTest {
     assertThat(series.budget().currency()).isEqualTo("USD");
     assertThat(series.schedule().daysOfWeek()).containsExactly(1, 3, 5);
     assertThat(series.narrationVoice()).isEqualTo("Serena · English (warm)");
+    assertThat(series.backgroundMusic()).containsExactly("creepy-melody", "horror-piano");
+    assertThat(series.captionStyle()).isEqualTo("karaoke");
+    assertThat(series.visualEffects()).containsExactly("GLITCH");
+  }
+
+  @Test
+  void canonicalisesJourneyPresetsAndRejectsUnknownOnes() {
+    ContentSeries series =
+        new ContentSeries(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            "Journey series",
+            null,
+            "Scary stories",
+            "English",
+            "Calm",
+            "Horror fans",
+            40,
+            AspectRatio.PORTRAIT,
+            "Creepy Comic",
+            "Zara · English (Conversational)",
+            List.of(" Creepy-Melody ", "creepy-melody", "HORROR-PIANO"),
+            " Karaoke ",
+            List.of("glitch", "Glitch"),
+            false,
+            ApprovalMode.FULLY_AUTOMATED,
+            SeriesSchedule.defaultSchedule(),
+            SeriesBudget.defaultBudget(),
+            NOW,
+            NOW);
+
+    assertThat(series.backgroundMusic()).containsExactly("creepy-melody", "horror-piano");
+    assertThat(series.captionStyle()).isEqualTo("karaoke");
+    assertThat(series.visualEffects()).containsExactly("GLITCH");
+
+    assertThatThrownBy(() ->
+            new ContentSeries(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "Bad music",
+                null,
+                "Niche",
+                "English",
+                "Tone",
+                "Audience",
+                40,
+                AspectRatio.PORTRAIT,
+                "Cinematic",
+                "",
+                List.of("not-a-preset"),
+                "",
+                List.of(),
+                false,
+                ApprovalMode.FULLY_AUTOMATED,
+                SeriesSchedule.defaultSchedule(),
+                SeriesBudget.defaultBudget(),
+                NOW,
+                NOW))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("backgroundMusic");
+    assertThatThrownBy(() ->
+            new ContentSeries(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "Bad caption",
+                null,
+                "Niche",
+                "English",
+                "Tone",
+                "Audience",
+                40,
+                AspectRatio.PORTRAIT,
+                "Cinematic",
+                "",
+                List.of(),
+                "neon-unicorn",
+                List.of(),
+                false,
+                ApprovalMode.FULLY_AUTOMATED,
+                SeriesSchedule.defaultSchedule(),
+                SeriesBudget.defaultBudget(),
+                NOW,
+                NOW))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("captionStyle");
+    assertThatThrownBy(() ->
+            new ContentSeries(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "Bad effect",
+                null,
+                "Niche",
+                "English",
+                "Tone",
+                "Audience",
+                40,
+                AspectRatio.PORTRAIT,
+                "Cinematic",
+                "",
+                List.of(),
+                "",
+                List.of("EXPLODE"),
+                false,
+                ApprovalMode.FULLY_AUTOMATED,
+                SeriesSchedule.defaultSchedule(),
+                SeriesBudget.defaultBudget(),
+                NOW,
+                NOW))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("visualEffects");
   }
 
   @Test
   void rejectsOutOfRangeDurationAndUnknownEnums() {
     assertThatThrownBy(() ->
             new ContentSeries(
-                UUID.randomUUID(),
                 UUID.randomUUID(),
                 UUID.randomUUID(),
                 "Name",
@@ -63,6 +174,9 @@ class ContentSeriesTest {
                 AspectRatio.PORTRAIT,
                 "Cinematic",
                 "",
+                List.of(),
+                "",
+                List.of(),
                 false,
                 ApprovalMode.FULLY_CONTROLLED,
                 SeriesSchedule.defaultSchedule(),
@@ -91,8 +205,12 @@ class ContentSeriesTest {
             AspectRatio.LANDSCAPE,
             null,
             null,
+            null,
+            null,
+            null,
             true,
             ApprovalMode.FULLY_AUTOMATED,
+            null,
             null,
             null,
             later);

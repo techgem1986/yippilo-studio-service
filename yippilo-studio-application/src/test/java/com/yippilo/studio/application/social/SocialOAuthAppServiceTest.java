@@ -8,6 +8,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.provider.port.SecretCipher;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.port.AuditPort;
@@ -16,11 +17,6 @@ import com.yippilo.studio.application.social.port.OAuthAppCredentials;
 import com.yippilo.studio.application.social.port.SocialOAuthApp;
 import com.yippilo.studio.application.social.port.SocialOAuthAppRepository;
 import com.yippilo.studio.application.social.port.SocialOAuthCredentialSource;
-import com.yippilo.studio.application.workspace.WorkspaceService;
-import com.yippilo.studio.domain.identity.UserRole;
-import com.yippilo.studio.domain.workspace.Workspace;
-import com.yippilo.studio.domain.workspace.WorkspaceType;
-import com.yippilo.studio.domain.workspace.WorkspaceView;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -42,13 +38,13 @@ import org.junit.jupiter.api.Test;
 class SocialOAuthAppServiceTest {
 
   private static final Instant NOW = Instant.parse("2026-12-29T10:00:00Z");
-  private static final UUID WORKSPACE = new UUID(0, 1);
+  private static final UUID USER = new UUID(0, 1);
   private static final UUID ADMIN = new UUID(0, 2);
 
   private final Map<String, SocialOAuthApp> rows = new HashMap<>();
   private SocialOAuthAppRepository repository;
   private SocialOAuthCredentialSource environment;
-  private WorkspaceService workspaceService;
+  private AdminGuard adminGuard;
   private SocialOAuthAppService service;
 
   /** Minimal reversible stand-in for the AES-GCM cipher; the AAD prefix stays bound. */
@@ -91,7 +87,7 @@ class SocialOAuthAppServiceTest {
         repository,
         credentialSource,
         new FakeCipher(),
-        workspaceService,
+        adminGuard,
         directTransactions(),
         mock(AuditPort.class),
         Clock.fixed(NOW, ZoneOffset.UTC));
@@ -119,13 +115,7 @@ class SocialOAuthAppServiceTest {
         .when(repository)
         .deleteByProvider(any());
 
-    workspaceService = mock(WorkspaceService.class);
-    when(workspaceService.get(any(), any()))
-        .thenAnswer(invocation ->
-            new WorkspaceView(
-                new Workspace(
-                    WORKSPACE, "Tenant workspace", WorkspaceType.LOCAL, ADMIN, "UTC", "USD", NOW),
-                UserRole.ADMIN));
+    adminGuard = mock(AdminGuard.class);
     service = serviceWith(environment);
   }
 
@@ -135,7 +125,7 @@ class SocialOAuthAppServiceTest {
     assertThat(service.credentialSource("google")).isEqualTo(SocialOAuthAppService.SOURCE_NONE);
 
     SocialOAuthAppService.OAuthAppView saved =
-        service.save(ADMIN, WORKSPACE, "google", "  client-1 ", "secret-1");
+        service.save(ADMIN, USER, "google", "  client-1 ", "secret-1");
 
     assertThat(saved.provider()).isEqualTo("google");
     assertThat(saved.clientId()).isEqualTo("client-1");
@@ -145,12 +135,12 @@ class SocialOAuthAppServiceTest {
     // The secret is stored encrypted, never in clear text.
     assertThat(new String(rows.get("google").encryptedClientSecret(), StandardCharsets.UTF_8))
         .doesNotContain("secret-1");
-    // Effective credentials are resolved per call, for any workspace, and normalized.
+    // Effective credentials are resolved per call, for any user, and normalized.
     assertThat(service.effectiveCredentials("GOOGLE"))
         .contains(new OAuthAppCredentials("client-1", "secret-1"));
     assertThat(service.credentialSource("google"))
         .isEqualTo(SocialOAuthAppService.SOURCE_APP_SETTINGS);
-    assertThat(service.list(ADMIN, WORKSPACE))
+    assertThat(service.list(ADMIN, USER))
         .extracting(SocialOAuthAppService.OAuthAppView::provider)
         .containsExactly("google", "meta");
   }
@@ -165,7 +155,7 @@ class SocialOAuthAppServiceTest {
     assertThat(locked.credentialSource("google"))
         .isEqualTo(SocialOAuthAppService.SOURCE_ENVIRONMENT);
 
-    assertThatThrownBy(() -> locked.save(ADMIN, WORKSPACE, "google", "client-1", "secret-1"))
+    assertThatThrownBy(() -> locked.save(ADMIN, USER, "google", "client-1", "secret-1"))
         .isInstanceOf(ApplicationException.class)
         .extracting(error -> ((ApplicationException) error).code())
         .isEqualTo("OAUTH_APP_LOCKED_BY_ENVIRONMENT");
@@ -174,24 +164,24 @@ class SocialOAuthAppServiceTest {
 
   @Test
   void clearRemovesTheStoredAppAndValidationRejectsBadInput() {
-    service.save(ADMIN, WORKSPACE, "meta", "client-2", "secret-2");
+    service.save(ADMIN, USER, "meta", "client-2", "secret-2");
 
-    List<SocialOAuthAppService.OAuthAppView> remaining = service.clear(ADMIN, WORKSPACE, "meta");
+    List<SocialOAuthAppService.OAuthAppView> remaining = service.clear(ADMIN, USER, "meta");
     SocialOAuthAppService.OAuthAppView meta =
         remaining.stream().filter(view -> view.provider().equals("meta")).findFirst().orElseThrow();
     assertThat(meta.source()).isEqualTo(SocialOAuthAppService.SOURCE_NONE);
     assertThat(meta.clientId()).isNull();
     assertThat(service.effectiveCredentials("meta")).isEmpty();
 
-    assertThatThrownBy(() -> service.save(ADMIN, WORKSPACE, "tiktok", "c", "s"))
+    assertThatThrownBy(() -> service.save(ADMIN, USER, "tiktok", "c", "s"))
         .isInstanceOf(ApplicationException.class)
         .extracting(error -> ((ApplicationException) error).code())
         .isEqualTo("INVALID_OAUTH_PROVIDER");
-    assertThatThrownBy(() -> service.save(ADMIN, WORKSPACE, "google", " ", "secret-1"))
+    assertThatThrownBy(() -> service.save(ADMIN, USER, "google", " ", "secret-1"))
         .isInstanceOf(ApplicationException.class)
         .extracting(error -> ((ApplicationException) error).code())
         .isEqualTo("INVALID_OAUTH_APP");
-    assertThatThrownBy(() -> service.save(ADMIN, WORKSPACE, "google", "client-1", " "))
+    assertThatThrownBy(() -> service.save(ADMIN, USER, "google", "client-1", " "))
         .isInstanceOf(ApplicationException.class)
         .extracting(error -> ((ApplicationException) error).code())
         .isEqualTo("INVALID_OAUTH_APP");

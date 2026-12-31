@@ -47,7 +47,7 @@ class ApiStartupIT extends AbstractIntegrationTest {
 
   @Test
   void unauthenticatedApiRequestIsDeniedWithProblemDetail() {
-    ResponseEntity<String> response = rest.getForEntity("/api/v1/workspaces", String.class);
+    ResponseEntity<String> response = rest.getForEntity("/api/v1/users", String.class);
 
     assertThat(response.getStatusCode().value()).isEqualTo(401);
     assertThat(response.getHeaders().getContentType().toString())

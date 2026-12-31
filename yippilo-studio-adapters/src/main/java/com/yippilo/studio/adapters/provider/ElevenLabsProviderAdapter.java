@@ -295,6 +295,11 @@ public class ElevenLabsProviderAdapter
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("text", request.text());
     payload.put("model_id", request.externalModelId());
+    if (request.languageCode() != null
+        && !request.languageCode().isBlank()
+        && supportsLanguageCode(request.externalModelId())) {
+      payload.put("language_code", request.languageCode().trim());
+    }
     ProviderHttpTransport.Response response =
         transport.postJson(
             resolve(context, "/text-to-speech/" + ProviderJson.urlEncode(voice)),
@@ -313,6 +318,22 @@ public class ElevenLabsProviderAdapter
         TokenUsage.none(),
         null,
         response.latencyMs());
+  }
+
+  /**
+   * ElevenLabs accepts {@code language_code} only on its multilingual-capable models; older or
+   * English-only models detect the language from the text, so the parameter is left out there
+   * instead of failing the request.
+   */
+  private static boolean supportsLanguageCode(String modelId) {
+    if (modelId == null) {
+      return false;
+    }
+    String model = modelId.trim().toLowerCase(java.util.Locale.ROOT);
+    return model.equals("eleven_multilingual_v2")
+        || model.equals("eleven_flash_v2_5")
+        || model.equals("eleven_turbo_v2_5")
+        || model.startsWith("eleven_v3");
   }
 
   /**

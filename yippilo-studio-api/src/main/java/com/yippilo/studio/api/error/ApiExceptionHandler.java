@@ -18,6 +18,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.NoHandlerFoundException;
@@ -62,6 +63,12 @@ public class ApiExceptionHandler {
                     + (error.getDefaultMessage() == null ? "invalid" : error.getDefaultMessage()))
             .sorted()
             .toList();
+    // The field list is what support needs to answer "which field?" for a VALIDATION_FAILED.
+    log.warn(
+        "Validation failed on {} {}: {}",
+        request.getMethod(),
+        request.getRequestURI(),
+        String.join("; ", errors));
     ProblemDetail problem =
         ProblemDetailsFactory.create(
             HttpStatus.BAD_REQUEST.value(),
@@ -94,7 +101,7 @@ public class ApiExceptionHandler {
 
   /**
    * A unique-constraint collision is a conflict on an existing resource (for example a duplicate
-   * credential name in the same workspace), never an unexpected server failure.
+   * credential name in the same user), never an unexpected server failure.
    */
   @ExceptionHandler(DuplicateKeyException.class)
   public ResponseEntity<ProblemDetail> handleDuplicateKey(
@@ -145,6 +152,23 @@ public class ApiExceptionHandler {
     HttpStatus resolved = HttpStatus.valueOf(status);
     return respond(
         ProblemDetailsFactory.create(status, code, resolved.getReasonPhrase(), detail, request));
+  }
+
+  /**
+   * A client that closes a streamed response (the video player aborting a preview, a navigating
+   * browser) surfaces as an unusable async request. The response is already committed with a
+   * non-JSON content type, so writing a problem body only produces a second failure; log the abort
+   * at debug level and stop.
+   */
+  @ExceptionHandler(AsyncRequestNotUsableException.class)
+  public ResponseEntity<ProblemDetail> handleAbortedStream(
+      AsyncRequestNotUsableException exception, HttpServletRequest request) {
+    log.debug(
+        "Response stream closed by the client on {} {}: {}",
+        request.getMethod(),
+        request.getRequestURI(),
+        exception.getMessage());
+    return null;
   }
 
   @ExceptionHandler(Exception.class)

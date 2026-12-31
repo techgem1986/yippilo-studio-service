@@ -7,12 +7,12 @@ import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.application.jobs.port.GenerationJobPublisher;
 import com.yippilo.studio.application.provider.ProviderInvocationService;
 import com.yippilo.studio.application.provider.ProviderInvocationService.TextGenerationCommand;
+import com.yippilo.studio.application.provider.ProviderLimits;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.content.ContentSeries;
 import com.yippilo.studio.domain.content.PlatformMetadata;
 import com.yippilo.studio.domain.content.Script;
@@ -48,9 +48,9 @@ public final class ScriptService {
   private final ContentSeriesRepository seriesRepository;
   private final PromptTemplateService promptTemplateService;
   private final ProviderInvocationService invocationService;
+  private final ProviderLimits limits;
   private final JobService jobService;
   private final GenerationJobPublisher jobPublisher;
-  private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -62,9 +62,9 @@ public final class ScriptService {
       ContentSeriesRepository seriesRepository,
       PromptTemplateService promptTemplateService,
       ProviderInvocationService invocationService,
+      ProviderLimits limits,
       JobService jobService,
       GenerationJobPublisher jobPublisher,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -74,36 +74,34 @@ public final class ScriptService {
     this.seriesRepository = seriesRepository;
     this.promptTemplateService = promptTemplateService;
     this.invocationService = invocationService;
+    this.limits = limits;
     this.jobService = jobService;
     this.jobPublisher = jobPublisher;
-    this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
     this.clock = clock;
   }
 
-  public List<ScriptDetail> list(UUID actorUserId, UUID workspaceId, UUID seriesId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public List<ScriptDetail> list(UUID actorUserId, UUID userId, UUID seriesId) {
+    ContentAccess.requireOwner(userId, actorUserId);
     if (seriesId != null) {
-      requireSeries(workspaceId, seriesId);
+      requireSeries(userId, seriesId);
     }
-    return scriptRepository.listByWorkspace(workspaceId, seriesId).stream()
-        .map(this::detail)
-        .toList();
+    return scriptRepository.listByUser(userId, seriesId).stream().map(this::detail).toList();
   }
 
-  public ScriptDetail get(UUID actorUserId, UUID workspaceId, UUID scriptId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    return detail(requireScript(workspaceId, scriptId));
+  public ScriptDetail get(UUID actorUserId, UUID userId, UUID scriptId) {
+    ContentAccess.requireOwner(userId, actorUserId);
+    return detail(requireScript(userId, scriptId));
   }
 
   /**
    * Gate for video project creation: only approved scripts may become video projects (FR-CONT-010).
    * Phase 6 calls this before generating a scene manifest.
    */
-  public ScriptDetail requireApproved(UUID actorUserId, UUID workspaceId, UUID scriptId) {
-    ScriptDetail detail = get(actorUserId, workspaceId, scriptId);
+  public ScriptDetail requireApproved(UUID actorUserId, UUID userId, UUID scriptId) {
+    ScriptDetail detail = get(actorUserId, userId, scriptId);
     if (detail.script().status() != ScriptStatus.APPROVED) {
       throw ApplicationException.conflict(
           "SCRIPT_NOT_APPROVED", "Approve the script before creating a video project.");
@@ -111,29 +109,29 @@ public final class ScriptService {
     return detail;
   }
 
-  public List<ScriptVersion> listVersions(UUID actorUserId, UUID workspaceId, UUID scriptId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    requireScript(workspaceId, scriptId);
+  public List<ScriptVersion> listVersions(UUID actorUserId, UUID userId, UUID scriptId) {
+    ContentAccess.requireOwner(userId, actorUserId);
+    requireScript(userId, scriptId);
     return scriptRepository.listVersions(scriptId);
   }
 
   /** Validates preconditions, persists a QUEUED job, and dispatches it to RabbitMQ. */
   public BackgroundJob enqueueGenerate(
-      UUID actorUserId, UUID workspaceId, UUID topicId, String idempotencyKey, String requestId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, UUID topicId, String idempotencyKey, String requestId) {
+    ContentAccess.requireOwner(userId, actorUserId);
     Topic topic =
         topicRepository
             .findById(topicId)
-            .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+            .filter(candidate -> candidate.userId().equals(userId))
             .orElseThrow(
                 () -> ApplicationException.notFound("TOPIC_NOT_FOUND", "Topic not found."));
-    requireSeries(workspaceId, topic.seriesId());
+    requireSeries(userId, topic.seriesId());
     if (scriptRepository.findByTopicId(topic.id()).isPresent()) {
       // Allow idempotent replay if the same key already completed for this topic.
       JobService.JobClaim check =
           jobService.enqueue(
               new JobService.JobStartCommand(
-                  workspaceId,
+                  userId,
                   actorUserId,
                   "SCRIPT_GENERATION",
                   GenerationJobPublisher.SCRIPT_QUEUE,
@@ -149,7 +147,7 @@ public final class ScriptService {
     JobService.JobClaim claim =
         jobService.enqueue(
             new JobService.JobStartCommand(
-                workspaceId,
+                userId,
                 actorUserId,
                 "SCRIPT_GENERATION",
                 GenerationJobPublisher.SCRIPT_QUEUE,
@@ -161,7 +159,7 @@ public final class ScriptService {
     try {
       jobPublisher.publishScript(
           new GenerationJobPublisher.ScriptMessage(
-              claim.job().id(), workspaceId, actorUserId, topic.id(), requestId));
+              claim.job().id(), userId, actorUserId, topic.id(), requestId));
     } catch (RuntimeException exception) {
       jobService.fail(claim.job().id(), "QUEUE_DISPATCH_FAILED");
       throw ApplicationException.serviceUnavailable(
@@ -181,12 +179,12 @@ public final class ScriptService {
       Topic topic =
           topicRepository
               .findById(message.topicId())
-              .filter(candidate -> candidate.workspaceId().equals(message.workspaceId()))
+              .filter(candidate -> candidate.userId().equals(message.userId()))
               .orElseThrow(
                   () -> ApplicationException.notFound("TOPIC_NOT_FOUND", "Topic not found."));
-      ContentSeries series = requireSeries(message.workspaceId(), topic.seriesId());
+      ContentSeries series = requireSeries(message.userId(), topic.seriesId());
       runGeneration(
-          message.actorUserId(), message.workspaceId(), series, topic, job, message.requestId());
+          message.actorUserId(), message.userId(), series, topic, job, message.requestId());
     } catch (ApplicationException exception) {
       jobService.fail(job.id(), exception.code());
     } catch (RuntimeException exception) {
@@ -195,19 +193,19 @@ public final class ScriptService {
   }
 
   public BackgroundJob generate(
-      UUID actorUserId, UUID workspaceId, UUID topicId, String idempotencyKey, String requestId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, UUID topicId, String idempotencyKey, String requestId) {
+    ContentAccess.requireOwner(userId, actorUserId);
     Topic topic =
         topicRepository
             .findById(topicId)
-            .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+            .filter(candidate -> candidate.userId().equals(userId))
             .orElseThrow(
                 () -> ApplicationException.notFound("TOPIC_NOT_FOUND", "Topic not found."));
-    ContentSeries series = requireSeries(workspaceId, topic.seriesId());
+    ContentSeries series = requireSeries(userId, topic.seriesId());
     JobService.JobClaim claim =
         jobService.claim(
             new JobService.JobStartCommand(
-                workspaceId,
+                userId,
                 actorUserId,
                 "SCRIPT_GENERATION",
                 GenerationJobPublisher.SCRIPT_QUEUE,
@@ -217,7 +215,7 @@ public final class ScriptService {
       return claim.job();
     }
     try {
-      return runGeneration(actorUserId, workspaceId, series, topic, claim.job(), requestId);
+      return runGeneration(actorUserId, userId, series, topic, claim.job(), requestId);
     } catch (ApplicationException exception) {
       jobService.fail(claim.job().id(), exception.code());
       throw exception;
@@ -229,7 +227,7 @@ public final class ScriptService {
 
   private BackgroundJob runGeneration(
       UUID actorUserId,
-      UUID workspaceId,
+      UUID userId,
       ContentSeries series,
       Topic topic,
       BackgroundJob job,
@@ -239,7 +237,7 @@ public final class ScriptService {
           "SCRIPT_ALREADY_EXISTS", "A script already exists for this topic.");
     }
     jobService.progress(job.id(), 25, "Generating script");
-    String template = promptTemplateService.resolveContent(workspaceId, BuiltinPrompts.SCRIPT_KEY);
+    String template = promptTemplateService.resolveContent(userId, BuiltinPrompts.SCRIPT_KEY);
     String prompt =
         PromptRenderer.render(
             template, ContentPromptContext.topicValues(series, topic.title(), topic.angle()));
@@ -247,25 +245,25 @@ public final class ScriptService {
     ProviderInvocationService.TextInvocationOutcome outcome =
         invocationService.generateText(
             new TextGenerationCommand(
-                workspaceId,
+                userId,
                 actorUserId,
                 TaskType.SCRIPT_GENERATION,
                 builtin.systemPrompt(),
                 prompt,
-                builtin.maxOutputTokens(),
+                limits.clampOutputTokens(builtin.maxOutputTokens()),
                 ContentPromptContext.providerIdempotencyKey(job),
                 series.id(),
                 requestId));
     String body = requireScriptBody(outcome.result().text(), "SCRIPT_GENERATION_EMPTY");
     ScriptDetail stored =
         transactions.inTransaction(
-            () -> persistGeneratedScript(actorUserId, workspaceId, series, topic, body));
+            () -> persistGeneratedScript(actorUserId, userId, series, topic, body));
     return jobService.complete(
         job.id(), stored.script().id(), "Script generated for " + topic.title());
   }
 
   private ScriptDetail persistGeneratedScript(
-      UUID actorUserId, UUID workspaceId, ContentSeries series, Topic topic, String body) {
+      UUID actorUserId, UUID userId, ContentSeries series, Topic topic, String body) {
     Instant now = clock.instant();
     if (scriptRepository.findByTopicId(topic.id()).isPresent()) {
       throw ApplicationException.conflict(
@@ -279,7 +277,7 @@ public final class ScriptService {
       script =
           new Script(
               idGenerator.nextId(),
-              workspaceId,
+              userId,
               series.id(),
               topic.id(),
               topic.title(),
@@ -308,7 +306,7 @@ public final class ScriptService {
     scriptRepository.insertVersion(version);
     topicRepository.updateStatus(topic.id(), TopicStatus.USED);
     audit(
-        workspaceId,
+        userId,
         actorUserId,
         "SCRIPT_GENERATED",
         script.id(),
@@ -316,12 +314,12 @@ public final class ScriptService {
     return detail(script, List.of(version));
   }
 
-  public ScriptDetail update(UUID actorUserId, UUID workspaceId, UUID scriptId, String body) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public ScriptDetail update(UUID actorUserId, UUID userId, UUID scriptId, String body) {
+    ContentAccess.requireOwner(userId, actorUserId);
     String normalized = validateBody(body);
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      Script current = requireScriptForUpdate(workspaceId, scriptId);
+      Script current = requireScriptForUpdate(userId, scriptId);
       if (current.status() == ScriptStatus.APPROVED) {
         throw ApplicationException.conflict(
             "SCRIPT_APPROVED", "Approved scripts are immutable; reject the script before editing.");
@@ -332,18 +330,13 @@ public final class ScriptService {
           current.status() == ScriptStatus.REJECTED ? ScriptStatus.DRAFT : current.status();
       Script updated = current.withBody(normalized, words, duration, nextStatus, now);
       scriptRepository.update(updated);
-      audit(
-          workspaceId,
-          actorUserId,
-          "SCRIPT_UPDATED",
-          scriptId,
-          Map.of("version", updated.version()));
+      audit(userId, actorUserId, "SCRIPT_UPDATED", scriptId, Map.of("version", updated.version()));
       return detail(updated);
     });
   }
 
-  public ScriptVersion saveVersion(UUID actorUserId, UUID workspaceId, UUID scriptId, String note) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public ScriptVersion saveVersion(UUID actorUserId, UUID userId, UUID scriptId, String note) {
+    ContentAccess.requireOwner(userId, actorUserId);
     if (note == null || note.isBlank() || note.trim().length() > 200) {
       throw ApplicationException.validation(
           "INVALID_SCRIPT_VERSION", "note must be 1..200 characters.");
@@ -351,7 +344,7 @@ public final class ScriptService {
     String trimmedNote = note.trim();
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      Script current = requireScriptForUpdate(workspaceId, scriptId);
+      Script current = requireScriptForUpdate(userId, scriptId);
       int nextVersion = current.version() + 1;
       ScriptVersion version;
       try {
@@ -371,7 +364,7 @@ public final class ScriptService {
       scriptRepository.insertVersion(version);
       scriptRepository.update(current.withVersion(nextVersion, now));
       audit(
-          workspaceId,
+          userId,
           actorUserId,
           "SCRIPT_VERSION_SAVED",
           scriptId,
@@ -380,34 +373,34 @@ public final class ScriptService {
     });
   }
 
-  public ScriptDetail rewrite(UUID actorUserId, UUID workspaceId, UUID scriptId, String requestId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    Script script = requireScript(workspaceId, scriptId);
+  public ScriptDetail rewrite(UUID actorUserId, UUID userId, UUID scriptId, String requestId) {
+    ContentAccess.requireOwner(userId, actorUserId);
+    Script script = requireScript(userId, scriptId);
     if (script.status() == ScriptStatus.APPROVED) {
       throw ApplicationException.conflict(
           "SCRIPT_APPROVED", "Approved scripts are immutable; reject the script before rewriting.");
     }
-    ContentSeries series = requireSeries(workspaceId, script.seriesId());
-    String template = promptTemplateService.resolveContent(workspaceId, BuiltinPrompts.REWRITE_KEY);
+    ContentSeries series = requireSeries(userId, script.seriesId());
+    String template = promptTemplateService.resolveContent(userId, BuiltinPrompts.REWRITE_KEY);
     String prompt =
         PromptRenderer.render(template, ContentPromptContext.scriptValues(series, script.body()));
     BuiltinPrompts.Builtin builtin = BuiltinPrompts.rewrite();
     ProviderInvocationService.TextInvocationOutcome outcome =
         invocationService.generateText(
             new TextGenerationCommand(
-                workspaceId,
+                userId,
                 actorUserId,
                 TaskType.SCRIPT_GENERATION,
                 builtin.systemPrompt(),
                 prompt,
-                builtin.maxOutputTokens(),
+                limits.clampOutputTokens(builtin.maxOutputTokens()),
                 null,
                 series.id(),
                 requestId));
     String newBody = requireScriptBody(outcome.result().text(), "SCRIPT_REWRITE_EMPTY");
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      Script current = requireScriptForUpdate(workspaceId, scriptId);
+      Script current = requireScriptForUpdate(userId, scriptId);
       if (current.status() == ScriptStatus.APPROVED) {
         throw ApplicationException.conflict(
             "SCRIPT_APPROVED",
@@ -437,28 +430,28 @@ public final class ScriptService {
       }
       scriptRepository.update(updated);
       scriptRepository.insertVersion(version);
-      audit(workspaceId, actorUserId, "SCRIPT_REWRITTEN", scriptId, Map.of("version", nextVersion));
+      audit(userId, actorUserId, "SCRIPT_REWRITTEN", scriptId, Map.of("version", nextVersion));
       return detail(updated);
     });
   }
 
-  public String hook(UUID actorUserId, UUID workspaceId, UUID scriptId, String requestId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    Script script = requireScript(workspaceId, scriptId);
-    ContentSeries series = requireSeries(workspaceId, script.seriesId());
-    String template = promptTemplateService.resolveContent(workspaceId, BuiltinPrompts.HOOK_KEY);
+  public String hook(UUID actorUserId, UUID userId, UUID scriptId, String requestId) {
+    ContentAccess.requireOwner(userId, actorUserId);
+    Script script = requireScript(userId, scriptId);
+    ContentSeries series = requireSeries(userId, script.seriesId());
+    String template = promptTemplateService.resolveContent(userId, BuiltinPrompts.HOOK_KEY);
     Map<String, String> values = ContentPromptContext.scriptValues(series, script.body());
     String prompt = PromptRenderer.render(template, values);
     BuiltinPrompts.Builtin builtin = BuiltinPrompts.hook();
     ProviderInvocationService.TextInvocationOutcome outcome =
         invocationService.generateText(
             new TextGenerationCommand(
-                workspaceId,
+                userId,
                 actorUserId,
                 TaskType.SCRIPT_GENERATION,
                 builtin.systemPrompt(),
                 prompt,
-                builtin.maxOutputTokens(),
+                limits.clampOutputTokens(builtin.maxOutputTokens()),
                 null,
                 series.id(),
                 requestId));
@@ -470,48 +463,46 @@ public final class ScriptService {
     if (hook.length() > MAX_HOOK_LENGTH) {
       hook = hook.substring(0, MAX_HOOK_LENGTH).strip();
     }
-    audit(workspaceId, actorUserId, "SCRIPT_HOOK_GENERATED", scriptId, Map.of());
+    audit(userId, actorUserId, "SCRIPT_HOOK_GENERATED", scriptId, Map.of());
     return hook;
   }
 
-  public ScriptDetail approve(UUID actorUserId, UUID workspaceId, UUID scriptId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public ScriptDetail approve(UUID actorUserId, UUID userId, UUID scriptId) {
+    ContentAccess.requireOwner(userId, actorUserId);
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      Script current = requireScriptForUpdate(workspaceId, scriptId);
+      Script current = requireScriptForUpdate(userId, scriptId);
       if (current.status() == ScriptStatus.APPROVED) {
         throw ApplicationException.conflict(
             "SCRIPT_ALREADY_APPROVED", "The script is already approved.");
       }
       Script updated = current.withStatus(ScriptStatus.APPROVED, now);
       scriptRepository.update(updated);
-      audit(workspaceId, actorUserId, "SCRIPT_APPROVED", scriptId, Map.of());
+      audit(userId, actorUserId, "SCRIPT_APPROVED", scriptId, Map.of());
       return detail(updated);
     });
   }
 
-  public ScriptDetail reject(UUID actorUserId, UUID workspaceId, UUID scriptId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public ScriptDetail reject(UUID actorUserId, UUID userId, UUID scriptId) {
+    ContentAccess.requireOwner(userId, actorUserId);
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      Script current = requireScriptForUpdate(workspaceId, scriptId);
+      Script current = requireScriptForUpdate(userId, scriptId);
       if (current.status() == ScriptStatus.REJECTED) {
         return detail(current);
       }
       Script updated = current.withStatus(ScriptStatus.REJECTED, now);
       scriptRepository.update(updated);
-      audit(workspaceId, actorUserId, "SCRIPT_REJECTED", scriptId, Map.of());
+      audit(userId, actorUserId, "SCRIPT_REJECTED", scriptId, Map.of());
       return detail(updated);
     });
   }
 
-  public PlatformMetadata metadata(
-      UUID actorUserId, UUID workspaceId, UUID scriptId, String requestId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    Script script = requireScript(workspaceId, scriptId);
-    ContentSeries series = requireSeries(workspaceId, script.seriesId());
-    String template =
-        promptTemplateService.resolveContent(workspaceId, BuiltinPrompts.METADATA_KEY);
+  public PlatformMetadata metadata(UUID actorUserId, UUID userId, UUID scriptId, String requestId) {
+    ContentAccess.requireOwner(userId, actorUserId);
+    Script script = requireScript(userId, scriptId);
+    ContentSeries series = requireSeries(userId, script.seriesId());
+    String template = promptTemplateService.resolveContent(userId, BuiltinPrompts.METADATA_KEY);
     Map<String, String> values = ContentPromptContext.scriptValues(series, script.body());
     values.put("topicTitle", script.title());
     String prompt = PromptRenderer.render(template, values);
@@ -519,12 +510,12 @@ public final class ScriptService {
     ProviderInvocationService.TextInvocationOutcome outcome =
         invocationService.generateText(
             new TextGenerationCommand(
-                workspaceId,
+                userId,
                 actorUserId,
                 TaskType.SCRIPT_GENERATION,
                 builtin.systemPrompt(),
                 prompt,
-                builtin.maxOutputTokens(),
+                limits.clampOutputTokens(builtin.maxOutputTokens()),
                 null,
                 series.id(),
                 requestId));
@@ -538,9 +529,9 @@ public final class ScriptService {
     }
     Instant now = clock.instant();
     transactions.inTransaction(() -> {
-      Script current = requireScriptForUpdate(workspaceId, scriptId);
+      Script current = requireScriptForUpdate(userId, scriptId);
       scriptRepository.update(current.withPlatformMetadata(metadata.toMap(), now));
-      audit(workspaceId, actorUserId, "SCRIPT_METADATA_GENERATED", scriptId, Map.of());
+      audit(userId, actorUserId, "SCRIPT_METADATA_GENERATED", scriptId, Map.of());
       return null;
     });
     return metadata;
@@ -562,24 +553,24 @@ public final class ScriptService {
     return new ScriptDetail(script, scenes, versions);
   }
 
-  private Script requireScript(UUID workspaceId, UUID scriptId) {
+  private Script requireScript(UUID userId, UUID scriptId) {
     return scriptRepository
         .findById(scriptId)
-        .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+        .filter(candidate -> candidate.userId().equals(userId))
         .orElseThrow(() -> ApplicationException.notFound("SCRIPT_NOT_FOUND", "Script not found."));
   }
 
-  private Script requireScriptForUpdate(UUID workspaceId, UUID scriptId) {
+  private Script requireScriptForUpdate(UUID userId, UUID scriptId) {
     return scriptRepository
         .findByIdForUpdate(scriptId)
-        .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+        .filter(candidate -> candidate.userId().equals(userId))
         .orElseThrow(() -> ApplicationException.notFound("SCRIPT_NOT_FOUND", "Script not found."));
   }
 
-  private ContentSeries requireSeries(UUID workspaceId, UUID seriesId) {
+  private ContentSeries requireSeries(UUID userId, UUID seriesId) {
     return seriesRepository
         .findById(seriesId)
-        .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+        .filter(candidate -> candidate.userId().equals(userId))
         .orElseThrow(() -> ApplicationException.notFound("SERIES_NOT_FOUND", "Series not found."));
   }
 
@@ -630,12 +621,8 @@ public final class ScriptService {
   }
 
   private void audit(
-      UUID workspaceId,
-      UUID actorUserId,
-      String action,
-      UUID scriptId,
-      Map<String, Object> detail) {
+      UUID userId, UUID actorUserId, String action, UUID scriptId, Map<String, Object> detail) {
     auditPort.record(
-        new AuditEntry(workspaceId, actorUserId, action, "script", scriptId.toString(), detail));
+        new AuditEntry(userId, actorUserId, action, "script", scriptId.toString(), detail));
   }
 }

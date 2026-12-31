@@ -12,7 +12,7 @@ import java.util.UUID;
  */
 public record Script(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID seriesId,
     UUID topicId,
     String title,
@@ -27,7 +27,7 @@ public record Script(
 
   public Script {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(seriesId, "seriesId");
     Objects.requireNonNull(topicId, "topicId");
     if (title == null || title.isBlank() || title.trim().length() > 240) {
@@ -60,7 +60,7 @@ public record Script(
       Instant now) {
     return new Script(
         id,
-        workspaceId,
+        userId,
         seriesId,
         topicId,
         title,
@@ -77,7 +77,7 @@ public record Script(
   public Script withVersion(int newVersion, Instant now) {
     return new Script(
         id,
-        workspaceId,
+        userId,
         seriesId,
         topicId,
         title,
@@ -94,7 +94,7 @@ public record Script(
   public Script withStatus(ScriptStatus newStatus, Instant now) {
     return new Script(
         id,
-        workspaceId,
+        userId,
         seriesId,
         topicId,
         title,
@@ -111,7 +111,7 @@ public record Script(
   public Script withPlatformMetadata(Map<String, Object> metadata, Instant now) {
     return new Script(
         id,
-        workspaceId,
+        userId,
         seriesId,
         topicId,
         title,

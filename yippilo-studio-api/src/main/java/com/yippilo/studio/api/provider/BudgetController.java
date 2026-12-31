@@ -3,8 +3,8 @@ package com.yippilo.studio.api.provider;
 import static com.yippilo.studio.api.provider.ProviderDtos.BudgetRequest;
 import static com.yippilo.studio.api.provider.ProviderDtos.BudgetResponse;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.provider.BudgetService;
 import com.yippilo.studio.application.provider.BudgetService.BudgetCommand;
 import com.yippilo.studio.application.shared.ApplicationException;
@@ -22,16 +22,16 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Workspace/credential/series spending limit configuration (FR-AI-012, FR-BILL-007/011). */
+/** User/credential/series spending limit configuration (FR-AI-012, FR-BILL-007/011). */
 @RestController
 @RequestMapping("/api/v1/billing/budgets")
 @Tag(name = "Billing")
 public class BudgetController {
 
   private final BudgetService budgetService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
-  public BudgetController(BudgetService budgetService, WorkspaceContextResolver contextResolver) {
+  public BudgetController(BudgetService budgetService, UserContextResolver contextResolver) {
     this.budgetService = budgetService;
     this.contextResolver = contextResolver;
   }
@@ -39,8 +39,9 @@ public class BudgetController {
   @GetMapping
   @Operation(summary = "Configured spending limits with current-period spend")
   public List<BudgetResponse> list(Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return budgetService.list(context.userId(), context.workspaceId()).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    return budgetService.list(context.userId(), context.userId()).stream()
         .map(BudgetResponse::from)
         .toList();
   }
@@ -51,7 +52,8 @@ public class BudgetController {
       @Valid @RequestBody BudgetRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
     if (body.scope() == null) {
       throw ApplicationException.validation("INVALID_BUDGET_SCOPE", "Budget scope is required.");
     }
@@ -60,7 +62,7 @@ public class BudgetController {
       scope = BudgetScope.valueOf(body.scope());
     } catch (IllegalArgumentException exception) {
       throw ApplicationException.validation(
-          "INVALID_BUDGET_SCOPE", "Budget scope must be WORKSPACE, CREDENTIAL or SERIES.");
+          "INVALID_BUDGET_SCOPE", "Budget scope must be USER, CREDENTIAL or SERIES.");
     }
     BudgetPeriod period;
     try {
@@ -72,7 +74,7 @@ public class BudgetController {
     return BudgetResponse.from(
         budgetService.setBudget(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             new BudgetCommand(scope, body.targetId(), period, body.amount(), body.currency())));
   }
 }

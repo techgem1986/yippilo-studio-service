@@ -72,6 +72,11 @@ final class ProviderJson {
     }
   }
 
+  static Double number(JsonNode parent, String field) {
+    BigDecimal value = decimal(parent, field);
+    return value == null ? null : value.doubleValue();
+  }
+
   static JsonNode first(JsonNode arrayNode) {
     if (arrayNode == null || !arrayNode.isArray() || arrayNode.isEmpty()) {
       return null;

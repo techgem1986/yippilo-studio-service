@@ -2,6 +2,7 @@ package com.yippilo.studio.adapters.social;
 
 import com.yippilo.studio.application.media.port.ObjectStorageException;
 import com.yippilo.studio.application.media.port.ObjectStoragePort;
+import com.yippilo.studio.application.social.MediaRelayService;
 import com.yippilo.studio.application.social.port.MediaDeliveryPort;
 import com.yippilo.studio.domain.social.MediaDeliveryConfig;
 import com.yippilo.studio.domain.social.MediaDeliveryMode;
@@ -26,12 +27,22 @@ public class HttpMediaDeliveryAdapter implements MediaDeliveryPort {
   private final ObjectStoragePort storage;
   private final SocialHttpTransport transport;
   private final Settings settings;
+  private final MediaRelayService relay;
 
   public HttpMediaDeliveryAdapter(
       ObjectStoragePort storage, SocialHttpTransport transport, Settings settings) {
+    this(storage, transport, settings, null);
+  }
+
+  public HttpMediaDeliveryAdapter(
+      ObjectStoragePort storage,
+      SocialHttpTransport transport,
+      Settings settings,
+      MediaRelayService relay) {
     this.storage = storage;
     this.transport = transport;
     this.settings = settings;
+    this.relay = relay;
   }
 
   @Override
@@ -42,13 +53,15 @@ public class HttpMediaDeliveryAdapter implements MediaDeliveryPort {
             "MEDIA_DELIVERY_NOT_CONFIGURED",
             "HOSTED_RELAY media delivery requires a configured relay base URL.");
       }
-      String url = stripSlash(settings.relayBaseUrl()) + "/media/" + objectKey.replace(" ", "%20");
+      if (relay == null) {
+        throw new MediaDeliveryException(
+            "MEDIA_DELIVERY_NOT_CONFIGURED",
+            "HOSTED_RELAY media delivery requires the studio media relay, which is not enabled.");
+      }
+      Duration ttl = Duration.ofSeconds(config.signedUrlTtlSeconds());
+      String url = stripSlash(settings.relayBaseUrl()) + relay.signedPath(objectKey, ttl);
       return new DeliveredMedia(
-          url,
-          config.mode().name(),
-          Instant.now().plusSeconds(config.signedUrlTtlSeconds()),
-          null,
-          objectKey);
+          url, config.mode().name(), Instant.now().plus(ttl), null, objectKey);
     }
     if (config.mode() == MediaDeliveryMode.DIRECT_PUBLIC_HTTPS) {
       if (config.publicBaseUrl() == null) {
@@ -64,13 +77,28 @@ public class HttpMediaDeliveryAdapter implements MediaDeliveryPort {
   }
 
   private DeliveredMedia signed(String objectKey, MediaDeliveryConfig config) {
+    return signed(objectKey, config, false);
+  }
+
+  @Override
+  public DeliveredMedia deliverInternal(
+      MediaDeliveryConfig config, String objectKey, String contentType) {
+    // Signed against the storage endpoint this service talks to, so the service can read the object
+    // even when the browser-facing endpoint is a loopback/local address.
+    return signed(objectKey, config, true);
+  }
+
+  private DeliveredMedia signed(String objectKey, MediaDeliveryConfig config, boolean internal) {
     try {
+      Duration ttl = Duration.ofSeconds(config.signedUrlTtlSeconds());
       URI url =
-          storage.presignedGetUrl(objectKey, Duration.ofSeconds(config.signedUrlTtlSeconds()));
+          internal
+              ? storage.presignedInternalGetUrl(objectKey, ttl)
+              : storage.presignedGetUrl(objectKey, ttl);
       return new DeliveredMedia(
           url.toString(),
-          config.mode().name(),
-          Instant.now().plusSeconds(config.signedUrlTtlSeconds()),
+          internal ? "INTERNAL_SIGNED" : config.mode().name(),
+          Instant.now().plus(ttl),
           null,
           objectKey);
     } catch (ObjectStorageException exception) {

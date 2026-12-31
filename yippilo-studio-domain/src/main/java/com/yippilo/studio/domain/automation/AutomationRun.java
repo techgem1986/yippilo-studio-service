@@ -12,7 +12,7 @@ import java.util.UUID;
  */
 public record AutomationRun(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID configId,
     UUID seriesId,
     Instant scheduledFor,
@@ -30,7 +30,7 @@ public record AutomationRun(
 
   public AutomationRun {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(configId, "configId");
     Objects.requireNonNull(seriesId, "seriesId");
     Objects.requireNonNull(scheduledFor, "scheduledFor");
@@ -48,7 +48,7 @@ public record AutomationRun(
   public AutomationRun withProgress(AutomationStage nextStage, UUID scriptId, UUID videoId) {
     return new AutomationRun(
         id,
-        workspaceId,
+        userId,
         configId,
         seriesId,
         scheduledFor,
@@ -71,7 +71,7 @@ public record AutomationRun(
       Instant finishedAt) {
     return new AutomationRun(
         id,
-        workspaceId,
+        userId,
         configId,
         seriesId,
         scheduledFor,

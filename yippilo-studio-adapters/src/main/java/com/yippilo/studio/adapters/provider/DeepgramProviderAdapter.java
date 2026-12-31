@@ -15,6 +15,7 @@ import com.yippilo.studio.application.provider.ai.ProviderCallException;
 import com.yippilo.studio.application.provider.ai.ProviderFailureType;
 import com.yippilo.studio.application.provider.ai.SpeechGenerationProvider;
 import com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider;
+import com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider.WordTiming;
 import com.yippilo.studio.application.provider.ai.TokenUsage;
 import com.yippilo.studio.domain.provider.CapabilitiesSource;
 import com.yippilo.studio.domain.provider.Capability;
@@ -235,7 +236,42 @@ public class DeepgramProviderAdapter
     String language = channel == null ? null : ProviderJson.text(channel, "detected_language");
     String requestId = ProviderJson.text(ProviderJson.node(root, "metadata"), "request_id");
     return new TranscriptionResult(
-        transcript, language, List.of(), TokenUsage.none(), requestId, response.latencyMs());
+        transcript,
+        language,
+        List.of(),
+        TokenUsage.none(),
+        requestId,
+        response.latencyMs(),
+        words(alternative));
+  }
+
+  /**
+   * Maps the provider's word timestamps ({@code words[].start}/{@code end} in seconds) onto the
+   * capability's {@code WordTiming} list, preferring the punctuated spelling. Missing or malformed
+   * entries are skipped so a transcript without timings still yields a usable result.
+   */
+  private static List<WordTiming> words(JsonNode alternative) {
+    JsonNode nodes = alternative == null ? null : ProviderJson.node(alternative, "words");
+    if (nodes == null || !nodes.isArray()) {
+      return List.of();
+    }
+    List<WordTiming> words = new ArrayList<>();
+    for (int index = 0; index < nodes.size(); index++) {
+      JsonNode node = nodes.get(index);
+      String word = ProviderJson.text(node, "punctuated_word");
+      if (word == null || word.isBlank()) {
+        word = ProviderJson.text(node, "word");
+      }
+      Double start = ProviderJson.number(node, "start");
+      Double end = ProviderJson.number(node, "end");
+      if (word == null || word.isBlank() || start == null) {
+        continue;
+      }
+      int startMs = (int) Math.round(start * 1000.0);
+      int endMs = end == null ? startMs : (int) Math.round(end * 1000.0);
+      words.add(new WordTiming(word, startMs, Math.max(startMs, endMs)));
+    }
+    return words;
   }
 
   @Override

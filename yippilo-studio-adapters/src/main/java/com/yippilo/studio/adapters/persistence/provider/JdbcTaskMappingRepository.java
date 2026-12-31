@@ -11,6 +11,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
+/** Platform task routing (one row per task, V020 dropped the per-workspace mapping). */
 @Repository
 public class JdbcTaskMappingRepository implements TaskMappingRepository {
 
@@ -21,37 +22,34 @@ public class JdbcTaskMappingRepository implements TaskMappingRepository {
   }
 
   @Override
-  public List<TaskMapping> listAll(UUID workspaceId) {
+  public List<TaskMapping> listAll() {
     return jdbc.sql(
             "SELECT task, model_id, fallback_model_id, timeout_seconds, max_retries"
-                + " FROM task_model_mappings WHERE workspace_id = ? ORDER BY task")
-        .param(workspaceId)
+                + " FROM task_model_mappings ORDER BY task")
         .query(this::map)
         .list();
   }
 
   @Override
-  public Optional<TaskMapping> findByTask(UUID workspaceId, String task) {
+  public Optional<TaskMapping> findByTask(String task) {
     return jdbc.sql(
             "SELECT task, model_id, fallback_model_id, timeout_seconds, max_retries"
-                + " FROM task_model_mappings WHERE workspace_id = ? AND task = ?")
-        .param(workspaceId)
+                + " FROM task_model_mappings WHERE task = ?")
         .param(task)
         .query(this::map)
         .optional();
   }
 
   @Override
-  public void upsert(UUID workspaceId, TaskMapping mapping) {
+  public void upsert(TaskMapping mapping) {
     jdbc.sql(
-            "INSERT INTO task_model_mappings (workspace_id, task, model_id, fallback_model_id, timeout_seconds,"
-                + " max_retries, updated_at) VALUES (?, ?, ?, ?, ?, ?, now())"
-                + " ON CONFLICT (workspace_id, task) DO UPDATE SET model_id = EXCLUDED.model_id,"
+            "INSERT INTO task_model_mappings (task, model_id, fallback_model_id, timeout_seconds,"
+                + " max_retries, updated_at) VALUES (?, ?, ?, ?, ?, now())"
+                + " ON CONFLICT (task) DO UPDATE SET model_id = EXCLUDED.model_id,"
                 + " fallback_model_id = EXCLUDED.fallback_model_id,"
                 + " timeout_seconds = EXCLUDED.timeout_seconds, max_retries = EXCLUDED.max_retries,"
                 + " updated_at = now()")
         .params(
-            workspaceId,
             mapping.task().name(),
             mapping.modelId(),
             mapping.fallbackModelId(),
@@ -61,17 +59,16 @@ public class JdbcTaskMappingRepository implements TaskMappingRepository {
   }
 
   @Override
-  public int clearForWorkspaceAndProvider(UUID workspaceId, UUID providerId) {
+  public int clearForProvider(UUID providerId) {
     return jdbc.sql(
             "UPDATE task_model_mappings m"
                 + " SET model_id = NULL, fallback_model_id = NULL, updated_at = now()"
-                + " WHERE m.workspace_id = ?"
-                + " AND EXISTS ("
+                + " WHERE EXISTS ("
                 + " SELECT 1 FROM provider_models pm"
                 + " WHERE pm.provider_id = ?"
                 + " AND (pm.id = m.model_id OR pm.id = m.fallback_model_id)"
                 + ")")
-        .params(workspaceId, providerId)
+        .param(providerId)
         .update();
   }
 

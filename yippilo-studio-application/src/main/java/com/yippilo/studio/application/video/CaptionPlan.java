@@ -8,30 +8,77 @@ import java.util.List;
 /**
  * Splits a scene's subtitle text into short, timed caption cues (FR-VID-007).
  *
- * <p>Short-form captions have to change every few seconds and stay readable on a phone: each cue is
- * at most {@value #MAX_CUE_WORDS} words / {@value #MAX_CUE_CHARS} characters, breaks on sentence
- * and clause boundaries, never splits a word and never drops text. Cue windows are spread across
- * the scene duration in proportion to the text each cue carries, so captions track the narration
- * instead of freezing one block for the whole scene.
+ * <p>Short-form captions have to change every few seconds and stay readable on a phone: each cue
+ * breaks on sentence and clause boundaries, never splits a word and never drops text. Whether a cue
+ * fits is decided by the renderer ({@link FitCheck}) — the cue is measured with the real caption
+ * font and frame width, so a cue that would need more than the allowed lines is split into two cues
+ * instead of being ellipsized. Cue windows are spread across the scene duration in proportion to
+ * the text each cue carries, or taken from measured word timings when available.
  */
 public final class CaptionPlan {
 
-  /** One timed caption: the text and its window inside the scene, in seconds. */
-  public record Cue(String text, BigDecimal startSeconds, BigDecimal endSeconds) {}
+  /** One spoken word with its window inside the scene, in seconds. */
+  public record Word(String text, BigDecimal startSeconds, BigDecimal endSeconds) {
 
-  private static final int MAX_CUE_CHARS = 52;
-  private static final int MAX_CUE_WORDS = 9;
-  private static final int SHORT_CUE_WORDS = 3;
-  private static final int MERGE_SLACK = 16;
+    public Word {
+      text = text == null ? "" : text;
+    }
+  }
+
+  /** One timed caption: the text and its window inside the scene, in seconds. */
+  public record Cue(String text, BigDecimal startSeconds, BigDecimal endSeconds, List<Word> words) {
+
+    public Cue {
+      words = words == null ? List.of() : List.copyOf(words);
+    }
+
+    /** Cue without per-word timings (used when only the cue window is known). */
+    public Cue(String text, BigDecimal startSeconds, BigDecimal endSeconds) {
+      this(text, startSeconds, endSeconds, List.of());
+    }
+  }
+
+  /** Decides whether a cue text fits the caption frame in the allowed number of lines. */
+  @FunctionalInterface
+  public interface FitCheck {
+    boolean fits(String text);
+  }
+
+  /** 2–5 words per cue keeps captions readable and changes them with the voice. */
+  private static final int MAX_CUE_CHARS = 34;
+
+  private static final int MAX_CUE_WORDS = 5;
+  private static final int SHORT_CUE_WORDS = 1;
   private static final String CLAUSE_BREAKS = ",;:—–";
+
+  /** Character/word budget used when no renderer measurement was supplied. */
+  public static final FitCheck DEFAULT_FIT =
+      text -> text.length() <= MAX_CUE_CHARS && words(text) <= MAX_CUE_WORDS;
 
   private CaptionPlan() {}
 
-  /** Builds timed cues for one scene; a blank subtitle yields no cues. */
+  /** Builds timed cues for one scene using the default character/word budget. */
   public static List<Cue> cues(String subtitle, BigDecimal sceneDurationSeconds) {
-    List<String> texts = split(subtitle);
+    return cues(subtitle, sceneDurationSeconds, DEFAULT_FIT, null);
+  }
+
+  /**
+   * Builds timed cues for one scene using a measured fit check, and optionally word timings (in
+   * seconds from the start of the scene) so every cue starts on its first spoken word.
+   */
+  public static List<Cue> cues(
+      String subtitle,
+      BigDecimal sceneDurationSeconds,
+      FitCheck fit,
+      List<BigDecimal> wordStartSeconds) {
+    FitCheck measure = fit == null ? DEFAULT_FIT : fit;
+    List<String> texts = split(subtitle, measure);
     if (texts.isEmpty() || sceneDurationSeconds == null || sceneDurationSeconds.signum() <= 0) {
       return List.of();
+    }
+    List<Cue> timed = timedFromWords(texts, sceneDurationSeconds, wordStartSeconds);
+    if (timed != null) {
+      return timed;
     }
     double total = sceneDurationSeconds.doubleValue();
     double totalWeight = 0;
@@ -56,17 +103,136 @@ public final class CaptionPlan {
     return cues;
   }
 
-  /** Splits subtitle text into cue-sized chunks, preserving every word. */
+  /**
+   * Cue windows from measured word times: cue start = its first word, cue end = the next cue's
+   * first word (or the scene end) so captions never gap and never lead the voice.
+   */
+  private static List<Cue> timedFromWords(
+      List<String> texts, BigDecimal sceneDurationSeconds, List<BigDecimal> wordStartSeconds) {
+    if (wordStartSeconds == null) {
+      return null;
+    }
+    int totalWords = 0;
+    for (String text : texts) {
+      totalWords += words(text);
+    }
+    if (totalWords == 0 || wordStartSeconds.size() < totalWords) {
+      return null;
+    }
+    double sceneEnd = sceneDurationSeconds.doubleValue();
+    List<Cue> cues = new ArrayList<>(texts.size());
+    int cursor = 0;
+    for (int index = 0; index < texts.size(); index++) {
+      String text = texts.get(index);
+      int length = words(text);
+      double startValue =
+          Math.min(Math.max(wordStartSeconds.get(cursor).doubleValue(), 0), sceneEnd);
+      double nextStart =
+          cursor + length < wordStartSeconds.size()
+              ? wordStartSeconds.get(cursor + length).doubleValue()
+              : sceneEnd;
+      double finishValue = Math.min(Math.max(nextStart, startValue + 0.05), sceneEnd);
+      cues.add(
+          new Cue(
+              text,
+              seconds(startValue),
+              seconds(finishValue),
+              wordsFromTimings(text, cursor, length, wordStartSeconds, finishValue)));
+      cursor += length;
+    }
+    return cues;
+  }
+
+  /** Per-word windows for a cue built from measured word starts (active-word highlighting). */
+  private static List<Word> wordsFromTimings(
+      String cueText,
+      int offset,
+      int length,
+      List<BigDecimal> wordStartSeconds,
+      double cueEndSeconds) {
+    String[] tokens = cueText.strip().split("\\s+");
+    List<Word> result = new ArrayList<>(tokens.length);
+    for (int index = 0; index < tokens.length; index++) {
+      int wordIndex = offset + index;
+      double start = Math.min(wordStartSeconds.get(wordIndex).doubleValue(), cueEndSeconds);
+      double end =
+          index + 1 < tokens.length
+              ? Math.min(wordStartSeconds.get(wordIndex + 1).doubleValue(), cueEndSeconds)
+              : cueEndSeconds;
+      if (end <= start) {
+        end = Math.min(cueEndSeconds, start + 0.05);
+      }
+      result.add(new Word(tokens[index], seconds(start), seconds(Math.max(end, start))));
+    }
+    return result;
+  }
+
+  /** Splits subtitle text into cue-sized chunks, preserving every word (default budget). */
   public static List<String> split(String subtitle) {
+    return split(subtitle, DEFAULT_FIT);
+  }
+
+  /**
+   * Word-by-word captions (the chosen {@code WORD_BY_WORD} style): one cue per spoken word, timed
+   * from the measured word starts when available and otherwise spread proportionally to word
+   * length. A word that does not fit the frame is emitted anyway — the renderer shrinks its font
+   * rather than dropping it.
+   */
+  public static List<Cue> wordCues(
+      String subtitle, BigDecimal sceneDurationSeconds, List<BigDecimal> wordStartSeconds) {
+    if (subtitle == null
+        || subtitle.isBlank()
+        || sceneDurationSeconds == null
+        || sceneDurationSeconds.signum() <= 0) {
+      return List.of();
+    }
+    String normalized = subtitle.strip().replaceAll("\\s+", " ");
+    List<String> words = new ArrayList<>(List.of(normalized.split("\\s+")));
+    if (words.isEmpty()) {
+      return List.of();
+    }
+    double sceneEnd = sceneDurationSeconds.doubleValue();
+    int totalChars = 0;
+    for (String word : words) {
+      totalChars += Math.max(1, word.length());
+    }
+    boolean timed = wordStartSeconds != null && wordStartSeconds.size() >= words.size();
+    List<Cue> cues = new ArrayList<>(words.size());
+    double cursor = 0;
+    for (int index = 0; index < words.size(); index++) {
+      double startValue;
+      double endValue;
+      if (timed) {
+        startValue = Math.max(0, Math.min(wordStartSeconds.get(index).doubleValue(), sceneEnd));
+        double next =
+            index + 1 < words.size() ? wordStartSeconds.get(index + 1).doubleValue() : sceneEnd;
+        endValue = Math.min(Math.max(next, startValue + 0.05), sceneEnd);
+      } else {
+        double span = sceneEnd * Math.max(1, words.get(index).length()) / totalChars;
+        startValue = cursor;
+        endValue = index == words.size() - 1 ? sceneEnd : Math.min(sceneEnd, cursor + span);
+        cursor = endValue;
+      }
+      cues.add(new Cue(words.get(index), seconds(startValue), seconds(endValue)));
+    }
+    return cues;
+  }
+
+  /**
+   * Splits subtitle text into chunks that fit the caption frame, preserving every word. A chunk the
+   * renderer cannot fit in the allowed lines is split further instead of being ellipsized.
+   */
+  public static List<String> split(String subtitle, FitCheck fit) {
+    FitCheck measure = fit == null ? DEFAULT_FIT : fit;
     List<String> cues = new ArrayList<>();
     if (subtitle == null || subtitle.isBlank()) {
       return cues;
     }
     String normalized = subtitle.strip().replaceAll("\\s+", " ");
     for (String sentence : sentences(normalized)) {
-      addChunks(cues, sentence);
+      addChunks(cues, sentence, measure);
     }
-    mergeShortCues(cues);
+    mergeShortCues(cues, measure);
     return cues;
   }
 
@@ -105,16 +271,16 @@ public final class CaptionPlan {
     return ch == '"' || ch == ')' || ch == ']' || ch == '”' || ch == '’';
   }
 
-  private static void addChunks(List<String> cues, String sentence) {
-    if (fits(sentence)) {
+  private static void addChunks(List<String> cues, String sentence, FitCheck fit) {
+    if (fits(sentence, fit)) {
       cues.add(sentence);
       return;
     }
     for (String clause : clauses(sentence)) {
-      if (fits(clause)) {
+      if (fits(clause, fit)) {
         cues.add(clause);
       } else {
-        splitByWords(cues, clause);
+        splitByWords(cues, clause, fit);
       }
     }
   }
@@ -144,15 +310,15 @@ public final class CaptionPlan {
     return clauses;
   }
 
-  private static boolean fits(String text) {
-    return text.length() <= MAX_CUE_CHARS && words(text) <= MAX_CUE_WORDS;
+  private static boolean fits(String text, FitCheck fit) {
+    return text.length() <= MAX_CUE_CHARS && words(text) <= MAX_CUE_WORDS && fit.fits(text);
   }
 
   private static int words(String text) {
     return text.isBlank() ? 0 : text.trim().split("\\s+").length;
   }
 
-  private static void splitByWords(List<String> cues, String text) {
+  private static void splitByWords(List<String> cues, String text, FitCheck fit) {
     StringBuilder current = new StringBuilder();
     for (String word : text.trim().split("\\s+")) {
       if (current.length() == 0) {
@@ -160,8 +326,8 @@ public final class CaptionPlan {
         continue;
       }
       String candidate = current + " " + word;
-      if (!fits(candidate)) {
-        cues.add(current.toString());
+      if (!fits(candidate, fit)) {
+        addBalanced(cues, current.toString(), fit);
         current.setLength(0);
         current.append(word);
       } else {
@@ -170,30 +336,55 @@ public final class CaptionPlan {
       }
     }
     if (current.length() > 0) {
-      cues.add(current.toString());
+      addBalanced(cues, current.toString(), fit);
     }
   }
 
   /**
-   * Folds a very short cue (an orphaned word or two after a clause break) into its neighbour when
-   * the merged line still reads comfortably, so captions do not flash a single stray word.
+   * Guards the renderer: a chunk that still does not fit the frame (a very wide or long word
+   * sequence) is split into two halves at a word boundary instead of being shortened. A single word
+   * is emitted as-is — the renderer shrinks the font for it rather than dropping letters.
    */
-  private static void mergeShortCues(List<String> cues) {
+  private static void addBalanced(List<String> cues, String chunk, FitCheck fit) {
+    String text = chunk.strip();
+    if (text.isEmpty()) {
+      return;
+    }
+    if (fit.fits(text) || words(text) <= 1) {
+      cues.add(text);
+      return;
+    }
+    List<String> parts = new ArrayList<>(List.of(text.split("\\s+")));
+    int cut = Math.max(1, parts.size() / 2);
+    addBalanced(cues, String.join(" ", parts.subList(0, cut)), fit);
+    addBalanced(cues, String.join(" ", parts.subList(cut, parts.size())), fit);
+  }
+
+  /**
+   * Folds a very short cue (an orphaned word or two after a clause break) into its neighbour when
+   * the merged cue still fits the caption frame, so captions do not flash a single stray word. The
+   * merged cue never exceeds the fit check: there is no character merge slack that could overflow
+   * the frame.
+   */
+  private static void mergeShortCues(List<String> cues, FitCheck fit) {
     for (int index = cues.size() - 1; index >= 0; index--) {
       String cue = cues.get(index);
       if (words(cue) > SHORT_CUE_WORDS) {
         continue;
       }
-      if (index > 0 && (cues.get(index - 1) + " " + cue).length() <= MAX_CUE_CHARS + MERGE_SLACK) {
+      if (index > 0 && canMerge(cues.get(index - 1), cue, fit)) {
         cues.set(index - 1, cues.get(index - 1) + " " + cue);
         cues.remove(index);
-      } else if (index == 0
-          && cues.size() > 1
-          && (cue + " " + cues.get(1)).length() <= MAX_CUE_CHARS + MERGE_SLACK) {
+      } else if (index == 0 && cues.size() > 1 && canMerge(cue, cues.get(1), fit)) {
         cues.set(0, cue + " " + cues.get(1));
         cues.remove(1);
       }
     }
+  }
+
+  private static boolean canMerge(String first, String second, FitCheck fit) {
+    String merged = first + " " + second;
+    return words(merged) <= MAX_CUE_WORDS && fits(merged, fit);
   }
 
   private static BigDecimal seconds(double value) {

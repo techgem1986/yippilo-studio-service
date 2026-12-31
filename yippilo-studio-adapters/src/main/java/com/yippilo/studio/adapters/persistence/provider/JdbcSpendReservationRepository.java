@@ -19,7 +19,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcSpendReservationRepository implements SpendReservationRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, credential_id, provider_id, model_id, series_id, task, idempotency_key,"
+      "id, user_id, credential_id, provider_id, model_id, series_id, task, idempotency_key,"
           + " currency, reserved_amount, settled_amount, state, created_at, updated_at";
   private static final String SPEND_EXPRESSION =
       "COALESCE(SUM(CASE WHEN state = 'DEBITED' THEN settled_amount ELSE reserved_amount END), 0)";
@@ -49,13 +49,13 @@ public class JdbcSpendReservationRepository implements SpendReservationRepositor
   @Override
   public void insert(SpendReservation reservation) {
     jdbc.sql(
-            "INSERT INTO spend_reservations (id, workspace_id, credential_id, provider_id, model_id,"
+            "INSERT INTO spend_reservations (id, user_id, credential_id, provider_id, model_id,"
                 + " series_id, task, idempotency_key, currency, reserved_amount, settled_amount, state,"
                 + " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
                 + " ?::timestamptz, ?::timestamptz)")
         .params(
             reservation.id(),
-            reservation.workspaceId(),
+            reservation.userId(),
             reservation.credentialId(),
             reservation.providerId(),
             reservation.modelId(),
@@ -97,13 +97,13 @@ public class JdbcSpendReservationRepository implements SpendReservationRepositor
   }
 
   @Override
-  public BigDecimal sumByWorkspaceSince(UUID workspaceId, Instant since) {
+  public BigDecimal sumByUserSince(UUID userId, Instant since) {
     return jdbc.sql(
             "SELECT "
                 + SPEND_EXPRESSION
-                + " FROM spend_reservations WHERE workspace_id = ?"
+                + " FROM spend_reservations WHERE user_id = ?"
                 + " AND state IN ('RESERVED', 'DEBITED') AND created_at >= ?::timestamptz")
-        .params(workspaceId, JsonCodec.toDb(since))
+        .params(userId, JsonCodec.toDb(since))
         .query(BigDecimal.class)
         .single();
   }
@@ -123,7 +123,7 @@ public class JdbcSpendReservationRepository implements SpendReservationRepositor
   private SpendReservation map(ResultSet rs, int rowNum) throws SQLException {
     return new SpendReservation(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("credential_id", UUID.class),
         rs.getObject("provider_id", UUID.class),
         rs.getObject("model_id", UUID.class),

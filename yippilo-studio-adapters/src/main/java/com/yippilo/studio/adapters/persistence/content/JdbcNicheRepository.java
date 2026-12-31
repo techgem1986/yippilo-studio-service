@@ -15,7 +15,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class JdbcNicheRepository implements NicheRepository {
 
-  private static final String COLUMNS = "id, workspace_id, name, description, created_at";
+  private static final String COLUMNS = "id, user_id, name, description, created_at";
 
   private final JdbcClient jdbc;
 
@@ -24,10 +24,9 @@ public class JdbcNicheRepository implements NicheRepository {
   }
 
   @Override
-  public List<Niche> listByWorkspace(UUID workspaceId) {
-    return jdbc.sql(
-            "SELECT " + COLUMNS + " FROM niches WHERE workspace_id = ? ORDER BY lower(name), id")
-        .param(workspaceId)
+  public List<Niche> listByUser(UUID userId) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM niches WHERE user_id = ? ORDER BY lower(name), id")
+        .param(userId)
         .query(this::map)
         .list();
   }
@@ -41,10 +40,10 @@ public class JdbcNicheRepository implements NicheRepository {
   }
 
   @Override
-  public Optional<Niche> findByWorkspaceAndNameIgnoreCase(UUID workspaceId, String name) {
+  public Optional<Niche> findByUserAndNameIgnoreCase(UUID userId, String name) {
     return jdbc.sql(
-            "SELECT " + COLUMNS + " FROM niches WHERE workspace_id = ? AND lower(name) = lower(?)")
-        .params(workspaceId, name)
+            "SELECT " + COLUMNS + " FROM niches WHERE user_id = ? AND lower(name) = lower(?)")
+        .params(userId, name)
         .query(this::map)
         .optional();
   }
@@ -52,11 +51,11 @@ public class JdbcNicheRepository implements NicheRepository {
   @Override
   public void insert(Niche niche) {
     jdbc.sql(
-            "INSERT INTO niches (id, workspace_id, name, description, created_at)"
+            "INSERT INTO niches (id, user_id, name, description, created_at)"
                 + " VALUES (?, ?, ?, ?, ?::timestamptz)")
         .params(
             niche.id(),
-            niche.workspaceId(),
+            niche.userId(),
             niche.name(),
             niche.description(),
             JsonCodec.toDb(niche.createdAt()))
@@ -66,23 +65,23 @@ public class JdbcNicheRepository implements NicheRepository {
   @Override
   public Niche upsertByName(Niche candidate) {
     jdbc.sql(
-            "INSERT INTO niches (id, workspace_id, name, description, created_at)"
+            "INSERT INTO niches (id, user_id, name, description, created_at)"
                 + " VALUES (?, ?, ?, ?, ?::timestamptz) ON CONFLICT DO NOTHING")
         .params(
             candidate.id(),
-            candidate.workspaceId(),
+            candidate.userId(),
             candidate.name(),
             candidate.description(),
             JsonCodec.toDb(candidate.createdAt()))
         .update();
-    return findByWorkspaceAndNameIgnoreCase(candidate.workspaceId(), candidate.name())
+    return findByUserAndNameIgnoreCase(candidate.userId(), candidate.name())
         .orElseThrow(() -> new IllegalStateException("Niche upsert did not persist a row"));
   }
 
   private Niche map(ResultSet rs, int rowNum) throws SQLException {
     return new Niche(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getString("name"),
         rs.getString("description"),
         JsonCodec.toInstant(rs.getObject("created_at", OffsetDateTime.class)));

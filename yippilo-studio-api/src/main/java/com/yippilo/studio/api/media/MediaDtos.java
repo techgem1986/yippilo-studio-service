@@ -19,7 +19,7 @@ public final class MediaDtos {
 
   public record MediaAssetResponse(
       UUID id,
-      UUID workspaceId,
+      UUID userId,
       String kind,
       String label,
       String prompt,
@@ -46,7 +46,7 @@ public final class MediaDtos {
     public static MediaAssetResponse from(MediaAsset asset) {
       return new MediaAssetResponse(
           asset.id(),
-          asset.workspaceId(),
+          asset.userId(),
           asset.kind().name(),
           asset.label(),
           asset.prompt(),

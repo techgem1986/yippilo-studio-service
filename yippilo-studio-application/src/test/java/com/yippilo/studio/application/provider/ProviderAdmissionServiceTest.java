@@ -42,7 +42,7 @@ import org.junit.jupiter.api.Test;
 class ProviderAdmissionServiceTest {
 
   private static final Instant NOW = Instant.parse("2026-12-25T10:00:00Z");
-  private static final UUID WORKSPACE_ID = new UUID(0, 1);
+  private static final UUID USER_ID = new UUID(0, 1);
   private static final UUID PROVIDER_ID = new UUID(0, 2);
   private static final UUID CREDENTIAL_ID = new UUID(0, 3);
   private static final UUID MODEL_ID = new UUID(0, 4);
@@ -62,7 +62,7 @@ class ProviderAdmissionServiceTest {
     budgetRepository = mock(BudgetRepository.class);
     gateway = mock(ManagedBillingGateway.class);
     when(gateway.configured()).thenReturn(false);
-    when(budgetRepository.listByWorkspace(WORKSPACE_ID)).thenReturn(List.of());
+    when(budgetRepository.listByUser(USER_ID)).thenReturn(List.of());
     when(spendRepository.findByIdempotencyKey(anyString())).thenReturn(Optional.empty());
     AtomicInteger counter = new AtomicInteger();
     TransactionRunner inline =
@@ -89,7 +89,7 @@ class ProviderAdmissionServiceTest {
   private ProviderCredential credential(BillingMode mode) {
     return new ProviderCredential(
         CREDENTIAL_ID,
-        WORKSPACE_ID,
+        USER_ID,
         PROVIDER_ID,
         "primary",
         mode,
@@ -111,7 +111,7 @@ class ProviderAdmissionServiceTest {
       BigDecimal estimate,
       boolean costKnown) {
     return new ProviderAdmissionService.AdmissionRequest(
-        WORKSPACE_ID,
+        USER_ID,
         CREDENTIAL_ID,
         PROVIDER_ID,
         MODEL_ID,
@@ -160,14 +160,14 @@ class ProviderAdmissionServiceTest {
     BudgetLimit limit =
         new BudgetLimit(
             UUID.randomUUID(),
-            WORKSPACE_ID,
+            USER_ID,
             BudgetScope.CREDENTIAL,
             CREDENTIAL_ID,
             BudgetPeriod.MONTHLY,
             new BigDecimal("0.10"),
             "USD",
             NOW);
-    when(budgetRepository.listByWorkspace(WORKSPACE_ID)).thenReturn(List.of(limit));
+    when(budgetRepository.listByUser(USER_ID)).thenReturn(List.of(limit));
     when(spendRepository.sumByCredentialSince(any(), any())).thenReturn(new BigDecimal("0.090000"));
     assertThatThrownBy(() ->
             service.admit(request(BillingMode.BYOK, 10, 10, new BigDecimal("0.020000"), true)))
@@ -187,14 +187,14 @@ class ProviderAdmissionServiceTest {
     BudgetLimit limit =
         new BudgetLimit(
             UUID.randomUUID(),
-            WORKSPACE_ID,
-            BudgetScope.WORKSPACE,
+            USER_ID,
+            BudgetScope.USER,
             null,
             BudgetPeriod.DAILY,
             new BigDecimal("5.00"),
             "USD",
             NOW);
-    when(budgetRepository.listByWorkspace(WORKSPACE_ID)).thenReturn(List.of(limit));
+    when(budgetRepository.listByUser(USER_ID)).thenReturn(List.of(limit));
     assertThatThrownBy(
             () -> service.admit(request(BillingMode.BYOK, 10, 10, BigDecimal.ZERO, false)))
         .isInstanceOf(ApplicationException.class)
@@ -209,7 +209,7 @@ class ProviderAdmissionServiceTest {
     SpendReservation existing =
         new SpendReservation(
             UUID.randomUUID(),
-            WORKSPACE_ID,
+            USER_ID,
             CREDENTIAL_ID,
             PROVIDER_ID,
             MODEL_ID,
@@ -237,14 +237,14 @@ class ProviderAdmissionServiceTest {
     BudgetLimit limit =
         new BudgetLimit(
             UUID.randomUUID(),
-            WORKSPACE_ID,
+            USER_ID,
             BudgetScope.CREDENTIAL,
             CREDENTIAL_ID,
             BudgetPeriod.MONTHLY,
             new BigDecimal("1.00"),
             "USD",
             NOW);
-    when(budgetRepository.listByWorkspace(WORKSPACE_ID)).thenReturn(List.of(limit));
+    when(budgetRepository.listByUser(USER_ID)).thenReturn(List.of(limit));
     when(spendRepository.sumByCredentialSince(any(), any())).thenReturn(BigDecimal.ZERO);
     ProviderAdmissionService.AdmissionResult result =
         service.admit(request(BillingMode.BYOK, 10, 10, new BigDecimal("0.050000"), true));

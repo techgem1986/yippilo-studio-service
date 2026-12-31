@@ -18,16 +18,15 @@ public interface GenerationJobPublisher {
 
   /** Message payload for queued topic ideation jobs. */
   record TopicMessage(
-      UUID jobId, UUID workspaceId, UUID actorUserId, UUID seriesId, int count, String requestId) {}
+      UUID jobId, UUID userId, UUID actorUserId, UUID seriesId, int count, String requestId) {}
 
   /** Message payload for queued script generation jobs. */
-  record ScriptMessage(
-      UUID jobId, UUID workspaceId, UUID actorUserId, UUID topicId, String requestId) {}
+  record ScriptMessage(UUID jobId, UUID userId, UUID actorUserId, UUID topicId, String requestId) {}
 
   /** Message payload for queued media generation and regeneration jobs. */
   record MediaMessage(
       UUID jobId,
-      UUID workspaceId,
+      UUID userId,
       UUID actorUserId,
       String operation,
       UUID seriesId,

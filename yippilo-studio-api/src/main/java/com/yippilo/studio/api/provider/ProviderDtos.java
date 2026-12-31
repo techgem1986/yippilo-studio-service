@@ -134,7 +134,6 @@ public final class ProviderDtos {
 
   public record CredentialResponse(
       UUID id,
-      UUID workspaceId,
       UUID providerId,
       String credentialName,
       String billingMode,
@@ -151,7 +150,6 @@ public final class ProviderDtos {
       ProviderCredential credential = view.credential();
       return new CredentialResponse(
           credential.id(),
-          credential.workspaceId(),
           credential.providerId(),
           credential.credentialName(),
           credential.billingMode().name(),
@@ -174,7 +172,7 @@ public final class ProviderDtos {
       @DecimalMin("0") BigDecimal monthlyBudgetUsd) {}
 
   public record BudgetRequest(
-      @Pattern(regexp = "WORKSPACE|CREDENTIAL|SERIES") String scope,
+      @Pattern(regexp = "USER|CREDENTIAL|SERIES") String scope,
       UUID targetId,
       @Pattern(regexp = "DAILY|MONTHLY") String period,
       @NotNull @DecimalMin("0") BigDecimal amount,

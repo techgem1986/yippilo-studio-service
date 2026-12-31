@@ -14,6 +14,13 @@ public interface MediaDeliveryPort {
   /** Delivers the rendered object as an expiring URL for the given config. */
   DeliveredMedia deliver(MediaDeliveryConfig config, String objectKey, String contentType);
 
+  /**
+   * Delivers an expiring URL that this service itself can fetch (same-network storage endpoint),
+   * for providers whose upload is carried out by the service (the bytes are pushed to the
+   * provider's upload endpoint) instead of the provider fetching a public URL.
+   */
+  DeliveredMedia deliverInternal(MediaDeliveryConfig config, String objectKey, String contentType);
+
   /** Validates that a produced URL is publicly reachable (200/206, video content type). */
   Reachability checkReachable(String url);
 

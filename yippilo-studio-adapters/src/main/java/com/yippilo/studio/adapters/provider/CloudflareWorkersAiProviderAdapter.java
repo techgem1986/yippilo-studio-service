@@ -13,20 +13,28 @@ import com.yippilo.studio.application.provider.ai.ModelDiscovery;
 import com.yippilo.studio.application.provider.ai.ProviderAdapter;
 import com.yippilo.studio.application.provider.ai.ProviderCallException;
 import com.yippilo.studio.application.provider.ai.ProviderFailureType;
+import com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider;
+import com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider.WordTiming;
 import com.yippilo.studio.application.provider.ai.TextGenerationProvider;
 import com.yippilo.studio.application.provider.ai.TokenUsage;
 import com.yippilo.studio.domain.provider.CapabilitiesSource;
 import com.yippilo.studio.domain.provider.Capability;
 import com.yippilo.studio.domain.provider.HealthStatus;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -37,7 +45,7 @@ import tools.jackson.databind.JsonNode;
  * https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai}: model search via {@code
  * /models/search} and inference via {@code /run/<model>} with a Cloudflare API token Bearer
  * credential. Only TEXT and IMAGE are claimed; the account id is part of the provider base URL
- * because it is workspace specific.
+ * because it is user specific.
  */
 @Component
 public class CloudflareWorkersAiProviderAdapter
@@ -105,6 +113,21 @@ public class CloudflareWorkersAiProviderAdapter
           "note",
           "Cloudflare image model pricing is not published by the models API; verify current pricing"
               + " before configuring budgets");
+
+  /**
+   * Workers AI image models whose input schema declares {@code width}/{@code height}, mapped to the
+   * largest side each accepts. Requests are validated against the model schema and unknown fields
+   * are rejected with error 5006 ("Additional or unevaluated properties"), so a frame size is only
+   * sent to these models. {@code @cf/black-forest-labs/flux-1-schnell} for example declares only
+   * {@code prompt} and {@code steps} with {@code additionalProperties: false} and always answers
+   * with a square image, which the renderer fits over a blurred backdrop.
+   *
+   * @see <a href="https://developers.cloudflare.com/ai/models/">Workers AI model schemas</a>
+   */
+  private static final Map<String, Integer> FRAME_SIZE_LIMITS =
+      Map.of(
+          "@cf/leonardo/phoenix-1.0", 2048,
+          "@cf/leonardo/lucid-origin", 2500);
 
   private final ProviderHttpTransport transport;
   private final CloudflareWorkersAiThrottle throttle;
@@ -375,6 +398,14 @@ public class CloudflareWorkersAiProviderAdapter
     String modelId = requireModelId(request.externalModelId());
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("prompt", request.prompt());
+    // Sending width/height to a model whose schema does not declare them fails with error 5006
+    // ("Additional or unevaluated properties"), so the frame size only goes to the models that
+    // support it, clamped to the maximum side the model documents.
+    Integer maxFrameSide = FRAME_SIZE_LIMITS.get(modelId);
+    if (maxFrameSide != null && request.width() > 0 && request.height() > 0) {
+      body.put("width", Math.min(request.width(), maxFrameSide));
+      body.put("height", Math.min(request.height(), maxFrameSide));
+    }
     ProviderHttpTransport.Response response =
         runInference(context, modelId, body, "image generation", true);
     requireCloudflareSuccess(response, "image generation");
@@ -413,11 +444,21 @@ public class CloudflareWorkersAiProviderAdapter
       throw new ProviderCallException(
           ProviderFailureType.INVALID_REQUEST, "Cloudflare returned no image data.");
     }
+    // Report the frame the model actually returned, not the requested one: a model without
+    // frame-size support answers with its own (usually square) size, and recording the requested
+    // 9:16 size would make the renderer cover-crop a square image.
+    Integer resultWidth = request.width() > 0 ? Integer.valueOf(request.width()) : null;
+    Integer resultHeight = request.height() > 0 ? Integer.valueOf(request.height()) : null;
+    int[] measured = measureImage(imageBytes);
+    if (measured != null) {
+      resultWidth = measured[0];
+      resultHeight = measured[1];
+    }
     return new ImageGenerationResult(
         imageBytes,
         mimeType,
-        request.width() > 0 ? request.width() : null,
-        request.height() > 0 ? request.height() : null,
+        resultWidth,
+        resultHeight,
         TokenUsage.none(),
         null,
         response.latencyMs());
@@ -428,15 +469,16 @@ public class CloudflareWorkersAiProviderAdapter
    * {@code /run/<model>}. Only the modalities listed in supportedCapabilities are ever dispatched.
    */
   @Override
-  public com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider.TranscriptionResult
-      transcribe(
-          com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider.TranscriptionRequest
-              request) {
+  public SpeechRecognitionProvider.TranscriptionResult transcribe(
+      SpeechRecognitionProvider.TranscriptionRequest request) {
     CredentialContext context = request.context();
     requireAccountId(context);
     String modelId = requireModelId(request.externalModelId());
     Map<String, Object> body = new LinkedHashMap<>();
-    body.put("audio", Base64.getEncoder().encodeToString(request.audioBytes()));
+    // Workers AI speech recognition takes the audio as an array of unsigned byte values: the
+    // Workers binding accepts a base64 string, but the REST schema declares
+    // `oneOf[object{audio: number[]}, string]` and rejects `{"audio": "<base64>"}` with error 5006.
+    body.put("audio", unsignedBytes(request.audioBytes()));
     ProviderHttpTransport.Response response =
         runInference(context, modelId, body, "transcription", false);
     requireCloudflareSuccess(response, "transcription");
@@ -448,9 +490,53 @@ public class CloudflareWorkersAiProviderAdapter
       throw new ProviderCallException(
           ProviderFailureType.INVALID_REQUEST, "Cloudflare returned no transcript.");
     }
-    return new com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider
-        .TranscriptionResult(
-        transcript, null, java.util.List.of(), TokenUsage.none(), null, response.latencyMs());
+    return new SpeechRecognitionProvider.TranscriptionResult(
+        transcript,
+        null,
+        List.of(),
+        TokenUsage.none(),
+        null,
+        response.latencyMs(),
+        transcriptWords(result));
+  }
+
+  /**
+   * Audio bytes as the unsigned integers (0–255) the Workers AI speech-recognition input schema
+   * declares for {@code audio}.
+   */
+  private static int[] unsignedBytes(byte[] bytes) {
+    int[] values = new int[bytes.length];
+    for (int index = 0; index < bytes.length; index++) {
+      values[index] = bytes[index] & 0xFF;
+    }
+    return values;
+  }
+
+  /**
+   * Word timestamps of a Workers AI transcription: {@code result.words[]} carries {@code word},
+   * {@code start} and {@code end} (seconds) for {@code @cf/openai/whisper} and the Whisper turbo
+   * models. A model that reports no timings — or a real-time model such as
+   * {@code @cf/deepgram/flux}, whose words carry only a confidence — yields an empty list, and the
+   * renderer falls back to estimated caption timing.
+   */
+  private static List<WordTiming> transcriptWords(JsonNode result) {
+    JsonNode nodes = result == null ? null : ProviderJson.node(result, "words");
+    if (nodes == null || !nodes.isArray()) {
+      return List.of();
+    }
+    List<WordTiming> words = new ArrayList<>();
+    for (JsonNode node : nodes) {
+      String word = ProviderJson.text(node, "word");
+      Double start = ProviderJson.number(node, "start");
+      Double end = ProviderJson.number(node, "end");
+      if (word == null || word.isBlank() || start == null) {
+        continue;
+      }
+      int startMs = (int) Math.round(start * 1000.0);
+      int endMs = end == null ? startMs : (int) Math.round(end * 1000.0);
+      words.add(new WordTiming(word, startMs, Math.max(startMs, endMs)));
+    }
+    return words;
   }
 
   @Override
@@ -622,7 +708,7 @@ public class CloudflareWorkersAiProviderAdapter
     String suffix = detail == null ? "" : " " + detail;
     Duration hint = response == null ? null : response.retryAfter();
     return switch (code) {
-      case 3036 ->
+      case 3036, 4006 ->
           new ProviderCallException(
               ProviderFailureType.RATE_LIMITED,
               false,
@@ -745,6 +831,31 @@ public class CloudflareWorkersAiProviderAdapter
     }
     String image = ProviderJson.text(first, "image");
     return image != null ? image : ProviderJson.text(first, "b64_json");
+  }
+
+  /**
+   * Width/height read from the encoded image header (no pixel decode), or {@code null} when the
+   * bytes are not an image format ImageIO understands.
+   */
+  private static int[] measureImage(byte[] bytes) {
+    try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+      if (input == null) {
+        return null;
+      }
+      Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+      if (!readers.hasNext()) {
+        return null;
+      }
+      ImageReader reader = readers.next();
+      try {
+        reader.setInput(input);
+        return new int[] {reader.getWidth(0), reader.getHeight(0)};
+      } finally {
+        reader.dispose();
+      }
+    } catch (IOException | RuntimeException exception) {
+      return null;
+    }
   }
 
   private static String sniffImageMime(byte[] bytes) {

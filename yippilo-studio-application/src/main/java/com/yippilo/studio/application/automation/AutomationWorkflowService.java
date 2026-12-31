@@ -4,6 +4,7 @@ import com.yippilo.studio.application.automation.port.AutomationConfigRepository
 import com.yippilo.studio.application.automation.port.AutomationRunRepository;
 import com.yippilo.studio.application.content.ScriptService;
 import com.yippilo.studio.application.content.TopicService;
+import com.yippilo.studio.application.content.port.ContentSeriesRepository;
 import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.application.media.MediaGenerationService;
 import com.yippilo.studio.application.notification.NotificationService;
@@ -12,6 +13,7 @@ import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.SocialAccountService;
+import com.yippilo.studio.application.video.RenderQualityCheck;
 import com.yippilo.studio.application.video.VideoProjectService;
 import com.yippilo.studio.application.video.VideoRenderService;
 import com.yippilo.studio.domain.automation.AutomationApprovalMode;
@@ -19,7 +21,9 @@ import com.yippilo.studio.domain.automation.AutomationConfig;
 import com.yippilo.studio.domain.automation.AutomationRun;
 import com.yippilo.studio.domain.automation.AutomationStage;
 import com.yippilo.studio.domain.automation.RunOutcome;
+import com.yippilo.studio.domain.content.JourneyCatalog;
 import com.yippilo.studio.domain.content.ScriptScene;
+import com.yippilo.studio.domain.content.SpeechVoiceCatalog;
 import com.yippilo.studio.domain.content.Topic;
 import com.yippilo.studio.domain.content.TopicStatus;
 import com.yippilo.studio.domain.jobs.BackgroundJob;
@@ -27,6 +31,7 @@ import com.yippilo.studio.domain.jobs.JobStatus;
 import com.yippilo.studio.domain.notification.NotificationLevel;
 import com.yippilo.studio.domain.social.SocialAccount;
 import com.yippilo.studio.domain.social.SocialPlatform;
+import com.yippilo.studio.domain.video.SubtitleStyle;
 import com.yippilo.studio.domain.video.VideoScene;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -60,6 +65,7 @@ public final class AutomationWorkflowService {
   private final AutomationAdmissionService admissionService;
   private final TopicService topicService;
   private final ScriptService scriptService;
+  private final ContentSeriesRepository seriesRepository;
   private final VideoProjectService videoProjectService;
   private final VideoRenderService videoRenderService;
   private final MediaGenerationService mediaGenerationService;
@@ -77,6 +83,7 @@ public final class AutomationWorkflowService {
       AutomationAdmissionService admissionService,
       TopicService topicService,
       ScriptService scriptService,
+      ContentSeriesRepository seriesRepository,
       VideoProjectService videoProjectService,
       VideoRenderService videoRenderService,
       MediaGenerationService mediaGenerationService,
@@ -92,6 +99,7 @@ public final class AutomationWorkflowService {
     this.admissionService = admissionService;
     this.topicService = topicService;
     this.scriptService = scriptService;
+    this.seriesRepository = seriesRepository;
     this.videoProjectService = videoProjectService;
     this.videoRenderService = videoRenderService;
     this.mediaGenerationService = mediaGenerationService;
@@ -133,22 +141,23 @@ public final class AutomationWorkflowService {
           null,
           null);
     }
+    RunProgress progress = new RunProgress(run);
     try {
-      return orchestrate(run, config, config.createdBy());
+      return orchestrate(progress, config, config.createdBy());
     } catch (ApplicationException exception) {
       return fail(
-          run,
+          progress.current(),
           config,
-          run.stage(),
+          progress.current().stage(),
           exception.code() + ": " + exception.getMessage(),
           isPauseWorthy(exception.code()),
           null,
           null);
     } catch (RuntimeException exception) {
       return fail(
-          run,
+          progress.current(),
           config,
-          run.stage(),
+          progress.current().stage(),
           "AUTOMATION_STEP_FAILED: " + exception.getMessage(),
           false,
           null,
@@ -156,10 +165,31 @@ public final class AutomationWorkflowService {
     }
   }
 
+  /**
+   * Latest persisted state of a run in flight. A run is advanced step by step, so a failure must be
+   * recorded against the stage it actually reached (not the stage the run started in).
+   */
+  private static final class RunProgress {
+    private AutomationRun run;
+
+    RunProgress(AutomationRun run) {
+      this.run = run;
+    }
+
+    AutomationRun current() {
+      return run;
+    }
+
+    AutomationRun advance(AutomationRun next) {
+      this.run = next;
+      return next;
+    }
+  }
+
   /** Runs the workflow steps in order, persisting the stage after each step. */
-  private AutomationRun orchestrate(AutomationRun started, AutomationConfig config, UUID actor) {
-    UUID workspaceId = config.workspaceId();
-    AutomationRun run = started;
+  private AutomationRun orchestrate(RunProgress progress, AutomationConfig config, UUID actor) {
+    UUID userId = config.userId();
+    AutomationRun run = progress.current();
 
     AutomationAdmissionService.Decision decision = admissionService.check(config);
     if (!decision.allowed()) {
@@ -175,11 +205,11 @@ public final class AutomationWorkflowService {
 
     BackgroundJob topicJob =
         topicService.generate(
-            actor, workspaceId, config.seriesId(), 1, key(run, "topic"), key(run, "topic"));
+            actor, userId, config.seriesId(), 1, key(run, "topic"), key(run, "topic"));
     requireSucceeded(topicJob, "TOPIC_GENERATION");
     // Topic generation completes with the series as its entity; the newest idea becomes the pick.
     UUID topicId =
-        topicService.list(actor, workspaceId, config.seriesId()).stream()
+        topicService.list(actor, userId, config.seriesId()).stream()
             .filter(topic -> topic.status() == TopicStatus.IDEA)
             .findFirst()
             .map(Topic::id)
@@ -187,13 +217,13 @@ public final class AutomationWorkflowService {
                 ApplicationException.serviceUnavailable(
                     "AUTOMATION_TOPIC_GENERATION_FAILED",
                     "No new topic idea was produced for the series."));
-    topicService.select(actor, workspaceId, topicId);
+    topicService.select(actor, userId, topicId);
 
-    run = persist(run, AutomationStage.SCRIPT_GENERATION, null, null);
+    run = progress.advance(persist(run, AutomationStage.SCRIPT_GENERATION, null, null));
     BackgroundJob scriptJob =
-        scriptService.generate(actor, workspaceId, topicId, key(run, "script"), key(run, "script"));
+        scriptService.generate(actor, userId, topicId, key(run, "script"), key(run, "script"));
     UUID scriptId = requireSucceeded(scriptJob, "SCRIPT_GENERATION");
-    run = persist(run, AutomationStage.SCRIPT_APPROVAL, scriptId, null);
+    run = progress.advance(persist(run, AutomationStage.SCRIPT_APPROVAL, scriptId, null));
 
     if (config.scriptApproval() == AutomationApprovalMode.MANUAL) {
       return finish(
@@ -204,45 +234,64 @@ public final class AutomationWorkflowService {
           scriptId,
           null);
     }
-    scriptService.approve(actor, workspaceId, scriptId);
-    return continueAfterScript(run, config, actor, scriptId);
+    scriptService.approve(actor, userId, scriptId);
+    return continueAfterScript(progress, config, actor, scriptId);
   }
 
   /** Continues the workflow once the script is approved: project, media, render, publishing. */
   private AutomationRun continueAfterScript(
-      AutomationRun run, AutomationConfig config, UUID actor, UUID scriptId) {
-    UUID workspaceId = config.workspaceId();
+      RunProgress progress, AutomationConfig config, UUID actor, UUID scriptId) {
+    UUID userId = config.userId();
+    AutomationRun run = progress.current();
+    JourneySettings journey = journeySettings(config.seriesId());
     VideoProjectService.ProjectDetail project =
         videoProjectService.createFromScript(
-            actor, workspaceId, new VideoProjectService.CreateVideoCommand(scriptId, null));
+            actor, userId, new VideoProjectService.CreateVideoCommand(scriptId, null));
     UUID projectId = project.project().id();
-    run = persist(run, AutomationStage.MEDIA_GENERATION, scriptId, projectId);
+    applyCaptionStyle(actor, userId, projectId, journey);
+    run = progress.advance(persist(run, AutomationStage.MEDIA_GENERATION, scriptId, projectId));
 
+    // The media pipeline derives scene context from the approved script's breakdown, so a project
+    // scene (which carries its own id) must be mapped back to the breakdown scene it was built from
+    // — same scene number, hence the same narration, visual prompt and duration.
+    Map<Integer, UUID> scriptSceneIds = scriptSceneIds(actor, userId, scriptId);
+    boolean firstScene = true;
     for (VideoScene scene : project.scenes()) {
-      BackgroundJob imageJob =
-          mediaGenerationService.generateImage(
+      BackgroundJob mediaJob =
+          generateSceneMedia(
               actor,
-              workspaceId,
-              new MediaGenerationService.GenerateImageCommand(
-                  config.seriesId(),
-                  scriptId,
-                  scene.id(),
-                  null,
-                  null,
-                  null,
-                  null,
-                  key(run, "scene-" + scene.id()),
-                  key(run, "scene-" + scene.id())));
-      UUID assetId = requireSucceeded(imageJob, "MEDIA_GENERATION");
+              config,
+              scriptId,
+              scene,
+              scriptSceneIds.get(scene.sceneNumber()),
+              journey,
+              firstScene && journey.animatedHook(),
+              key(run, "scene-" + scene.id()),
+              key(run, "hook-" + scene.id()));
+      firstScene = false;
+      UUID assetId = requireSucceeded(mediaJob, "MEDIA_GENERATION");
       videoProjectService.updateScene(
           actor,
-          workspaceId,
+          userId,
           projectId,
           scene.id(),
           new VideoProjectService.UpdateSceneCommand(null, assetId, null, null, null, null));
     }
-    List<String> audioNotices = generateAudioTracks(run, config, actor, scriptId, project);
-    run = persist(run, AutomationStage.VIDEO_APPROVAL, scriptId, projectId);
+    List<String> audioNotices = generateAudioTracks(run, config, actor, scriptId, project, journey);
+    run = progress.advance(persist(run, AutomationStage.VIDEO_APPROVAL, scriptId, projectId));
+
+    // Publish quality gate (FR-VID-015): a video that cannot pass stops here, even in AUTO mode,
+    // so the creator can fix the image or caption instead of publishing a flawed video.
+    RenderQualityCheck.Report gate = videoProjectService.qualityReport(actor, userId, projectId);
+    if (gate != null && !gate.publishable()) {
+      return finish(
+          run,
+          RunOutcome.SUCCEEDED,
+          AutomationStage.VIDEO_APPROVAL,
+          withNotices(gate.summary(), audioNotices),
+          scriptId,
+          projectId);
+    }
 
     if (config.videoApproval() == AutomationApprovalMode.MANUAL) {
       return finish(
@@ -255,17 +304,183 @@ public final class AutomationWorkflowService {
           projectId);
     }
 
-    run = persist(run, AutomationStage.RENDERING, scriptId, projectId);
+    run = progress.advance(persist(run, AutomationStage.RENDERING, scriptId, projectId));
     BackgroundJob renderJob =
         videoRenderService.requestRender(
             actor,
-            workspaceId,
+            userId,
             projectId,
             new VideoRenderService.RenderCommand("STANDARD", key(run, "render")));
-    requireRenderFinished(workspaceId, renderJob, "RENDERING");
-    run = persist(run, AutomationStage.PUBLISHING, scriptId, projectId);
+    requireRenderFinished(userId, renderJob, "RENDERING");
+    run = progress.advance(persist(run, AutomationStage.PUBLISHING, scriptId, projectId));
 
-    return publish(run, config, actor, scriptId, projectId, audioNotices);
+    return publish(
+        run, config, actor, scriptId, projectId, project.project().title(), audioNotices);
+  }
+
+  /**
+   * Journey choices stored on the series: the art-style + effect prompt hint, the caption style,
+   * the background-music presets and whether the first scene gets a motion clip.
+   */
+  private record JourneySettings(
+      String styleHint,
+      String captionStyle,
+      List<String> musicPresets,
+      boolean animatedHook,
+      String narrationVoice) {
+
+    static final JourneySettings NONE = new JourneySettings("", "", List.of(), false, null);
+  }
+
+  private JourneySettings journeySettings(UUID seriesId) {
+    return seriesRepository
+        .findById(seriesId)
+        .map(series ->
+            new JourneySettings(
+                JourneyCatalog.styleHint(series.visualStyle(), series.visualEffects()),
+                series.captionStyle(),
+                series.backgroundMusic(),
+                JourneyCatalog.animatedHook(series.visualEffects()),
+                SpeechVoiceCatalog.canonicalStudioVoice(series.narrationVoice())))
+        .orElse(JourneySettings.NONE);
+  }
+
+  /** Applies the series' caption style to the new project (word-by-word or a block per scene). */
+  private void applyCaptionStyle(UUID actor, UUID userId, UUID projectId, JourneySettings journey) {
+    if (journey.captionStyle().isBlank()) {
+      return;
+    }
+    boolean wordByWord =
+        JourneyCatalog.captionStyle(journey.captionStyle())
+            .map(JourneyCatalog.CaptionStyle::wordByWord)
+            .orElse(false);
+    SubtitleStyle subtitleStyle =
+        wordByWord ? SubtitleStyle.WORD_BY_WORD : SubtitleStyle.CAPTION_BLOCK;
+    videoProjectService.updateSettings(
+        actor,
+        userId,
+        projectId,
+        new VideoProjectService.UpdateSettingsCommand(
+            null,
+            null,
+            null,
+            null,
+            subtitleStyle.name(),
+            journey.captionStyle(),
+            null,
+            null,
+            false,
+            null,
+            false,
+            null,
+            null,
+            null));
+  }
+
+  /**
+   * Generates the scene visual: a motion clip for an animated hook (best effort, falling back to a
+   * still image when no video route is available or generation fails), otherwise an AI image. Both
+   * carry the series' art-style and effect hint so the look stays consistent.
+   */
+  /**
+   * Script-breakdown scene id per scene number for an approved script. The breakdown is derived
+   * from the script body (so its ids are stable for a script), and it is what {@code
+   * MediaGenerationService} resolves a scene prompt/style/duration from.
+   */
+  private Map<Integer, UUID> scriptSceneIds(UUID actor, UUID userId, UUID scriptId) {
+    Map<Integer, UUID> ids = new java.util.HashMap<>();
+    try {
+      ScriptService.ScriptDetail detail = scriptService.get(actor, userId, scriptId);
+      for (ScriptScene scriptScene : detail.scenes()) {
+        ids.put(scriptScene.index(), scriptScene.id());
+      }
+    } catch (RuntimeException ignored) {
+      // No readable breakdown: the scene media falls back to the project scene's own narration.
+    }
+    return ids;
+  }
+
+  private BackgroundJob generateSceneMedia(
+      UUID actor,
+      AutomationConfig config,
+      UUID scriptId,
+      VideoScene scene,
+      UUID scriptSceneId,
+      JourneySettings journey,
+      boolean animatedHook,
+      String imageKey,
+      String clipKey) {
+    UUID userId = config.userId();
+    String style = journey.styleHint().isBlank() ? null : journey.styleHint();
+    // Without a breakdown scene the prompt comes from the project scene itself, so the art style is
+    // still applied through composeVisualPrompt.
+    String prompt =
+        scriptSceneId == null && !scene.narration().isBlank() ? scene.narration() : null;
+    if (animatedHook) {
+      try {
+        BackgroundJob clipJob =
+            mediaGenerationService.generateVideoClip(
+                actor,
+                userId,
+                new MediaGenerationService.GenerateVideoClipCommand(
+                    config.seriesId(),
+                    scriptId,
+                    scriptSceneId,
+                    prompt,
+                    style,
+                    hookSeconds(scene),
+                    null,
+                    clipKey,
+                    clipKey));
+        requireSucceeded(clipJob, "MEDIA_GENERATION");
+        return clipJob;
+      } catch (RuntimeException exception) {
+        // No video route or the clip failed: the scene still gets a still image.
+      }
+    }
+    return generateImageWithRetry(
+        actor, userId, config.seriesId(), scriptId, scriptSceneId, prompt, style, imageKey);
+  }
+
+  /**
+   * One image generation, retried once with a fresh idempotency key when the attempt failed: one
+   * flaky shot must not fail the whole run, and the retry never re-uses the completed attempt key.
+   */
+  private BackgroundJob generateImageWithRetry(
+      UUID actor,
+      UUID userId,
+      UUID seriesId,
+      UUID scriptId,
+      UUID scriptSceneId,
+      String prompt,
+      String style,
+      String imageKey) {
+    RuntimeException lastFailure = null;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      String key = attempt == 0 ? imageKey : imageKey + "-retry";
+      try {
+        BackgroundJob job =
+            mediaGenerationService.generateImage(
+                actor,
+                userId,
+                new MediaGenerationService.GenerateImageCommand(
+                    seriesId, scriptId, scriptSceneId, prompt, style, null, null, key, key));
+        requireSucceeded(job, "MEDIA_GENERATION");
+        return job;
+      } catch (RuntimeException exception) {
+        lastFailure = exception;
+      }
+    }
+    throw lastFailure == null
+        ? ApplicationException.serviceUnavailable(
+            "AUTOMATION_MEDIA_GENERATION_FAILED", "MEDIA_GENERATION failed.")
+        : lastFailure;
+  }
+
+  /** Length of the animated hook clip: at most five seconds, and never longer than the scene. */
+  private static int hookSeconds(VideoScene scene) {
+    int sceneSeconds = scene.durationSeconds() == null ? 5 : scene.durationSeconds().intValue();
+    return Math.max(1, Math.min(5, sceneSeconds));
   }
 
   /**
@@ -278,34 +493,48 @@ public final class AutomationWorkflowService {
       AutomationConfig config,
       UUID actor,
       UUID scriptId,
-      VideoProjectService.ProjectDetail project) {
-    UUID workspaceId = config.workspaceId();
+      VideoProjectService.ProjectDetail project,
+      JourneySettings journey) {
+    UUID userId = config.userId();
     UUID projectId = project.project().id();
     List<String> notices = new ArrayList<>();
 
-    String narrationText = resolveNarrationText(actor, workspaceId, scriptId, project.scenes());
+    String narrationText = resolveNarrationText(actor, userId, scriptId, project.scenes());
     if (project.project().narrationTrackId() == null && !narrationText.isEmpty()) {
       try {
         BackgroundJob narrationJob =
             mediaGenerationService.generateNarration(
                 actor,
-                workspaceId,
+                userId,
                 new MediaGenerationService.GenerateNarrationCommand(
                     config.seriesId(),
                     scriptId,
                     null,
                     narrationText,
-                    null,
+                    journey.narrationVoice(),
                     null,
                     key(run, "narration"),
                     key(run, "narration")));
         UUID narrationAssetId = requireSucceeded(narrationJob, "VOICE_GENERATION");
         videoProjectService.updateSettings(
             actor,
-            workspaceId,
+            userId,
             projectId,
             new VideoProjectService.UpdateSettingsCommand(
-                null, null, null, null, null, null, null, false, narrationAssetId, false));
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                false,
+                narrationAssetId,
+                false,
+                null,
+                null,
+                null));
       } catch (ApplicationException exception) {
         notices.add("Voiceover skipped: " + exception.code());
       } catch (RuntimeException exception) {
@@ -320,29 +549,30 @@ public final class AutomationWorkflowService {
               .reduce(BigDecimal.ZERO, BigDecimal::add)
               .intValue();
       int clampedSeconds = Math.max(3, Math.min(300, totalSeconds));
-      String musicPrompt =
-          "Background music bed for a short-form social video: " + project.project().title();
       try {
         BackgroundJob musicJob =
-            mediaGenerationService.generateMusic(
-                actor,
-                workspaceId,
-                new MediaGenerationService.GenerateMusicCommand(
-                    config.seriesId(),
-                    scriptId,
-                    null,
-                    musicPrompt,
-                    null,
-                    clampedSeconds,
-                    key(run, "music"),
-                    key(run, "music")));
+            requestMusicBed(
+                run, config, actor, scriptId, journey, project.project().title(), clampedSeconds);
         UUID musicAssetId = requireSucceeded(musicJob, "MUSIC_GENERATION");
         videoProjectService.updateSettings(
             actor,
-            workspaceId,
+            userId,
             projectId,
             new VideoProjectService.UpdateSettingsCommand(
-                null, null, null, null, null, null, musicAssetId, false, null, false));
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                musicAssetId,
+                false,
+                null,
+                false,
+                null,
+                null,
+                null));
       } catch (ApplicationException exception) {
         notices.add("Background music skipped: " + exception.code());
       } catch (RuntimeException exception) {
@@ -353,11 +583,58 @@ public final class AutomationWorkflowService {
     return notices;
   }
 
+  /**
+   * Chooses the music bed. When the series picked journey background-music presets, one of those
+   * bundled studio loops is attached (picked per run, no provider call, zero cost); without presets
+   * — or if the bundled loop cannot be attached — the music provider generates a bed from the
+   * prompt instead.
+   */
+  private BackgroundJob requestMusicBed(
+      AutomationRun run,
+      AutomationConfig config,
+      UUID actor,
+      UUID scriptId,
+      JourneySettings journey,
+      String title,
+      int clampedSeconds) {
+    List<String> presets = journey.musicPresets();
+    if (!presets.isEmpty()) {
+      String trackId = presets.get(Math.floorMod(run.id().hashCode(), presets.size()));
+      try {
+        return mediaGenerationService.generateStudioMusic(
+            actor,
+            config.userId(),
+            new MediaGenerationService.StudioMusicCommand(
+                config.seriesId(),
+                scriptId,
+                trackId,
+                clampedSeconds,
+                key(run, "music"),
+                key(run, "music")));
+      } catch (RuntimeException ignored) {
+        // Unknown or unavailable bundled track: fall through to provider generation.
+      }
+    }
+    String musicPrompt = JourneyCatalog.musicPrompt(title, presets);
+    return mediaGenerationService.generateMusic(
+        actor,
+        config.userId(),
+        new MediaGenerationService.GenerateMusicCommand(
+            config.seriesId(),
+            scriptId,
+            null,
+            musicPrompt,
+            null,
+            clampedSeconds,
+            key(run, "music"),
+            key(run, "music")));
+  }
+
   private String resolveNarrationText(
-      UUID actor, UUID workspaceId, UUID scriptId, List<VideoScene> scenes) {
+      UUID actor, UUID userId, UUID scriptId, List<VideoScene> scenes) {
     List<String> lines = List.of();
     try {
-      ScriptService.ScriptDetail detail = scriptService.get(actor, workspaceId, scriptId);
+      ScriptService.ScriptDetail detail = scriptService.get(actor, userId, scriptId);
       if (!detail.scenes().isEmpty()) {
         lines = detail.scenes().stream().map(ScriptScene::narration).toList();
       }
@@ -381,16 +658,23 @@ public final class AutomationWorkflowService {
     return message + " " + String.join("; ", notices);
   }
 
-  /** Creates one publishing job per configured destination after the render succeeded. */
+  /**
+   * Creates one publishing job per configured destination after the render succeeded. The script
+   * title doubles as the post title/caption so a published video carries meaningful text (YouTube
+   * rejects an untitled upload).
+   */
   private AutomationRun publish(
       AutomationRun run,
       AutomationConfig config,
       UUID actor,
       UUID scriptId,
       UUID projectId,
+      String shareText,
       List<String> notices) {
-    UUID workspaceId = config.workspaceId();
-    if (!config.autoPublish() || config.destinations().isEmpty()) {
+    UUID userId = config.userId();
+    String postText = shareText == null || shareText.isBlank() ? null : shareText.trim();
+    boolean hasTargets = !config.destinations().isEmpty() || !config.socialAccountIds().isEmpty();
+    if (!config.autoPublish() || !hasTargets) {
       return finish(
           run,
           RunOutcome.SUCCEEDED,
@@ -404,46 +688,83 @@ public final class AutomationWorkflowService {
           projectId);
     }
     boolean requireApproval = config.publishingApproval() == AutomationApprovalMode.MANUAL;
-    java.util.List<SocialAccount> accounts = socialAccountService.list(actor, workspaceId);
+    List<SocialAccount> accounts = socialAccountService.list(actor, userId);
     Instant now = clock.instant();
     int scheduled = 0;
-    for (String destination : config.destinations()) {
-      SocialPlatform platform = SocialPlatform.valueOf(destination);
-      Optional<SocialAccount> account =
-          accounts.stream().filter(candidate -> candidate.platform() == platform).findFirst();
-      if (account.isEmpty() || !account.get().isConnected(now)) {
-        String detail =
-            account.isEmpty()
-                ? "No " + platform + " account is connected"
-                : "The "
-                    + platform
-                    + " account "
-                    + account.get().accountName()
-                    + " authorization expired";
-        return fail(
-            run,
-            config,
-            AutomationStage.PUBLISHING,
-            "ACCOUNT_NOT_CONNECTED: "
-                + detail
-                + ". Reconnect the account and resume the automation.",
-            true,
-            scriptId,
-            projectId);
+    if (!config.socialAccountIds().isEmpty()) {
+      // Explicit account targets (chosen in the journey's "Connect Social Accounts" step).
+      for (UUID accountId : config.socialAccountIds()) {
+        Optional<SocialAccount> account =
+            accounts.stream().filter(candidate -> candidate.id().equals(accountId)).findFirst();
+        if (account.isEmpty() || !account.get().isConnected(now)) {
+          String detail =
+              account.isEmpty()
+                  ? "Social account " + accountId + " is not connected to this user"
+                  : "The " + account.get().accountName() + " authorization expired";
+          return fail(
+              run,
+              config,
+              AutomationStage.PUBLISHING,
+              "ACCOUNT_NOT_CONNECTED: "
+                  + detail
+                  + ". Reconnect the account and resume the automation.",
+              true,
+              scriptId,
+              projectId);
+        }
+        publishingJobService.create(
+            actor,
+            userId,
+            new PublishingJobService.CreatePublishingJobCommand(
+                projectId,
+                account.get().id(),
+                now,
+                postText,
+                postText,
+                null,
+                requireApproval,
+                key(run, "publish-account-" + accountId)));
+        scheduled++;
       }
-      publishingJobService.create(
-          actor,
-          workspaceId,
-          new PublishingJobService.CreatePublishingJobCommand(
-              projectId,
-              account.get().id(),
-              now,
-              null,
-              null,
-              null,
-              requireApproval,
-              key(run, "publish-" + platform.name())));
-      scheduled++;
+    } else {
+      for (String destination : config.destinations()) {
+        SocialPlatform platform = SocialPlatform.valueOf(destination);
+        Optional<SocialAccount> account =
+            accounts.stream().filter(candidate -> candidate.platform() == platform).findFirst();
+        if (account.isEmpty() || !account.get().isConnected(now)) {
+          String detail =
+              account.isEmpty()
+                  ? "No " + platform + " account is connected"
+                  : "The "
+                      + platform
+                      + " account "
+                      + account.get().accountName()
+                      + " authorization expired";
+          return fail(
+              run,
+              config,
+              AutomationStage.PUBLISHING,
+              "ACCOUNT_NOT_CONNECTED: "
+                  + detail
+                  + ". Reconnect the account and resume the automation.",
+              true,
+              scriptId,
+              projectId);
+        }
+        publishingJobService.create(
+            actor,
+            userId,
+            new PublishingJobService.CreatePublishingJobCommand(
+                projectId,
+                account.get().id(),
+                now,
+                postText,
+                postText,
+                null,
+                requireApproval,
+                key(run, "publish-" + platform.name())));
+        scheduled++;
+      }
     }
     if (requireApproval) {
       return finish(
@@ -482,7 +803,7 @@ public final class AutomationWorkflowService {
     return job.entityId();
   }
 
-  private void requireRenderFinished(UUID workspaceId, BackgroundJob job, String step) {
+  private void requireRenderFinished(UUID userId, BackgroundJob job, String step) {
     long deadline = System.currentTimeMillis() + settings.renderTimeoutMs();
     BackgroundJob current = job;
     while (current != null
@@ -501,7 +822,7 @@ public final class AutomationWorkflowService {
         throw ApplicationException.serviceUnavailable(
             "AUTOMATION_" + step + "_INTERRUPTED", "The automation run was interrupted.");
       }
-      current = jobService.get(workspaceId, job.id());
+      current = jobService.get(userId, job.id());
     }
     if (current == null || current.status() != JobStatus.SUCCEEDED) {
       String detail =
@@ -530,7 +851,7 @@ public final class AutomationWorkflowService {
     AutomationRun stored = runRepository.update(finished);
     auditPort.record(
         new AuditEntry(
-            run.workspaceId(),
+            run.userId(),
             null,
             outcome == RunOutcome.FAILED ? "AUTOMATION_RUN_FAILED" : "AUTOMATION_RUN_COMPLETED",
             "automation_run",
@@ -558,13 +879,13 @@ public final class AutomationWorkflowService {
         configRepository.update(latest.withPaused(true, truncate(note), now));
       }
       notificationService.notify(
-          config.workspaceId(),
+          config.userId(),
           NotificationLevel.WARNING,
           "Automation paused: " + pauseTitle(note),
           truncate(note));
     } else {
       notificationService.notify(
-          config.workspaceId(), NotificationLevel.ERROR, "Automation run failed", truncate(note));
+          config.userId(), NotificationLevel.ERROR, "Automation run failed", truncate(note));
     }
     return finish(run, RunOutcome.FAILED, stage, note, scriptId, videoId);
   }

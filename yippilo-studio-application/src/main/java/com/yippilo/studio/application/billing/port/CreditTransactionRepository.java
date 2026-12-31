@@ -12,27 +12,20 @@ import java.util.UUID;
  */
 public interface CreditTransactionRepository {
 
-  /** Sums per transaction type for one workspace ledger and currency. */
+  /** Sums per transaction type for one user ledger and currency. */
   record LedgerTotals(
       BigDecimal topUp,
       BigDecimal reserve,
       BigDecimal debit,
       BigDecimal release,
-      BigDecimal refund) {
-
-    public static LedgerTotals zero() {
-      BigDecimal zero = BigDecimal.ZERO;
-      return new LedgerTotals(zero, zero, zero, zero, zero);
-    }
-  }
+      BigDecimal refund) {}
 
   CreditTransaction append(CreditTransaction transaction);
 
-  /** Newest-first ledger entries for a workspace, optionally restricted to one ledger. */
-  List<CreditTransaction> listByWorkspace(
-      UUID workspaceId, BillingLedger ledger, int offset, int limit);
+  /** Newest-first ledger entries for a user, optionally restricted to one ledger. */
+  List<CreditTransaction> listByUser(UUID userId, BillingLedger ledger, int offset, int limit);
 
-  long countByWorkspace(UUID workspaceId, BillingLedger ledger);
+  long countByUser(UUID userId, BillingLedger ledger);
 
-  LedgerTotals totals(UUID workspaceId, BillingLedger ledger, String currency);
+  LedgerTotals totals(UUID userId, BillingLedger ledger, String currency);
 }

@@ -10,8 +10,8 @@ import static com.yippilo.studio.api.content.ContentDtos.UpdateScriptRequest;
 import static com.yippilo.studio.api.jobs.JobDtos.JobResponse;
 
 import com.yippilo.studio.api.web.RequestCorrelationFilter;
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.content.ScriptService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -39,9 +39,9 @@ import org.springframework.web.bind.annotation.RestController;
 public class ScriptController {
 
   private final ScriptService scriptService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
-  public ScriptController(ScriptService scriptService, WorkspaceContextResolver contextResolver) {
+  public ScriptController(ScriptService scriptService, UserContextResolver contextResolver) {
     this.scriptService = scriptService;
     this.contextResolver = contextResolver;
   }
@@ -52,8 +52,8 @@ public class ScriptController {
       @RequestParam(required = false) UUID seriesId,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return scriptService.list(context.userId(), context.workspaceId(), seriesId).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return scriptService.list(context.userId(), context.userId(), seriesId).stream()
         .map(ScriptResponse::from)
         .toList();
   }
@@ -64,13 +64,13 @@ public class ScriptController {
       @Valid @RequestBody GenerateScriptRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return ResponseEntity.status(HttpStatus.ACCEPTED)
         .body(
             JobResponse.from(
                 scriptService.enqueueGenerate(
                     context.userId(),
-                    context.workspaceId(),
+                    context.userId(),
                     body.topicId(),
                     body.idempotencyKey(),
                     RequestCorrelationFilter.from(request))));
@@ -80,8 +80,8 @@ public class ScriptController {
   @Operation(summary = "Script with derived scenes and version history")
   public ScriptResponse get(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return ScriptResponse.from(scriptService.get(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return ScriptResponse.from(scriptService.get(context.userId(), context.userId(), id));
   }
 
   @PutMapping("/{id}")
@@ -91,17 +91,17 @@ public class ScriptController {
       @Valid @RequestBody UpdateScriptRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return ScriptResponse.from(
-        scriptService.update(context.userId(), context.workspaceId(), id, body.body()));
+        scriptService.update(context.userId(), context.userId(), id, body.body()));
   }
 
   @GetMapping("/{id}/versions")
   @Operation(summary = "Immutable script versions")
   public List<ScriptVersionResponse> versions(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return scriptService.listVersions(context.userId(), context.workspaceId(), id).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return scriptService.listVersions(context.userId(), context.userId(), id).stream()
         .map(ScriptVersionResponse::from)
         .toList();
   }
@@ -114,54 +114,54 @@ public class ScriptController {
       @Valid @RequestBody SaveVersionRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return ScriptVersionResponse.from(
-        scriptService.saveVersion(context.userId(), context.workspaceId(), id, body.note()));
+        scriptService.saveVersion(context.userId(), context.userId(), id, body.note()));
   }
 
   @PostMapping("/{id}/rewrite")
   @Operation(summary = "Rewrite the script with the configured text model")
   public ScriptResponse rewrite(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return ScriptResponse.from(
         scriptService.rewrite(
-            context.userId(), context.workspaceId(), id, RequestCorrelationFilter.from(request)));
+            context.userId(), context.userId(), id, RequestCorrelationFilter.from(request)));
   }
 
   @PostMapping("/{id}/hook")
   @Operation(summary = "Generate an alternative hook")
   public HookResponse hook(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return new HookResponse(
         scriptService.hook(
-            context.userId(), context.workspaceId(), id, RequestCorrelationFilter.from(request)));
+            context.userId(), context.userId(), id, RequestCorrelationFilter.from(request)));
   }
 
   @PostMapping("/{id}/approve")
   @Operation(summary = "Approve a script (gates video project creation)")
   public ScriptResponse approve(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return ScriptResponse.from(scriptService.approve(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return ScriptResponse.from(scriptService.approve(context.userId(), context.userId(), id));
   }
 
   @PostMapping("/{id}/reject")
   @Operation(summary = "Reject a script")
   public ScriptResponse reject(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return ScriptResponse.from(scriptService.reject(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return ScriptResponse.from(scriptService.reject(context.userId(), context.userId(), id));
   }
 
   @PostMapping("/{id}/metadata")
   @Operation(summary = "Generate platform-specific publishing metadata")
   public PlatformMetadataResponse metadata(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return PlatformMetadataResponse.from(
         scriptService.metadata(
-            context.userId(), context.workspaceId(), id, RequestCorrelationFilter.from(request)));
+            context.userId(), context.userId(), id, RequestCorrelationFilter.from(request)));
   }
 }

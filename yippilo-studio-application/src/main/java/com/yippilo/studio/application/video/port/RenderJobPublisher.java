@@ -13,8 +13,8 @@ public interface RenderJobPublisher {
   String RENDER_QUEUE = "yippilo.render.jobs";
   String RENDER_ROUTING_KEY = "render";
 
-  /** Message payload identifying the job, render attempt and owning project/workspace. */
-  record RenderMessage(UUID jobId, UUID renderId, UUID projectId, UUID workspaceId) {}
+  /** Message payload identifying the job, render attempt and owning project/user. */
+  record RenderMessage(UUID jobId, UUID renderId, UUID projectId, UUID userId) {}
 
   void publish(RenderMessage message);
 }

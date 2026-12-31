@@ -58,15 +58,6 @@ final class PublishingAdapterSupport {
         "The provider returned HTTP " + status + " during " + operation + ".");
   }
 
-  static String detailFor(SocialHttpTransport.Response response) {
-    String text = response.text();
-    if (text == null) {
-      return "";
-    }
-    String flattened = text.replaceAll("\\s+", " ").trim();
-    return flattened.length() > 240 ? flattened.substring(0, 240) : flattened;
-  }
-
   static Map<String, String> bearer(String token) {
     return Map.of("Authorization", "Bearer " + token, "Accept", "application/json");
   }

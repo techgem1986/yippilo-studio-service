@@ -61,7 +61,7 @@ public final class AutomationSchedulerService {
       AutomationRun run =
           new AutomationRun(
               idGenerator.nextId(),
-              config.workspaceId(),
+              config.userId(),
               config.id(),
               config.seriesId(),
               slot,
@@ -113,7 +113,7 @@ public final class AutomationSchedulerService {
     AutomationRun run =
         new AutomationRun(
             runId,
-            config.workspaceId(),
+            config.userId(),
             config.id(),
             config.seriesId(),
             now,

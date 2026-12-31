@@ -17,7 +17,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class JdbcBillingAccountRepository implements BillingAccountRepository {
 
-  private static final String COLUMNS = "id, workspace_id, ledger, currency, created_at";
+  private static final String COLUMNS = "id, user_id, ledger, currency, created_at";
 
   private final JdbcClient jdbc;
 
@@ -27,32 +27,32 @@ public class JdbcBillingAccountRepository implements BillingAccountRepository {
 
   @Override
   public BillingAccount findOrCreate(
-      UUID workspaceId, BillingLedger ledger, String currency, Instant now) {
+      UUID userId, BillingLedger ledger, String currency, Instant now) {
     String normalized = currency == null ? "" : currency.trim().toUpperCase(java.util.Locale.ROOT);
     jdbc.sql(
-            "INSERT INTO billing_accounts (id, workspace_id, ledger, currency, created_at)"
-                + " VALUES (?, ?, ?, ?, ?::timestamptz) ON CONFLICT (workspace_id, ledger, currency)"
+            "INSERT INTO billing_accounts (id, user_id, ledger, currency, created_at)"
+                + " VALUES (?, ?, ?, ?, ?::timestamptz) ON CONFLICT (user_id, ledger, currency)"
                 + " DO NOTHING")
-        .params(UUID.randomUUID(), workspaceId, ledger.name(), normalized, JsonCodec.toDb(now))
+        .params(UUID.randomUUID(), userId, ledger.name(), normalized, JsonCodec.toDb(now))
         .update();
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM billing_accounts WHERE workspace_id = ? AND ledger = ?"
+                + " FROM billing_accounts WHERE user_id = ? AND ledger = ?"
                 + " AND currency = ?")
-        .params(workspaceId, ledger.name(), normalized)
+        .params(userId, ledger.name(), normalized)
         .query(this::map)
         .single();
   }
 
   @Override
-  public List<BillingAccount> listByWorkspace(UUID workspaceId) {
+  public List<BillingAccount> listByUser(UUID userId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM billing_accounts WHERE workspace_id = ?"
+                + " FROM billing_accounts WHERE user_id = ?"
                 + " ORDER BY ledger, currency")
-        .param(workspaceId)
+        .param(userId)
         .query(this::map)
         .list();
   }
@@ -60,7 +60,7 @@ public class JdbcBillingAccountRepository implements BillingAccountRepository {
   private BillingAccount map(ResultSet rs, int rowNum) throws SQLException {
     return new BillingAccount(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         BillingLedger.valueOf(rs.getString("ledger")),
         rs.getString("currency"),
         JsonCodec.toInstant(rs.getObject("created_at", OffsetDateTime.class)));

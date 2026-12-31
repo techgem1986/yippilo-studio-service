@@ -7,8 +7,8 @@ import static com.yippilo.studio.api.social.PublishingDtos.PublishingJobPageResp
 import static com.yippilo.studio.api.social.PublishingDtos.PublishingJobResponse;
 import static com.yippilo.studio.api.social.PublishingDtos.RescheduleRequest;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.PublishingJobService.CreatePublishingJobCommand;
 import com.yippilo.studio.domain.social.PublishingJob;
@@ -35,10 +35,10 @@ import org.springframework.web.bind.annotation.RestController;
 public class PublishingController {
 
   private final PublishingJobService jobService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public PublishingController(
-      PublishingJobService jobService, WorkspaceContextResolver contextResolver) {
+      PublishingJobService jobService, UserContextResolver contextResolver) {
     this.jobService = jobService;
     this.contextResolver = contextResolver;
   }
@@ -51,9 +51,9 @@ public class PublishingController {
       @RequestParam(defaultValue = "50") int size,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return PublishingJobPageResponse.from(
-        jobService.list(context.userId(), context.workspaceId(), status, page, size));
+        jobService.list(context.userId(), context.userId(), status, page, size));
   }
 
   @PostMapping
@@ -62,11 +62,11 @@ public class PublishingController {
       @Valid @RequestBody CreatePublishingJobRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     PublishingJob job =
         jobService.create(
             context.userId(),
-            context.workspaceId(),
+            context.userId(),
             new CreatePublishingJobCommand(
                 body.videoProjectId(),
                 body.socialAccountId(),
@@ -84,10 +84,10 @@ public class PublishingController {
   @Operation(summary = "Job with attempts and external post ID")
   public PublishingJobDetailResponse get(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return new PublishingJobDetailResponse(
-        PublishingJobResponse.from(jobService.get(context.userId(), context.workspaceId(), id)),
-        jobService.attempts(context.userId(), context.workspaceId(), id).stream()
+        PublishingJobResponse.from(jobService.get(context.userId(), context.userId(), id)),
+        jobService.attempts(context.userId(), context.userId(), id).stream()
             .map(PublishingAttemptResponse::from)
             .toList());
   }
@@ -96,27 +96,24 @@ public class PublishingController {
   @Operation(summary = "Approve a pending publishing job")
   public PublishingJobResponse approve(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return PublishingJobResponse.from(
-        jobService.approve(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return PublishingJobResponse.from(jobService.approve(context.userId(), context.userId(), id));
   }
 
   @PostMapping("/{id}/reject")
   @Operation(summary = "Reject a pending publishing job")
   public PublishingJobResponse reject(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return PublishingJobResponse.from(
-        jobService.reject(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return PublishingJobResponse.from(jobService.reject(context.userId(), context.userId(), id));
   }
 
   @PostMapping("/{id}/cancel")
   @Operation(summary = "Cancel a scheduled job")
   public PublishingJobResponse cancel(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return PublishingJobResponse.from(
-        jobService.cancel(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return PublishingJobResponse.from(jobService.cancel(context.userId(), context.userId(), id));
   }
 
   @PostMapping("/{id}/reschedule")
@@ -126,18 +123,17 @@ public class PublishingController {
       @Valid @RequestBody RescheduleRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return PublishingJobResponse.from(
-        jobService.reschedule(context.userId(), context.workspaceId(), id, body.scheduledAt()));
+        jobService.reschedule(context.userId(), context.userId(), id, body.scheduledAt()));
   }
 
   @PostMapping("/{id}/retry")
   @Operation(summary = "Reconcile remote state then retry an eligible failure")
   public PublishingJobResponse retry(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return PublishingJobResponse.from(
-        jobService.retry(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return PublishingJobResponse.from(jobService.retry(context.userId(), context.userId(), id));
   }
 
   /**
@@ -148,8 +144,8 @@ public class PublishingController {
   @Operation(summary = "Publish a scheduled job now (scheduler/worker entry point)")
   public PublishingJobResponse run(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    jobService.get(context.userId(), context.workspaceId(), id);
+    UserContext context = contextResolver.resolve(authentication, request);
+    jobService.get(context.userId(), context.userId(), id);
     return PublishingJobResponse.from(jobService.publishJob(id).job());
   }
 }

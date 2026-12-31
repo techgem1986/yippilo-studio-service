@@ -11,7 +11,7 @@ import java.util.UUID;
 /** Persistence port for connected social accounts and OAuth state (FR-SOC-001..011). */
 public interface SocialAccountRepository {
 
-  /** Inserts or updates by (workspace, platform, externalAccountId). */
+  /** Inserts or updates by (user, platform, externalAccountId). */
   SocialAccount upsert(SocialAccount account);
 
   Optional<SocialAccount> findById(UUID id);
@@ -19,11 +19,22 @@ public interface SocialAccountRepository {
   Optional<SocialAccount> findByIdForUpdate(UUID id);
 
   Optional<SocialAccount> findByExternal(
-      UUID workspaceId, SocialPlatform platform, String externalAccountId);
+      UUID userId, SocialPlatform platform, String externalAccountId);
 
-  List<SocialAccount> listByWorkspace(UUID workspaceId);
+  List<SocialAccount> listByUser(UUID userId);
 
   boolean deleteById(UUID id);
+
+  /** Accounts whose token ciphertext is still bound to a legacy AAD scope (V020 migration). */
+  List<SocialAccount> listWithLegacyScope();
+
+  /** Rewrites token ciphertext to the account scope and clears aad_scope_id. */
+  boolean migrateTokenScope(
+      UUID id,
+      byte[] encryptedAccessToken,
+      byte[] encryptedRefreshToken,
+      String keyVersion,
+      Instant now);
 
   /** Marks expired CONNECTED accounts as EXPIRED (token_expires_at in the past). */
   int markExpired(Instant now);

@@ -5,8 +5,8 @@ import static com.yippilo.studio.api.content.ContentDtos.TopicResponse;
 import static com.yippilo.studio.api.jobs.JobDtos.JobResponse;
 
 import com.yippilo.studio.api.web.RequestCorrelationFilter;
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.content.TopicService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -32,9 +32,9 @@ import org.springframework.web.bind.annotation.RestController;
 public class TopicController {
 
   private final TopicService topicService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
-  public TopicController(TopicService topicService, WorkspaceContextResolver contextResolver) {
+  public TopicController(TopicService topicService, UserContextResolver contextResolver) {
     this.topicService = topicService;
     this.contextResolver = contextResolver;
   }
@@ -43,8 +43,8 @@ public class TopicController {
   @Operation(summary = "List topics for a series")
   public List<TopicResponse> list(
       @RequestParam UUID seriesId, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return topicService.list(context.userId(), context.workspaceId(), seriesId).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return topicService.list(context.userId(), context.userId(), seriesId).stream()
         .map(TopicResponse::from)
         .toList();
   }
@@ -55,13 +55,13 @@ public class TopicController {
       @Valid @RequestBody GenerateTopicsRequest body,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
+    UserContext context = contextResolver.resolve(authentication, request);
     return ResponseEntity.status(HttpStatus.ACCEPTED)
         .body(
             JobResponse.from(
                 topicService.enqueueGenerate(
                     context.userId(),
-                    context.workspaceId(),
+                    context.userId(),
                     body.seriesId(),
                     body.count(),
                     body.idempotencyKey(),
@@ -72,7 +72,7 @@ public class TopicController {
   @Operation(summary = "Select the topic for a series")
   public TopicResponse select(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return TopicResponse.from(topicService.select(context.userId(), context.workspaceId(), id));
+    UserContext context = contextResolver.resolve(authentication, request);
+    return TopicResponse.from(topicService.select(context.userId(), context.userId(), id));
   }
 }

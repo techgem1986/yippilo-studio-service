@@ -16,9 +16,13 @@ public interface ContentSeriesRepository {
   /** Loads the series with a row lock for serialised updates. */
   Optional<ContentSeries> findByIdForUpdate(UUID id);
 
-  List<ContentSeries> listByWorkspace(UUID workspaceId);
+  List<ContentSeries> listByUser(UUID userId);
+
+  /** Lists only series of one kind (the Series page reads SERIES; ONE_TIME runs stay hidden). */
+  List<ContentSeries> listByUserMode(
+      UUID userId, com.yippilo.studio.domain.content.SeriesMode mode);
 
   boolean deleteById(UUID id);
 
-  boolean existsByWorkspaceAndName(UUID workspaceId, String name, UUID excludeId);
+  boolean existsByUserAndName(UUID userId, String name, UUID excludeId);
 }

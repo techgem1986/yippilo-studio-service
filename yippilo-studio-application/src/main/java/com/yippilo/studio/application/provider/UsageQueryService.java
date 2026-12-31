@@ -1,8 +1,8 @@
 package com.yippilo.studio.application.provider;
 
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.provider.port.UsageRepository;
 import com.yippilo.studio.application.shared.ApplicationException;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.provider.GenerationUsage;
 import com.yippilo.studio.domain.shared.PageResult;
 import java.math.BigDecimal;
@@ -15,8 +15,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Workspace-scoped usage queries (FR-AI-010, FR-BILL-004..006). Aggregates keep estimated and
- * actual (provider-reported) costs distinct; unavailable values are never fabricated.
+ * User-scoped usage queries (FR-AI-010, FR-BILL-004..006). Aggregates keep estimated and actual
+ * (provider-reported) costs distinct; unavailable values are never fabricated.
  */
 public final class UsageQueryService {
 
@@ -43,18 +43,17 @@ public final class UsageQueryService {
   private static final int MAX_RANGE_DAYS = 366;
 
   private final UsageRepository usageRepository;
-  private final WorkspaceService workspaceService;
+  private final AdminGuard adminGuard;
   private final Clock clock;
 
-  public UsageQueryService(
-      UsageRepository usageRepository, WorkspaceService workspaceService, Clock clock) {
+  public UsageQueryService(UsageRepository usageRepository, AdminGuard adminGuard, Clock clock) {
     this.usageRepository = usageRepository;
-    this.workspaceService = workspaceService;
+    this.adminGuard = adminGuard;
     this.clock = clock;
   }
 
-  public UsageSummary summary(UUID actorUserId, UUID workspaceId, LocalDate from, LocalDate to) {
-    WorkspaceAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public UsageSummary summary(UUID actorUserId, UUID userId, LocalDate from, LocalDate to) {
+    adminGuard.requireAdmin(actorUserId);
     LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
     LocalDate effectiveTo = to == null ? today : to;
     LocalDate effectiveFrom = from == null ? effectiveTo.minusDays(29) : from;
@@ -69,7 +68,7 @@ public final class UsageQueryService {
     Instant fromInstant = effectiveFrom.atStartOfDay(ZoneOffset.UTC).toInstant();
     Instant toInstant = effectiveTo.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
     List<UsageRepository.UsageTotals> totals =
-        usageRepository.summarizeByProvider(workspaceId, fromInstant, toInstant);
+        usageRepository.summarizeByProvider(userId, fromInstant, toInstant);
     int requests = 0;
     long inputTokens = 0;
     long outputTokens = 0;
@@ -104,15 +103,15 @@ public final class UsageQueryService {
         byProvider);
   }
 
-  public PageResult<GenerationUsage> usage(UUID actorUserId, UUID workspaceId, int page, int size) {
-    WorkspaceAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public PageResult<GenerationUsage> usage(UUID actorUserId, UUID userId, int page, int size) {
+    adminGuard.requireAdmin(actorUserId);
     if (page < 0) {
       throw ApplicationException.validation("INVALID_PAGE", "Page must be >= 0.");
     }
     int effectiveSize = size < 1 ? 50 : Math.min(size, 200);
-    long total = usageRepository.countByWorkspace(workspaceId);
+    long total = usageRepository.countByUser(userId);
     List<GenerationUsage> items =
-        usageRepository.listByWorkspace(workspaceId, page * effectiveSize, effectiveSize);
+        usageRepository.listByUser(userId, page * effectiveSize, effectiveSize);
     return new PageResult<>(items, page, effectiveSize, total);
   }
 }

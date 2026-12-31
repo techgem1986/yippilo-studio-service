@@ -10,6 +10,7 @@ import com.yippilo.studio.application.automation.port.AutomationRunRepository;
 import com.yippilo.studio.application.content.ScriptService;
 import com.yippilo.studio.application.content.SeriesService;
 import com.yippilo.studio.application.content.TopicService;
+import com.yippilo.studio.application.content.port.ContentSeriesRepository;
 import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.application.media.MediaGenerationService;
 import com.yippilo.studio.application.notification.NotificationService;
@@ -23,7 +24,6 @@ import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.video.VideoProjectService;
 import com.yippilo.studio.application.video.VideoRenderService;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import java.time.Clock;
 import java.time.Duration;
 import org.slf4j.Logger;
@@ -47,30 +47,20 @@ public class AutomationConfiguration {
 
   @Bean
   public NotificationService notificationService(
-      NotificationRepository notificationRepository,
-      WorkspaceService workspaceService,
-      IdGenerator idGenerator,
-      Clock clock) {
-    return new NotificationService(notificationRepository, workspaceService, idGenerator, clock);
+      NotificationRepository notificationRepository, IdGenerator idGenerator, Clock clock) {
+    return new NotificationService(notificationRepository, idGenerator, clock);
   }
 
   @Bean
   public AutomationConfigService automationConfigService(
       AutomationConfigRepository configRepository,
       SeriesService seriesService,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
       Clock clock) {
     return new AutomationConfigService(
-        configRepository,
-        seriesService,
-        workspaceService,
-        auditPort,
-        transactions,
-        idGenerator,
-        clock);
+        configRepository, seriesService, auditPort, transactions, idGenerator, clock);
   }
 
   @Bean
@@ -86,6 +76,7 @@ public class AutomationConfiguration {
       AutomationAdmissionService admissionService,
       TopicService topicService,
       ScriptService scriptService,
+      ContentSeriesRepository contentSeriesRepository,
       VideoProjectService videoProjectService,
       VideoRenderService videoRenderService,
       MediaGenerationService mediaGenerationService,
@@ -103,6 +94,7 @@ public class AutomationConfiguration {
         admissionService,
         topicService,
         scriptService,
+        contentSeriesRepository,
         videoProjectService,
         videoRenderService,
         mediaGenerationService,
@@ -130,10 +122,8 @@ public class AutomationConfiguration {
   public AutomationRunService automationRunService(
       AutomationConfigRepository configRepository,
       AutomationRunRepository runRepository,
-      AutomationSchedulerService schedulerService,
-      WorkspaceService workspaceService) {
-    return new AutomationRunService(
-        configRepository, runRepository, schedulerService, workspaceService);
+      AutomationSchedulerService schedulerService) {
+    return new AutomationRunService(configRepository, runRepository, schedulerService);
   }
 
   /** Fails automation runs a restarted worker abandoned mid-flight (T061/T064). */

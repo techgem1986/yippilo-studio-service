@@ -7,19 +7,25 @@ import com.yippilo.studio.adapters.social.InstagramPublishingAdapter;
 import com.yippilo.studio.adapters.social.MetaOAuthProvider;
 import com.yippilo.studio.adapters.social.SocialHttpTransport;
 import com.yippilo.studio.adapters.social.YouTubePublishingAdapter;
+import com.yippilo.studio.application.content.ScriptService;
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.media.port.ObjectStoragePort;
 import com.yippilo.studio.application.provider.port.SecretCipher;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.social.MediaDeliveryService;
+import com.yippilo.studio.application.social.MediaRelayService;
 import com.yippilo.studio.application.social.OAuthStateService;
+import com.yippilo.studio.application.social.PublishMetadataService;
+import com.yippilo.studio.application.social.PublishNowService;
 import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.PublishingSchedulerService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.social.SocialAnalyticsService;
 import com.yippilo.studio.application.social.SocialOAuthAppService;
 import com.yippilo.studio.application.social.SocialTokenCipher;
+import com.yippilo.studio.application.social.SocialTokenScopeMigrationService;
 import com.yippilo.studio.application.social.port.EngagementRepository;
 import com.yippilo.studio.application.social.port.MediaDeliveryConfigRepository;
 import com.yippilo.studio.application.social.port.MediaDeliveryPort;
@@ -33,19 +39,22 @@ import com.yippilo.studio.application.social.port.SocialOAuthProvider;
 import com.yippilo.studio.application.social.port.SocialPublishingProvider;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.application.video.port.VideoRenderRepository;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 
 /** Wires social accounts, publishing jobs, media delivery and analytics to adapter ports. */
 @Configuration
 public class SocialConfiguration {
+
+  private static final Logger log = LoggerFactory.getLogger(SocialConfiguration.class);
 
   @Bean
   public SocialHttpTransport socialHttpTransport() {
@@ -91,7 +100,7 @@ public class SocialConfiguration {
       SocialOAuthAppRepository appRepository,
       SocialOAuthCredentialSource environmentCredentials,
       SecretCipher secretCipher,
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       TransactionRunner transactions,
       AuditPort auditPort,
       Clock clock) {
@@ -99,7 +108,7 @@ public class SocialConfiguration {
         appRepository,
         environmentCredentials,
         secretCipher,
-        workspaceService,
+        adminGuard,
         transactions,
         auditPort,
         clock);
@@ -167,14 +176,28 @@ public class SocialConfiguration {
   }
 
   @Bean
+  public MediaRelayService mediaRelayService(SecretCipher secretCipher, Clock clock) {
+    return new MediaRelayService(secretCipher, clock);
+  }
+
+  @Bean
   public MediaDeliveryPort mediaDeliveryPort(
       ObjectStoragePort objectStoragePort,
       SocialHttpTransport transport,
-      SocialProperties properties) {
+      SocialProperties properties,
+      MediaRelayService mediaRelayService) {
+    // The relay serves media from the API's own public origin: an explicit relay base URL wins,
+    // otherwise the OAuth callback base URL is reused (one public exposure of the API then covers
+    // OAuth callbacks and media publishing).
+    String relayBaseUrl =
+        properties.getRelayBaseUrl() == null || properties.getRelayBaseUrl().isBlank()
+            ? properties.getOauthCallbackBaseUrl()
+            : properties.getRelayBaseUrl();
     return new HttpMediaDeliveryAdapter(
         objectStoragePort,
         transport,
-        new HttpMediaDeliveryAdapter.Settings(properties.getRelayBaseUrl()));
+        new HttpMediaDeliveryAdapter.Settings(relayBaseUrl),
+        mediaRelayService);
   }
 
   @Bean
@@ -183,7 +206,6 @@ public class SocialConfiguration {
       OAuthStateService oauthStateService,
       SocialTokenCipher tokenCipher,
       List<SocialOAuthProvider> oauthProviders,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -194,7 +216,6 @@ public class SocialConfiguration {
         oauthStateService,
         tokenCipher,
         oauthProviders,
-        workspaceService,
         auditPort,
         transactions,
         idGenerator,
@@ -206,12 +227,12 @@ public class SocialConfiguration {
   public MediaDeliveryService mediaDeliveryService(
       MediaDeliveryConfigRepository configRepository,
       MediaDeliveryPort mediaDeliveryPort,
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       AuditPort auditPort,
       TransactionRunner transactions,
       Clock clock) {
     return new MediaDeliveryService(
-        configRepository, mediaDeliveryPort, workspaceService, auditPort, transactions, clock);
+        configRepository, mediaDeliveryPort, adminGuard, auditPort, transactions, clock);
   }
 
   @Bean
@@ -225,7 +246,6 @@ public class SocialConfiguration {
       SocialAccountService accountService,
       MediaDeliveryService mediaDeliveryService,
       List<SocialPublishingProvider> publishingProviders,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -240,7 +260,6 @@ public class SocialConfiguration {
         accountService,
         mediaDeliveryService,
         publishingProviders,
-        workspaceService,
         auditPort,
         transactions,
         idGenerator,
@@ -254,7 +273,6 @@ public class SocialConfiguration {
       SocialAccountRepository accountRepository,
       SocialAccountService accountService,
       List<SocialPublishingProvider> publishingProviders,
-      WorkspaceService workspaceService,
       TransactionRunner transactions,
       IdGenerator idGenerator,
       Clock clock) {
@@ -264,7 +282,6 @@ public class SocialConfiguration {
         accountRepository,
         accountService,
         publishingProviders,
-        workspaceService,
         transactions,
         idGenerator,
         clock);
@@ -276,45 +293,49 @@ public class SocialConfiguration {
       SocialAnalyticsService socialAnalyticsService,
       PublishingJobRepository jobRepository,
       SocialAccountRepository accountRepository,
-      WorkspaceService workspaceService,
       Clock clock) {
     return new PublishingSchedulerService(
-        publishingJobService,
-        socialAnalyticsService,
-        jobRepository,
-        accountRepository,
-        workspaceService,
-        clock);
+        publishingJobService, socialAnalyticsService, jobRepository, accountRepository, clock);
   }
 
   /**
    * Bounded scheduler loop for the worker/local role: publishes due jobs, reconciles expired
-   * authorizations and captures engagement snapshots on the configured interval. Not started in the
-   * api role or in tests (tests call the scheduler service directly for deterministic ticks).
+   * authorizations, purges spent OAuth states and captures engagement snapshots on the configured
+   * interval. Not started in the api role or in tests (tests call the scheduler service directly
+   * for deterministic ticks).
    */
   @Bean
   public SmartLifecycle publishingSchedulerLoop(
       PublishingSchedulerService schedulerService,
+      OAuthStateService oauthStateService,
       SocialProperties properties,
       org.springframework.core.env.Environment environment) {
     Logger log = LoggerFactory.getLogger(PublishingSchedulerLoop.class);
     boolean enabled =
         environment.acceptsProfiles(org.springframework.core.env.Profiles.of("worker", "local"));
     return new PublishingSchedulerLoop(
-        enabled ? schedulerService : null, properties.getPublishPollIntervalMs(), log);
+        enabled ? schedulerService : null,
+        oauthStateService,
+        properties.getPublishPollIntervalMs(),
+        log);
   }
 
   /** Simple daemon-thread scheduler loop with graceful stop. */
   static final class PublishingSchedulerLoop implements SmartLifecycle {
     private final PublishingSchedulerService schedulerService;
+    private final OAuthStateService oauthStateService;
     private final long intervalMs;
     private final Logger log;
     private volatile boolean running;
     private volatile Thread thread;
 
     PublishingSchedulerLoop(
-        PublishingSchedulerService schedulerService, long intervalMs, Logger log) {
+        PublishingSchedulerService schedulerService,
+        OAuthStateService oauthStateService,
+        long intervalMs,
+        Logger log) {
       this.schedulerService = schedulerService;
+      this.oauthStateService = oauthStateService;
       this.intervalMs = Math.max(1000L, intervalMs);
       this.log = log;
     }
@@ -339,6 +360,10 @@ public class SocialConfiguration {
                           result.snapshots());
                     }
                     schedulerService.reconcileExpiredAccounts();
+                    int purged = oauthStateService.purgeExpired();
+                    if (purged > 0) {
+                      log.info("Purged {} spent OAuth states", purged);
+                    }
                   } catch (RuntimeException exception) {
                     log.warn("Publishing scheduler tick failed: {}", exception.getMessage());
                   }
@@ -368,5 +393,49 @@ public class SocialConfiguration {
     public boolean isRunning() {
       return running;
     }
+  }
+
+  @Bean
+  public PublishMetadataService publishMetadataService(ScriptService scriptService) {
+    return new PublishMetadataService(scriptService);
+  }
+
+  @Bean
+  public PublishNowService publishNowService(
+      VideoProjectRepository projectRepository,
+      SocialAccountRepository accountRepository,
+      PublishingJobService publishingJobService,
+      PublishMetadataService publishMetadataService,
+      Clock clock) {
+    return new PublishNowService(
+        projectRepository, accountRepository, publishingJobService, publishMetadataService, clock);
+  }
+
+  @Bean
+  public SocialTokenScopeMigrationService socialTokenScopeMigrationService(
+      SocialAccountRepository accountRepository, SocialTokenCipher tokenCipher, Clock clock) {
+    return new SocialTokenScopeMigrationService(accountRepository, tokenCipher, clock);
+  }
+
+  /** Re-encrypts legacy workspace-bound social tokens to the account AAD once at startup (V020). */
+  @Bean
+  @Order(4)
+  public ApplicationRunner socialTokenScopeMigrationRunner(
+      SocialTokenScopeMigrationService migrationService) {
+    return args -> {
+      try {
+        SocialTokenScopeMigrationService.MigrationResult result =
+            migrationService.migrateLegacyScopes();
+        if (result.migrated() > 0 || result.failed() > 0) {
+          log.info(
+              "Re-encrypted {} legacy-scoped social tokens ({} skipped, {} failed)",
+              result.migrated(),
+              result.skipped(),
+              result.failed());
+        }
+      } catch (RuntimeException exception) {
+        log.warn("Legacy social token scope migration skipped: {}", exception.getMessage());
+      }
+    };
   }
 }

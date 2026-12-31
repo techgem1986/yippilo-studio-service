@@ -1,5 +1,6 @@
 package com.yippilo.studio.application.provider;
 
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.provider.ai.CredentialContext;
 import com.yippilo.studio.application.provider.ai.CredentialValidationResult;
 import com.yippilo.studio.application.provider.ai.HealthCheckResult;
@@ -23,7 +24,6 @@ import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.provider.AuthType;
 import com.yippilo.studio.domain.provider.BillingMode;
 import com.yippilo.studio.domain.provider.Capability;
@@ -49,12 +49,12 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Workspace provider registry, credential and model discovery use cases (FR-AI-001..006, FR-AI-014,
+ * User provider registry, credential and model discovery use cases (FR-AI-001..006, FR-AI-014,
  * FR-AI-015, FR-BILL-001/002, FR-WS-004). Providers, their health snapshots and their discovered
- * models belong to exactly one workspace; nothing here reads or mutates another workspace's
- * registry. Registry mutations and credential changes require workspace ADMIN; reads, validation
- * and health probes require an active member. Secrets are encrypted with AAD bound to
- * workspace+provider and only the masked view ever leaves this service.
+ * models belong to exactly one user; nothing here reads or mutates another user's registry.
+ * Registry mutations and credential changes require user ADMIN; reads, validation and health probes
+ * require an active member. Secrets are encrypted with AAD bound to user+provider and only the
+ * masked view ever leaves this service.
  */
 public final class ProviderHubService {
 
@@ -67,7 +67,7 @@ public final class ProviderHubService {
       String authType,
       List<String> capabilities) {}
 
-  /** Command to add a workspace credential. */
+  /** Command to add a user credential. */
   public record AddCredentialCommand(
       UUID providerId,
       String credentialName,
@@ -93,7 +93,7 @@ public final class ProviderHubService {
   private final ProviderAdapterRegistry adapterRegistry;
   private final SecretCipher secretCipher;
   private final EndpointGuard endpointGuard;
-  private final WorkspaceService workspaceService;
+  private final AdminGuard adminGuard;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -110,7 +110,7 @@ public final class ProviderHubService {
       ProviderAdapterRegistry adapterRegistry,
       SecretCipher secretCipher,
       EndpointGuard endpointGuard,
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -125,28 +125,27 @@ public final class ProviderHubService {
     this.adapterRegistry = adapterRegistry;
     this.secretCipher = secretCipher;
     this.endpointGuard = endpointGuard;
-    this.workspaceService = workspaceService;
+    this.adminGuard = adminGuard;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
     this.clock = clock;
   }
 
-  public List<Provider> listProviders(UUID workspaceId) {
-    return providerRepository.findAllForWorkspace(workspaceId);
+  public List<Provider> listProviders(UUID userId) {
+    return providerRepository.findAll();
   }
 
-  /** Resolves a provider inside the workspace; another workspace's provider is a 404. */
-  public Provider getProvider(UUID workspaceId, UUID providerId) {
+  /** Resolves a provider inside the user; another user's provider is a 404. */
+  public Provider getProvider(UUID userId, UUID providerId) {
     return providerRepository
-        .findById(workspaceId, providerId)
+        .findById(providerId)
         .orElseThrow(
             () -> ApplicationException.notFound("PROVIDER_NOT_FOUND", "Provider not found."));
   }
 
-  public Provider registerProvider(
-      UUID actorUserId, UUID workspaceId, RegisterProviderCommand command) {
-    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
+  public Provider registerProvider(UUID actorUserId, UUID userId, RegisterProviderCommand command) {
+    adminGuard.requireAdmin(actorUserId);
     String code = command.providerCode() == null ? "" : command.providerCode().trim();
     ProviderAdapter adapter =
         adapterRegistry
@@ -178,7 +177,6 @@ public final class ProviderHubService {
       provider =
           new Provider(
               idGenerator.nextId(),
-              workspaceId,
               code,
               command.providerName(),
               command.vendor(),
@@ -196,16 +194,15 @@ public final class ProviderHubService {
       throw ApplicationException.validation("INVALID_PROVIDER", exception.getMessage());
     }
     endpointGuard.validateRegistration(toUri(provider.baseUrl()));
-    if (providerRepository.existsByCode(workspaceId, code)) {
+    if (providerRepository.existsByCode(code)) {
       throw ApplicationException.conflict(
           "PROVIDER_CODE_EXISTS", "A provider with code '" + code + "' already exists.");
     }
     transactions.inTransaction(() -> {
       providerRepository.insert(provider);
-      providerRepository.clearRemoval(workspaceId, provider.providerCode());
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "PROVIDER_REGISTERED",
               "provider",
@@ -218,9 +215,9 @@ public final class ProviderHubService {
   }
 
   public Provider updateProvider(
-      UUID actorUserId, UUID workspaceId, UUID providerId, String baseUrl, Boolean enabled) {
-    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    Provider existing = getProvider(workspaceId, providerId);
+      UUID actorUserId, UUID userId, UUID providerId, String baseUrl, Boolean enabled) {
+    adminGuard.requireAdmin(actorUserId);
+    Provider existing = getProvider(userId, providerId);
     Provider updated = existing;
     if (baseUrl != null && !baseUrl.isBlank() && !baseUrl.trim().equals(existing.baseUrl())) {
       try {
@@ -239,7 +236,7 @@ public final class ProviderHubService {
         providerRepository.update(toPersist);
         auditPort.record(
             new AuditEntry(
-                workspaceId,
+                userId,
                 actorUserId,
                 "PROVIDER_UPDATED",
                 "provider",
@@ -253,24 +250,20 @@ public final class ProviderHubService {
   }
 
   /**
-   * Deregisters/deletes a provider from the workspace registry (FR-AI-001, FR-WS-004). The caller
-   * must be a workspace ADMIN. Providers, credentials and models are workspace-owned, so deletion
-   * only touches this workspace: its credentials and discovered models cascade with the provider
-   * row and its task routes are cleared. Other workspaces keep their own registry untouched.
+   * Deregisters/deletes a provider from the user registry (FR-AI-001, FR-WS-004). The caller must
+   * be a user ADMIN. Providers, credentials and models are user-owned, so deletion only touches
+   * this user: its credentials and discovered models cascade with the provider row and its task
+   * routes are cleared. Other users keep their own registry untouched.
    */
-  public void deleteProvider(UUID actorUserId, UUID workspaceId, UUID providerId) {
-    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    Provider provider = getProvider(workspaceId, providerId);
+  public void deleteProvider(UUID actorUserId, UUID userId, UUID providerId) {
+    adminGuard.requireAdmin(actorUserId);
+    Provider provider = getProvider(userId, providerId);
     transactions.inTransaction(() -> {
-      taskMappingRepository.clearForWorkspaceAndProvider(workspaceId, providerId);
-      providerRepository.deleteById(workspaceId, providerId);
-      if (builtInCatalogEntry(provider)) {
-        // Remember the removal so catalog seeding does not recreate it until it is re-registered.
-        providerRepository.recordRemoval(workspaceId, provider.providerCode(), clock.instant());
-      }
+      taskMappingRepository.clearForProvider(providerId);
+      providerRepository.deleteById(providerId);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "PROVIDER_DELETED",
               "provider",
@@ -281,11 +274,11 @@ public final class ProviderHubService {
     });
   }
 
-  public ModelDiscoveryResult discoverModels(UUID actorUserId, UUID workspaceId, UUID providerId) {
-    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    Provider provider = getProvider(workspaceId, providerId);
+  public ModelDiscoveryResult discoverModels(UUID actorUserId, UUID userId, UUID providerId) {
+    adminGuard.requireAdmin(actorUserId);
+    Provider provider = getProvider(userId, providerId);
     ProviderAdapter adapter = requireAdapter(provider);
-    ProviderCredential credential = requireEnabledCredential(workspaceId, providerId);
+    ProviderCredential credential = requireEnabledCredential(userId, providerId);
     CredentialContext context = credentialContext(provider, credential);
     endpointGuard.validateForCall(toUri(provider.baseUrl()));
     ModelDiscovery discovery;
@@ -301,7 +294,6 @@ public final class ProviderHubService {
         candidates.add(
             new ProviderModel(
                 idGenerator.nextId(),
-                workspaceId,
                 providerId,
                 discovered.externalModelId(),
                 discovered.displayName(),
@@ -317,10 +309,10 @@ public final class ProviderHubService {
       }
     }
     transactions.inTransaction(() -> {
-      modelRepository.upsertDiscovered(workspaceId, providerId, candidates);
+      modelRepository.upsertDiscovered(providerId, candidates);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "MODELS_DISCOVERED",
               "provider",
@@ -333,12 +325,12 @@ public final class ProviderHubService {
         providerId,
         discovery.source(),
         discovery.models().size(),
-        modelRepository.listByProvider(workspaceId, providerId));
+        modelRepository.listByProvider(providerId));
   }
 
-  public ProviderHealth checkHealth(UUID actorUserId, UUID workspaceId, UUID providerId) {
-    WorkspaceAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    Provider provider = getProvider(workspaceId, providerId);
+  public ProviderHealth checkHealth(UUID actorUserId, UUID userId, UUID providerId) {
+    adminGuard.requireAdmin(actorUserId);
+    Provider provider = getProvider(userId, providerId);
     Instant now = clock.instant();
     Optional<ProviderAdapter> adapter = adapterRegistry.find(provider.providerCode());
     if (adapter.isEmpty()) {
@@ -351,11 +343,10 @@ public final class ProviderHubService {
       providerRepository.update(updated);
       return new ProviderHealth(providerId, HealthStatus.DOWN, null, now, updated.healthDetail());
     }
-    List<ProviderCredential> credentials =
-        credentialRepository.listByWorkspaceAndProvider(workspaceId, providerId);
+    List<ProviderCredential> credentials = credentialRepository.listByProvider(providerId);
     Optional<ProviderCredential> credential = pickCredential(credentials);
     if (credential.isEmpty()) {
-      String detail = "No enabled credential is configured for this workspace.";
+      String detail = "No enabled credential is configured for this user.";
       providerRepository.update(provider.withHealth(HealthStatus.DOWN, null, now, detail));
       return new ProviderHealth(providerId, HealthStatus.DOWN, null, now, detail);
     }
@@ -367,8 +358,7 @@ public final class ProviderHubService {
       adapter
           .get()
           .fetchBalance(context)
-          .ifPresent(
-              balance -> persistBalance(workspaceId, providerId, credential.get().id(), balance));
+          .ifPresent(balance -> persistBalance(userId, providerId, credential.get().id(), balance));
     } catch (ProviderCallException exception) {
       result =
           HealthCheckResult.of(
@@ -395,14 +385,11 @@ public final class ProviderHubService {
   }
 
   private void persistBalance(
-      UUID workspaceId,
-      UUID providerId,
-      UUID credentialId,
-      HealthCheckResult.ProviderBalance balance) {
+      UUID userId, UUID providerId, UUID credentialId, HealthCheckResult.ProviderBalance balance) {
     ProviderBalanceSnapshot snapshot =
         new ProviderBalanceSnapshot(
             idGenerator.nextId(),
-            workspaceId,
+            userId,
             providerId,
             credentialId,
             balance.balance(),
@@ -412,15 +399,14 @@ public final class ProviderHubService {
     balanceSnapshotRepository.insert(snapshot);
   }
 
-  public List<CredentialView> listCredentials(UUID actorUserId, UUID workspaceId) {
-    WorkspaceAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    return credentialRepository.listByWorkspace(workspaceId).stream().map(this::toView).toList();
+  public List<CredentialView> listCredentials(UUID actorUserId, UUID userId) {
+    adminGuard.requireAdmin(actorUserId);
+    return credentialRepository.listAll().stream().map(this::toView).toList();
   }
 
-  public CredentialView addCredential(
-      UUID actorUserId, UUID workspaceId, AddCredentialCommand command) {
-    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    Provider provider = getProvider(workspaceId, command.providerId());
+  public CredentialView addCredential(UUID actorUserId, UUID userId, AddCredentialCommand command) {
+    adminGuard.requireAdmin(actorUserId);
+    Provider provider = getProvider(userId, command.providerId());
     String name = command.credentialName() == null ? "" : command.credentialName().trim();
     if (name.isEmpty() || name.length() > 120) {
       throw ApplicationException.validation(
@@ -435,16 +421,16 @@ public final class ProviderHubService {
       throw ApplicationException.validation("INVALID_BUDGET", "Monthly budget must be >= 0.");
     }
     boolean duplicate =
-        credentialRepository.listByWorkspaceAndProvider(workspaceId, provider.id()).stream()
+        credentialRepository.listByProvider(provider.id()).stream()
             .anyMatch(credential -> credential.credentialName().equalsIgnoreCase(name));
     if (duplicate) {
       throw ApplicationException.conflict(
           "CREDENTIAL_NAME_EXISTS",
-          "A credential with that name already exists for this provider in the workspace.");
+          "A credential with that name already exists for this provider in the user.");
     }
     SecretCipher.EncryptedSecret encrypted;
     try {
-      encrypted = secretCipher.encrypt(apiKey, associatedData(workspaceId, provider.id()));
+      encrypted = secretCipher.encrypt(apiKey, CredentialAad.platform(provider.id()));
     } catch (SecretCipherUnavailableException exception) {
       throw exception;
     }
@@ -452,7 +438,7 @@ public final class ProviderHubService {
     ProviderCredential credential =
         new ProviderCredential(
             idGenerator.nextId(),
-            workspaceId,
+            null,
             provider.id(),
             name,
             command.billingMode(),
@@ -467,13 +453,9 @@ public final class ProviderHubService {
             now);
     transactions.inTransaction(() -> {
       credentialRepository.insert(credential);
-      if (command.monthlyBudgetUsd() != null) {
-        budgetService.upsertCredentialMonthlyBudget(
-            workspaceId, credential.id(), command.monthlyBudgetUsd(), "USD", actorUserId);
-      }
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "CREDENTIAL_ADDED",
               "provider_credential",
@@ -487,10 +469,10 @@ public final class ProviderHubService {
     return toView(credential);
   }
 
-  public CredentialView validateCredential(UUID actorUserId, UUID workspaceId, UUID credentialId) {
-    WorkspaceAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    ProviderCredential credential = requireCredential(workspaceId, credentialId);
-    Provider provider = getProvider(workspaceId, credential.providerId());
+  public CredentialView validateCredential(UUID actorUserId, UUID userId, UUID credentialId) {
+    adminGuard.requireAdmin(actorUserId);
+    ProviderCredential credential = requireCredential(userId, credentialId);
+    Provider provider = getProvider(userId, credential.providerId());
     ProviderAdapter adapter = requireAdapter(provider);
     CredentialContext context = credentialContext(provider, credential);
     endpointGuard.validateForCall(toUri(provider.baseUrl()));
@@ -508,7 +490,7 @@ public final class ProviderHubService {
       credentialRepository.updateValidation(credentialId, status, now, now);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "CREDENTIAL_VALIDATED",
               "provider_credential",
@@ -518,15 +500,15 @@ public final class ProviderHubService {
     return toView(updated, result.detail());
   }
 
-  public void deleteCredential(UUID actorUserId, UUID workspaceId, UUID credentialId) {
-    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    ProviderCredential credential = requireCredential(workspaceId, credentialId);
+  public void deleteCredential(UUID actorUserId, UUID userId, UUID credentialId) {
+    adminGuard.requireAdmin(actorUserId);
+    ProviderCredential credential = requireCredential(userId, credentialId);
     transactions.inTransaction(() -> {
-      budgetRepository.deleteCredentialBudgets(workspaceId, credentialId);
+      budgetRepository.deleteCredentialBudgets(userId, credentialId);
       credentialRepository.deleteById(credentialId);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "CREDENTIAL_DELETED",
               "provider_credential",
@@ -539,21 +521,21 @@ public final class ProviderHubService {
 
   public CredentialView setCredentialBudget(
       UUID actorUserId,
-      UUID workspaceId,
+      UUID userId,
       UUID credentialId,
       com.yippilo.studio.domain.provider.BudgetScope scope,
       UUID targetId,
       com.yippilo.studio.domain.provider.BudgetPeriod period,
       BigDecimal amount,
       String currency) {
-    WorkspaceAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    ProviderCredential credential = requireCredential(workspaceId, credentialId);
+    adminGuard.requireAdmin(actorUserId);
+    ProviderCredential credential = requireCredential(userId, credentialId);
     com.yippilo.studio.domain.provider.BudgetScope effectiveScope =
         scope == null ? com.yippilo.studio.domain.provider.BudgetScope.CREDENTIAL : scope;
     UUID effectiveTarget =
         switch (effectiveScope) {
           case CREDENTIAL -> targetId == null ? credential.id() : targetId;
-          case WORKSPACE -> targetId == null ? null : workspaceId;
+          case USER -> targetId == null ? null : userId;
           case SERIES -> targetId;
         };
     if (effectiveScope == com.yippilo.studio.domain.provider.BudgetScope.CREDENTIAL
@@ -563,7 +545,7 @@ public final class ProviderHubService {
     }
     budgetService.setBudget(
         actorUserId,
-        workspaceId,
+        userId,
         new BudgetService.BudgetCommand(effectiveScope, effectiveTarget, period, amount, currency));
     return toView(credential);
   }
@@ -573,27 +555,16 @@ public final class ProviderHubService {
   }
 
   private CredentialView toView(ProviderCredential credential, String validationDetail) {
-    BigDecimal monthlyBudget =
-        budgetService
-            .credentialMonthlyBudget(credential.workspaceId(), credential.id())
-            .map(com.yippilo.studio.domain.provider.BudgetLimit::amount)
-            .orElse(BigDecimal.ZERO);
+    BigDecimal monthlyBudget = BigDecimal.ZERO;
     BigDecimal spent = budgetService.credentialSpentThisMonth(credential.id());
     return new CredentialView(credential, monthlyBudget, spent, validationDetail);
   }
 
   /**
    * True for the built-in adapter catalog entries (as opposed to a custom OpenAI-compatible
-   * endpoint registered by a workspace admin). Built-in removals are tombstoned per workspace so
-   * catalog seeding does not recreate them.
+   * endpoint registered by a user admin). Built-in removals are tombstoned per user so catalog
+   * seeding does not recreate them.
    */
-  private boolean builtInCatalogEntry(Provider provider) {
-    return adapterRegistry
-        .find(provider.providerCode())
-        .map(adapter -> !adapter.customEndpoint())
-        .orElse(false);
-  }
-
   private ProviderAdapter requireAdapter(Provider provider) {
     return adapterRegistry
         .find(provider.providerCode())
@@ -603,8 +574,8 @@ public final class ProviderHubService {
                 "No adapter is registered for provider code " + provider.providerCode() + "."));
   }
 
-  private ProviderCredential requireEnabledCredential(UUID workspaceId, UUID providerId) {
-    return pickCredential(credentialRepository.listByWorkspaceAndProvider(workspaceId, providerId))
+  private ProviderCredential requireEnabledCredential(UUID userId, UUID providerId) {
+    return pickCredential(credentialRepository.listByProvider(providerId))
         .orElseThrow(() ->
             ApplicationException.validation(
                 "CREDENTIAL_REQUIRED",
@@ -636,7 +607,7 @@ public final class ProviderHubService {
       return secretCipher.decrypt(
           credential.encryptedSecret(),
           credential.encryptionKeyVersion(),
-          associatedData(credential.workspaceId(), provider.id()));
+          CredentialAad.forCredential(credential, provider.id()));
     } catch (SecretCipherUnavailableException exception) {
       throw exception;
     } catch (RuntimeException exception) {
@@ -648,17 +619,12 @@ public final class ProviderHubService {
     }
   }
 
-  private static String associatedData(UUID workspaceId, UUID providerId) {
-    return workspaceId + "|" + providerId;
-  }
-
-  private ProviderCredential requireCredential(UUID workspaceId, UUID credentialId) {
+  private ProviderCredential requireCredential(UUID userId, UUID credentialId) {
     return credentialRepository
         .findById(credentialId)
-        .filter(credential -> credential.workspaceId().equals(workspaceId))
         .orElseThrow(() ->
             ApplicationException.notFound(
-                "CREDENTIAL_NOT_FOUND", "Credential not found in this workspace."));
+                "CREDENTIAL_NOT_FOUND", "Credential not found in this user."));
   }
 
   private static String validateApiKey(String apiKey) {

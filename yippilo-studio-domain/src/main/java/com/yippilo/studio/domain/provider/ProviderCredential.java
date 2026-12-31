@@ -5,12 +5,14 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Workspace-scoped encrypted provider credential (SRS §6.2 provider_credentials). The plaintext API
- * key never lives in this record: only ciphertext, its key version and the masked view are stored.
+ * Platform encrypted provider credential (SRS §6.2 provider_credentials). The plaintext API key
+ * never lives in this record: only ciphertext, its key version and the masked view are stored.
+ * {@code aadScopeId} carries the legacy workspace id used as associated data before the workspace
+ * removal so existing ciphertext stays decryptable; new credentials leave it null.
  */
 public record ProviderCredential(
     UUID id,
-    UUID workspaceId,
+    UUID aadScopeId,
     UUID providerId,
     String credentialName,
     BillingMode billingMode,
@@ -26,7 +28,6 @@ public record ProviderCredential(
 
   public ProviderCredential {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
     Objects.requireNonNull(providerId, "providerId");
     if (credentialName == null
         || credentialName.isBlank()
@@ -59,7 +60,7 @@ public record ProviderCredential(
       ValidationStatus status, Instant validatedAt, Instant now) {
     return new ProviderCredential(
         id,
-        workspaceId,
+        aadScopeId,
         providerId,
         credentialName,
         billingMode,
@@ -77,7 +78,7 @@ public record ProviderCredential(
   public ProviderCredential withEnabled(boolean newEnabled, Instant now) {
     return new ProviderCredential(
         id,
-        workspaceId,
+        aadScopeId,
         providerId,
         credentialName,
         billingMode,
@@ -87,24 +88,6 @@ public record ProviderCredential(
         validationStatus,
         lastValidatedAt,
         newEnabled,
-        createdBy,
-        createdAt,
-        now);
-  }
-
-  public ProviderCredential reencrypted(byte[] newCiphertext, String newKeyVersion, Instant now) {
-    return new ProviderCredential(
-        id,
-        workspaceId,
-        providerId,
-        credentialName,
-        billingMode,
-        newCiphertext,
-        maskedSecret,
-        newKeyVersion,
-        validationStatus,
-        lastValidatedAt,
-        enabled,
         createdBy,
         createdAt,
         now);

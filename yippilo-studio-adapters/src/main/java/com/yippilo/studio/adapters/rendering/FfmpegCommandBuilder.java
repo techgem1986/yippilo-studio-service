@@ -33,7 +33,8 @@ public final class FfmpegCommandBuilder {
   private static final BigDecimal MIN_TRANSITION_SECONDS = new BigDecimal("0.05");
 
   /**
-   * Total zoom travel of a slow push/zoom across a full scene (18% is clearly visible on a phone).
+   * Zoom travel of a slow push/zoom across a full scene (18% is clearly visible on a phone). A shot
+   * is now held for 2.5–5 seconds, so the same travel reads as steady motion instead of a crawl.
    */
   private static final double ZOOM_RANGE = 0.18;
 
@@ -69,6 +70,11 @@ public final class FfmpegCommandBuilder {
             List.of("-stream_loop", "-1", "-t", fmt(duration), "-i", scene.file().toString()));
       }
       videoInput[i] = inputCount++;
+      if (request.subtitleFile() != null) {
+        // Captions come from one ASS file drawn by libass, so no per-cue PNG inputs exist.
+        subtitleInputs[i] = new int[0];
+        continue;
+      }
       List<MediaRenderer.SubtitleCue> cues = scene.subtitleCues();
       int[] cueInputs = new int[cues.size()];
       for (int cue = 0; cue < cues.size(); cue++) {
@@ -138,25 +144,42 @@ public final class FfmpegCommandBuilder {
       String sceneLabel = "s" + i;
       StringBuilder chain;
       if (scene.visualType() == VisualType.IMAGE) {
-        // Generated stills rarely match the project frame (model output is square or 16:9), so the
-        // whole picture is fitted inside the frame over a blurred copy of itself instead of being
-        // cropped: nobody's face, prop or on-screen text gets sliced off.
-        String backdrop = "bg" + i;
-        String foreground = "fg" + i;
-        String composed = "comp" + i;
-        filters.add("[" + videoInput[i] + ":v]split=2[" + backdrop + "src][" + foreground + "src]");
-        filters.add(
-            "[" + backdrop + "src]" + blurredBackdrop(width, height) + "[" + backdrop + "]");
-        filters.add("[" + foreground + "src]" + fitInside(width, height) + "[" + foreground + "]");
-        filters.add(
-            "["
-                + backdrop
-                + "]["
-                + foreground
-                + "]overlay=(W-w)/2:(H-h)/2:format=auto:shortest=1["
-                + composed
-                + "]");
-        chain = new StringBuilder("[" + composed + "]");
+        String head;
+        List<String> steps = new ArrayList<>();
+        if (scene.coverCrop()) {
+          // A still whose orientation already matches the frame (a portrait image on a 9:16 video)
+          // fills the frame edge to edge: a blurred backdrop copy would leave visible bands.
+          head = "[" + videoInput[i] + ":v]";
+          steps.add(coverCrop(width, height));
+        } else {
+          // Generated stills that do not match the project frame (a square image on a vertical
+          // video) are fitted inside the frame over a blurred copy of themselves instead of being
+          // cropped: nobody's face, prop or on-screen text gets sliced off.
+          String backdrop = "bg" + i;
+          String foreground = "fg" + i;
+          String composed = "comp" + i;
+          filters.add(
+              "[" + videoInput[i] + ":v]split=2[" + backdrop + "src][" + foreground + "src]");
+          filters.add(
+              "[" + backdrop + "src]" + blurredBackdrop(width, height) + "[" + backdrop + "]");
+          filters.add(
+              "[" + foreground + "src]" + fitInside(width, height) + "[" + foreground + "]");
+          filters.add(
+              "["
+                  + backdrop
+                  + "]["
+                  + foreground
+                  + "]overlay=(W-w)/2:(H-h)/2:format=auto:shortest=1["
+                  + composed
+                  + "]");
+          head = "[" + composed + "]";
+        }
+        // Steps are joined with commas: a label directly followed by a comma ("[comp0],scale=…")
+        // makes FFmpeg parse an empty filter name and abort with "No such filter: ''".
+        String upscale = upscaleBeforeMotion(scene.motionEffect(), width, height);
+        if (!upscale.isEmpty()) {
+          steps.add(upscale);
+        }
         if (scene.motionEffect() != MotionEffect.NONE) {
           long frames =
               Math.max(
@@ -165,24 +188,25 @@ public final class FfmpegCommandBuilder {
                       .multiply(BigDecimal.valueOf(fps))
                       .setScale(0, RoundingMode.HALF_UP)
                       .longValue());
-          chain
-              .append("zoompan=")
-              .append(zoomExpression(scene.motionEffect(), frames, width, height, fps))
-              .append(",fps=")
-              .append(fps)
-              .append(",settb=AVTB,trim=duration=")
-              .append(dur)
-              .append(",setpts=PTS-STARTPTS,format=yuv420p,setsar=1");
+          steps.add(
+              "zoompan="
+                  + zoomExpression(scene.motionEffect(), frames, width, height, fps)
+                  + ",fps="
+                  + fps
+                  + ",settb=AVTB,trim=duration="
+                  + dur
+                  + ",setpts=PTS-STARTPTS,format=yuv420p,setsar=1");
         } else {
-          chain
-              .append("fps=")
-              .append(fps)
-              .append(",format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration=")
-              .append(dur)
-              .append(",trim=duration=")
-              .append(dur)
-              .append(",setpts=PTS-STARTPTS,setsar=1");
+          steps.add(
+              "fps="
+                  + fps
+                  + ",format=yuv420p,settb=AVTB,tpad=stop_mode=clone:stop_duration="
+                  + dur
+                  + ",trim=duration="
+                  + dur
+                  + ",setpts=PTS-STARTPTS,setsar=1");
         }
+        chain = new StringBuilder(head).append(String.join(",", steps));
       } else {
         chain =
             new StringBuilder("[" + videoInput[i] + ":v]")
@@ -272,6 +296,13 @@ public final class FfmpegCommandBuilder {
       previousLabel = outLabel;
     }
     String finalVideoLabel = previousLabel;
+    if (request.subtitleFile() != null) {
+      // One ASS file drawn by libass replaces hundreds of PNG overlays: it carries every cue with
+      // the active word highlighted, styled from the chosen caption style.
+      filters.add("[" + previousLabel + "]" + assFilter(request) + "[vsubs]");
+      previousLabel = "vsubs";
+      finalVideoLabel = "vsubs";
+    }
     if (watermarkInput >= 0) {
       filters.add("[" + watermarkInput + ":v]format=rgba[wm]");
       filters.add("[" + previousLabel + "][wm]overlay=0:0:format=auto:shortest=0[vfinal]");
@@ -279,7 +310,14 @@ public final class FfmpegCommandBuilder {
     }
     String audioLabel = null;
     if (narrationInput >= 0 || musicInput >= 0) {
-      filters.addAll(audioFilters(narrationInput, musicInput, totalDuration, loudness, false));
+      filters.addAll(
+          audioFilters(
+              narrationInput,
+              musicInput,
+              totalDuration,
+              loudness,
+              false,
+              request.narrationDelaySeconds()));
       audioLabel = "aout";
     }
     args.addAll(List.of("-filter_complex", String.join(";", filters)));
@@ -368,11 +406,35 @@ public final class FfmpegCommandBuilder {
       args.addAll(List.of("-i", request.narrationFile().toString()));
       narrationInput = inputCount++;
     }
-    List<String> filters = audioFilters(narrationInput, musicInput, totalDuration, null, true);
+    List<String> filters =
+        audioFilters(
+            narrationInput, musicInput, totalDuration, null, true, request.narrationDelaySeconds());
     args.addAll(
         List.of(
             "-filter_complex", String.join(";", filters), "-map", "[ameas]", "-f", "null", "-"));
     return new Plan(List.copyOf(args), totalDuration);
+  }
+
+  /**
+   * Audio-only pass that measures the integrated loudness of an already-rendered file (the publish
+   * quality gate checks the delivered mix really lands at -14 LUFS ±1).
+   */
+  public static List<String> outputLoudnessArguments(Path mediaFile) {
+    return List.of(
+        "-y",
+        "-nostdin",
+        "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "info",
+        "-i",
+        mediaFile.toString(),
+        "-vn",
+        "-af",
+        "loudnorm=" + LOUDNESS_TARGET + ":print_format=json",
+        "-f",
+        "null",
+        "-");
   }
 
   /**
@@ -392,13 +454,40 @@ public final class FfmpegCommandBuilder {
 
   private static final String STEREO_AUDIO =
       "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
-  private static final String MUSIC_GAIN = "0.2";
+  private static final String MUSIC_GAIN = "0.14";
+
+  /**
+   * Sidechain ducking of the music bed under speech. The 1 s release keeps the bed down through the
+   * short pauses between phrases instead of swelling back up inside every gap and crowding the
+   * voice.
+   */
   private static final String SIDECHAIN_DUCK =
-      "sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400";
+      "sidechaincompress=threshold=0.03:ratio=8:attack=20:release=1000";
 
   private static final String COLOUR_CONVERT = "out_color_matrix=bt709:out_range=tv";
 
   /** Scales and cover-crops to the frame (video clips) while converting to limited-range BT.709. */
+  /**
+   * The libass filter arguments for the ASS subtitle file plus the bundled fonts directory. Filter
+   * option values are single-quoted and the quote/backslash characters escaped so a
+   * server-generated path can never break out of its option (no user text reaches this string).
+   */
+  private static String assFilter(MediaRenderer.RenderRequest request) {
+    StringBuilder filter = new StringBuilder("ass=filename='");
+    filter.append(escapeFilterValue(request.subtitleFile().toString())).append('\'');
+    if (request.fontsDir() != null) {
+      filter
+          .append(":fontsdir='")
+          .append(escapeFilterValue(request.fontsDir().toString()))
+          .append('\'');
+    }
+    return filter.toString();
+  }
+
+  private static String escapeFilterValue(String value) {
+    return value.replace("\\", "\\\\").replace("'", "\\'");
+  }
+
   private static String coverCrop(String width, String height) {
     return "scale="
         + width
@@ -410,6 +499,17 @@ public final class FfmpegCommandBuilder {
         + width
         + ":"
         + height;
+  }
+
+  /**
+   * Upscales the frame before {@code zoompan} runs: its integer crop positions on an unscaled
+   * 1080-wide frame cause visible jitter during slow zooms, and the extra headroom removes it.
+   */
+  private static String upscaleBeforeMotion(MotionEffect effect, String width, String height) {
+    if (effect == MotionEffect.NONE) {
+      return "";
+    }
+    return "scale=" + width + "*2:" + height + "*2:flags=lanczos";
   }
 
   /** Blurred, slightly dimmed backdrop of the same still so fitted images never show bars. */
@@ -452,7 +552,8 @@ public final class FfmpegCommandBuilder {
       int musicInput,
       BigDecimal totalDuration,
       LoudnessMeasurement loudness,
-      boolean measurementPass) {
+      boolean measurementPass,
+      BigDecimal narrationDelaySeconds) {
     List<String> filters = new ArrayList<>();
     String duration = fmt(totalDuration);
     boolean hasNarration = narrationInput >= 0;
@@ -463,6 +564,7 @@ public final class FfmpegCommandBuilder {
               + narrationInput
               + ":a]"
               + STEREO_AUDIO
+              + narrationDelay(narrationDelaySeconds)
               + ",atrim=duration="
               + duration
               + ",asetpts=PTS-STARTPTS,apad=whole_dur="
@@ -501,6 +603,23 @@ public final class FfmpegCommandBuilder {
               + ",asetpts=PTS-STARTPTS[aout]");
     }
     return filters;
+  }
+
+  /**
+   * Delays the narration by the branded welcome frame so it still starts with the first scene. The
+   * music bed is not delayed: it plays over the welcome frame. Empty when there is no welcome
+   * frame.
+   */
+  private static String narrationDelay(BigDecimal delaySeconds) {
+    if (delaySeconds == null || delaySeconds.signum() <= 0) {
+      return "";
+    }
+    long millis =
+        delaySeconds
+            .multiply(BigDecimal.valueOf(1000))
+            .setScale(0, RoundingMode.HALF_UP)
+            .longValue();
+    return ",adelay=" + millis + ":all=1";
   }
 
   /** Extra {@code loudnorm} arguments that switch the filter to a linear (transparent) gain. */

@@ -8,10 +8,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.Optional;
-import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
+/** Singleton platform media-delivery configuration (V020 made it platform-wide). */
 @Repository
 public class JdbcMediaDeliveryConfigRepository implements MediaDeliveryConfigRepository {
 
@@ -22,12 +22,11 @@ public class JdbcMediaDeliveryConfigRepository implements MediaDeliveryConfigRep
   }
 
   @Override
-  public Optional<MediaDeliveryConfig> findByWorkspace(UUID workspaceId) {
+  public Optional<MediaDeliveryConfig> find() {
     return jdbc.sql(
-            "SELECT workspace_id, mode, public_base_url, signed_url_ttl_seconds,"
+            "SELECT mode, public_base_url, signed_url_ttl_seconds,"
                 + " reachability_verified_at, updated_at FROM media_delivery_config"
-                + " WHERE workspace_id = ?")
-        .param(workspaceId)
+                + " WHERE singleton = TRUE")
         .query(this::map)
         .optional();
   }
@@ -35,27 +34,26 @@ public class JdbcMediaDeliveryConfigRepository implements MediaDeliveryConfigRep
   @Override
   public MediaDeliveryConfig upsert(MediaDeliveryConfig config) {
     jdbc.sql(
-            "INSERT INTO media_delivery_config (workspace_id, mode, public_base_url,"
-                + " signed_url_ttl_seconds, reachability_verified_at, updated_at) VALUES (?, ?,"
-                + " ?, ?, ?::timestamptz, ?::timestamptz) ON CONFLICT (workspace_id) DO UPDATE"
-                + " SET mode = EXCLUDED.mode, public_base_url = EXCLUDED.public_base_url,"
+            "INSERT INTO media_delivery_config (singleton, mode, public_base_url,"
+                + " signed_url_ttl_seconds, reachability_verified_at, updated_at)"
+                + " VALUES (TRUE, ?, ?, ?, ?::timestamptz, ?::timestamptz)"
+                + " ON CONFLICT (singleton) DO UPDATE SET mode = EXCLUDED.mode,"
+                + " public_base_url = EXCLUDED.public_base_url,"
                 + " signed_url_ttl_seconds = EXCLUDED.signed_url_ttl_seconds,"
                 + " reachability_verified_at = EXCLUDED.reachability_verified_at,"
                 + " updated_at = EXCLUDED.updated_at")
         .params(
-            config.workspaceId(),
             config.mode().name(),
             config.publicBaseUrl(),
             config.signedUrlTtlSeconds(),
             JsonCodec.toDb(config.reachabilityVerifiedAt()),
             JsonCodec.toDb(config.updatedAt()))
         .update();
-    return findByWorkspace(config.workspaceId()).orElseThrow();
+    return find().orElseThrow();
   }
 
   private MediaDeliveryConfig map(ResultSet rs, int rowNum) throws SQLException {
     return new MediaDeliveryConfig(
-        rs.getObject("workspace_id", UUID.class),
         MediaDeliveryMode.valueOf(rs.getString("mode")),
         rs.getString("public_base_url"),
         rs.getInt("signed_url_ttl_seconds"),

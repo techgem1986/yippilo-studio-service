@@ -1,6 +1,5 @@
 package com.yippilo.studio.application.media;
 
-import com.yippilo.studio.domain.media.MediaKind;
 import java.util.UUID;
 
 /** Server-side object key layout; client-supplied file names never become object keys. */
@@ -8,10 +7,10 @@ public final class MediaObjectKeys {
 
   private MediaObjectKeys() {}
 
-  public static String forVersion(UUID workspaceId, UUID assetId, int version, String extension) {
+  public static String forVersion(UUID userId, UUID assetId, int version, String extension) {
     String normalizedExtension = normalizeExtension(extension);
-    return "workspaces/"
-        + workspaceId
+    return "users/"
+        + userId
         + "/media/"
         + assetId
         + "/v"
@@ -61,17 +60,6 @@ public final class MediaObjectKeys {
       case "text/vtt" -> "vtt";
       case "application/x-subrip", "text/srt", "text/plain" -> "srt";
       default -> "bin";
-    };
-  }
-
-  /** Preferred extension for a media kind when the provider did not label the content type. */
-  public static String defaultExtension(MediaKind kind) {
-    return switch (kind) {
-      case IMAGE -> "png";
-      case VIDEO_CLIP -> "mp4";
-      case AUDIO -> "mp3";
-      case MUSIC -> "mp3";
-      case SUBTITLE -> "srt";
     };
   }
 }

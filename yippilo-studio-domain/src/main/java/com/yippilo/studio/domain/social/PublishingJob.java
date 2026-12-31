@@ -12,7 +12,7 @@ import java.util.UUID;
  */
 public record PublishingJob(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     UUID videoProjectId,
     UUID socialAccountId,
     SocialPlatform platform,
@@ -36,7 +36,7 @@ public record PublishingJob(
 
   public PublishingJob {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(videoProjectId, "videoProjectId");
     Objects.requireNonNull(socialAccountId, "socialAccountId");
     Objects.requireNonNull(platform, "platform");
@@ -76,7 +76,7 @@ public record PublishingJob(
   public PublishingJob withSchedule(Instant newScheduledAt, Instant now) {
     return new PublishingJob(
         id,
-        workspaceId,
+        userId,
         videoProjectId,
         socialAccountId,
         platform,
@@ -121,7 +121,7 @@ public record PublishingJob(
       Instant now) {
     return new PublishingJob(
         id,
-        workspaceId,
+        userId,
         videoProjectId,
         socialAccountId,
         platform,

@@ -15,11 +15,12 @@ import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
+/** Platform provider credentials; aad_scope_id keeps legacy workspace-bound ciphertext readable. */
 @Repository
 public class JdbcCredentialRepository implements CredentialRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, provider_id, credential_name, billing_mode, encrypted_secret,"
+      "id, aad_scope_id, provider_id, credential_name, billing_mode, encrypted_secret,"
           + " masked_secret, encryption_key_version, validation_status, last_validated_at, enabled,"
           + " created_by, created_at, updated_at";
 
@@ -30,25 +31,20 @@ public class JdbcCredentialRepository implements CredentialRepository {
   }
 
   @Override
-  public List<ProviderCredential> listByWorkspace(UUID workspaceId) {
-    return jdbc.sql(
-            "SELECT "
-                + COLUMNS
-                + " FROM provider_credentials WHERE workspace_id = ?"
-                + " ORDER BY created_at, id")
-        .param(workspaceId)
+  public List<ProviderCredential> listAll() {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM provider_credentials ORDER BY created_at, id")
         .query(this::map)
         .list();
   }
 
   @Override
-  public List<ProviderCredential> listByWorkspaceAndProvider(UUID workspaceId, UUID providerId) {
+  public List<ProviderCredential> listByProvider(UUID providerId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM provider_credentials WHERE workspace_id = ?"
-                + " AND provider_id = ? ORDER BY created_at, id")
-        .params(workspaceId, providerId)
+                + " FROM provider_credentials WHERE provider_id = ?"
+                + " ORDER BY created_at, id")
+        .param(providerId)
         .query(this::map)
         .list();
   }
@@ -72,14 +68,14 @@ public class JdbcCredentialRepository implements CredentialRepository {
   @Override
   public void insert(ProviderCredential credential) {
     jdbc.sql(
-            "INSERT INTO provider_credentials (id, workspace_id, provider_id, credential_name,"
+            "INSERT INTO provider_credentials (id, aad_scope_id, provider_id, credential_name,"
                 + " billing_mode, encrypted_secret, masked_secret, encryption_key_version,"
                 + " validation_status, last_validated_at, enabled, created_by, created_at,"
-                + " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz, ?, ?::uuid,"
+                + " updated_at) VALUES (?, ?::uuid, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz, ?, ?::uuid,"
                 + " ?::timestamptz, ?::timestamptz)")
         .params(
             credential.id(),
-            credential.workspaceId(),
+            credential.aadScopeId(),
             credential.providerId(),
             credential.credentialName(),
             credential.billingMode().name(),
@@ -133,17 +129,28 @@ public class JdbcCredentialRepository implements CredentialRepository {
   }
 
   @Override
-  public int deleteByWorkspaceAndProvider(UUID workspaceId, UUID providerId) {
-    return jdbc.sql(
-            "DELETE FROM provider_credentials" + " WHERE workspace_id = ? AND provider_id = ?")
-        .params(workspaceId, providerId)
+  public int deleteByProvider(UUID providerId) {
+    return jdbc.sql("DELETE FROM provider_credentials WHERE provider_id = ?")
+        .param(providerId)
         .update();
+  }
+
+  @Override
+  public boolean migrateAadScope(
+      UUID id, byte[] encryptedSecret, String newKeyVersion, Instant now) {
+    return jdbc.sql(
+                "UPDATE provider_credentials SET encrypted_secret = ?, encryption_key_version = ?,"
+                    + " aad_scope_id = NULL, updated_at = ?::timestamptz"
+                    + " WHERE id = ? AND aad_scope_id IS NOT NULL")
+            .params(encryptedSecret, newKeyVersion, JsonCodec.toDb(now), id)
+            .update()
+        > 0;
   }
 
   private ProviderCredential map(ResultSet rs, int rowNum) throws SQLException {
     return new ProviderCredential(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("aad_scope_id", UUID.class),
         rs.getObject("provider_id", UUID.class),
         rs.getString("credential_name"),
         BillingMode.valueOf(rs.getString("billing_mode")),

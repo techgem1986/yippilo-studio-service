@@ -18,7 +18,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcTopicRepository implements TopicRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, series_id, title, angle, score, status, created_at";
+      "id, user_id, series_id, title, angle, score, status, created_at";
 
   private final JdbcClient jdbc;
 
@@ -49,12 +49,12 @@ public class JdbcTopicRepository implements TopicRepository {
     for (Topic topic : topics) {
       int updated =
           jdbc.sql(
-                  "INSERT INTO topics (id, workspace_id, series_id, title, angle, score, status,"
+                  "INSERT INTO topics (id, user_id, series_id, title, angle, score, status,"
                       + " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?::timestamptz)"
                       + " ON CONFLICT DO NOTHING")
               .params(
                   topic.id(),
-                  topic.workspaceId(),
+                  topic.userId(),
                   topic.seriesId(),
                   topic.title(),
                   topic.angle(),
@@ -93,7 +93,7 @@ public class JdbcTopicRepository implements TopicRepository {
   private Topic map(ResultSet rs, int rowNum) throws SQLException {
     return new Topic(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("series_id", UUID.class),
         rs.getString("title"),
         rs.getString("angle"),

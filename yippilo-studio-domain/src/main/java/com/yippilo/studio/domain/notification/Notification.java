@@ -4,10 +4,10 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 
-/** Persisted workspace notification for terminal failures and automation pauses (FR-AUTO-012). */
+/** Persisted user notification for terminal failures and automation pauses (FR-AUTO-012). */
 public record Notification(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     NotificationLevel level,
     String title,
     String body,
@@ -16,7 +16,7 @@ public record Notification(
 
   public Notification {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(level, "level");
     if (title == null || title.isBlank()) {
       throw new IllegalArgumentException("title is required");
@@ -26,9 +26,5 @@ public record Notification(
     }
     body = body == null ? "" : body.trim();
     Objects.requireNonNull(createdAt, "createdAt");
-  }
-
-  public Notification markRead() {
-    return new Notification(id, workspaceId, level, title, body, true, createdAt);
   }
 }

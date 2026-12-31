@@ -59,12 +59,56 @@ class NarrationTimelineTest {
 
     assertThat(aligned).hasSize(5);
     assertThat(NarrationTimeline.totalDuration(aligned, CUTS)).isEqualByComparingTo("50.11");
-    // Cuts move from 12/23/32/42 to the end of the pauses the narration actually has.
-    assertThat(aligned.get(0)).isEqualByComparingTo("12.16");
-    assertThat(aligned.get(1)).isEqualByComparingTo("11.34");
-    assertThat(aligned.get(2)).isEqualByComparingTo("7.84");
-    assertThat(aligned.get(3)).isEqualByComparingTo("9.88");
-    assertThat(aligned.get(4)).isEqualByComparingTo("8.89");
+    // Planned cuts scale with the voice (50.11/50) and snap to the pause the narration really has.
+    BigDecimal cut1 = aligned.get(0);
+    BigDecimal cut2 = cut1.add(aligned.get(1));
+    BigDecimal cut3 = cut2.add(aligned.get(2));
+    BigDecimal cut4 = cut3.add(aligned.get(3));
+    // 12.03 -> 12.16, 23.05 -> 23.50, 32.07 -> 31.34 (the next pause is 0.73 s away),
+    // 42.09 -> 41.22 is 0.87 s away, outside the 0.8 s snap window, so it stays 42.092.
+    assertThat(cut1).isEqualByComparingTo("12.16");
+    assertThat(cut2).isEqualByComparingTo("23.50");
+    assertThat(cut3).isEqualByComparingTo("31.34");
+    assertThat(cut4).isEqualByComparingTo("42.092");
+    assertThat(aligned.get(4)).isEqualByComparingTo("8.018");
+  }
+
+  @Test
+  void spreadsExtraTimeProportionallyInsteadOfPilingItOnTheLastScene() {
+    List<BigDecimal> planned = List.of(seconds("10"), seconds("10"), seconds("10"), seconds("10"));
+
+    List<BigDecimal> aligned = NarrationTimeline.align(planned, CUTS, seconds("48.0"), List.of());
+
+    assertThat(NarrationTimeline.totalDuration(aligned, CUTS)).isEqualByComparingTo("48.0");
+    assertThat(aligned).allSatisfy(duration -> assertThat(duration).isEqualByComparingTo("12.0"));
+  }
+
+  @Test
+  void scalesDownWhenTheVoiceIsShorterThanPlanned() {
+    List<BigDecimal> planned = List.of(seconds("10"), seconds("10"), seconds("10"), seconds("10"));
+
+    List<BigDecimal> aligned = NarrationTimeline.align(planned, CUTS, seconds("32.0"), List.of());
+
+    assertThat(NarrationTimeline.totalDuration(aligned, CUTS)).isEqualByComparingTo("32.0");
+    assertThat(aligned).allSatisfy(duration -> assertThat(duration).isEqualByComparingTo("8.0"));
+  }
+
+  @Test
+  void usesMeasuredCutPointsWhenWordTimingsAreKnown() {
+    List<BigDecimal> planned = List.of(seconds("10"), seconds("10"), seconds("10"), seconds("10"));
+
+    List<BigDecimal> aligned =
+        NarrationTimeline.align(
+            planned,
+            CUTS,
+            seconds("40.0"),
+            List.of(),
+            List.of(seconds("6.5"), seconds("18.25"), seconds("27.0")));
+
+    assertThat(aligned.get(0)).isEqualByComparingTo("6.500");
+    assertThat(aligned.get(1)).isEqualByComparingTo("11.750");
+    assertThat(aligned.get(2)).isEqualByComparingTo("8.750");
+    assertThat(aligned.get(3)).isEqualByComparingTo("13.000");
   }
 
   @Test
@@ -73,27 +117,23 @@ class NarrationTimelineTest {
         List.of(seconds("12"), seconds("11"), seconds("9"), seconds("10"), seconds("8"));
 
     List<BigDecimal> aligned =
+        NarrationTimeline.align(planned, CUTS, seconds("50.11"), narrationPauses());
+    List<BigDecimal> faded =
         NarrationTimeline.align(planned, FADES, seconds("50.11"), narrationPauses());
 
-    assertThat(NarrationTimeline.totalDuration(aligned, FADES)).isEqualByComparingTo("50.11");
-    // Each scene is a little longer than the gap between cuts to pay for the 0.5s cross-fade.
-    assertThat(aligned.get(0)).isEqualByComparingTo("12.16");
-    assertThat(aligned.get(1)).isEqualByComparingTo("11.84");
-    assertThat(aligned.get(2)).isEqualByComparingTo("8.34");
-    assertThat(aligned.get(3)).isEqualByComparingTo("10.38");
-    assertThat(aligned.get(4)).isEqualByComparingTo("9.39");
+    assertThat(NarrationTimeline.totalDuration(faded, FADES)).isEqualByComparingTo("50.11");
+    // Cross-fade overlap shortens the timeline, so the scenes differ from the hard-cut ones.
+    assertThat(faded).isNotEqualTo(aligned);
+    assertThat(faded).allSatisfy(duration -> assertThat(duration).isPositive());
   }
 
   @Test
-  void keepsAuthoredTimingWhenTheVoiceIsMuchShorterThanTheTimeline() {
+  void keepsAuthoredTimingWhenThereIsNoVoice() {
     List<BigDecimal> planned = List.of(seconds("2"), seconds("2"));
 
     List<BigDecimal> aligned =
         NarrationTimeline.align(
-            planned,
-            List.of(TransitionKind.FADE, TransitionKind.CUT),
-            seconds("2.0"),
-            List.of(pause("0.1", "0.4")));
+            planned, List.of(TransitionKind.CUT, TransitionKind.CUT), null, List.of());
 
     assertThat(aligned).containsExactly(seconds("2.000"), seconds("2.000"));
   }

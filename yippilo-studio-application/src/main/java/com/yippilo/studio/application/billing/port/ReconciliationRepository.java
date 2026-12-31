@@ -9,6 +9,6 @@ public interface ReconciliationRepository {
 
   ReconciliationEntry append(ReconciliationEntry entry);
 
-  /** Newest-first reconciliation entries for a workspace. */
-  List<ReconciliationEntry> listByWorkspace(UUID workspaceId, int limit);
+  /** Newest-first reconciliation entries for a user. */
+  List<ReconciliationEntry> listByUser(UUID userId, int limit);
 }

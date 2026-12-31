@@ -13,13 +13,35 @@ public interface SpeechRecognitionProvider {
 
   record TranscriptionSegment(int startMs, int endMs, String text) {}
 
+  /** Word-level timing measured in the described audio (milliseconds from the start). */
+  record WordTiming(String word, int startMs, int endMs) {}
+
   record TranscriptionResult(
       String transcript,
       String language,
       java.util.List<TranscriptionSegment> segments,
       TokenUsage usage,
       String providerRequestId,
-      long latencyMs) {}
+      long latencyMs,
+      java.util.List<WordTiming> words) {
+
+    public TranscriptionResult {
+      segments = segments == null ? java.util.List.of() : java.util.List.copyOf(segments);
+      words = words == null ? java.util.List.of() : java.util.List.copyOf(words);
+    }
+
+    /** Result without word timestamps (providers that do not report them). */
+    public TranscriptionResult(
+        String transcript,
+        String language,
+        java.util.List<TranscriptionSegment> segments,
+        TokenUsage usage,
+        String providerRequestId,
+        long latencyMs) {
+      this(
+          transcript, language, segments, usage, providerRequestId, latencyMs, java.util.List.of());
+    }
+  }
 
   TranscriptionResult transcribe(TranscriptionRequest request);
 }

@@ -6,12 +6,12 @@ import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.application.jobs.port.GenerationJobPublisher;
 import com.yippilo.studio.application.provider.ProviderInvocationService;
 import com.yippilo.studio.application.provider.ProviderInvocationService.TextGenerationCommand;
+import com.yippilo.studio.application.provider.ProviderLimits;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.content.ContentSeries;
 import com.yippilo.studio.domain.content.Topic;
 import com.yippilo.studio.domain.content.TopicStatus;
@@ -41,9 +41,9 @@ public final class TopicService {
   private final ContentSeriesRepository seriesRepository;
   private final PromptTemplateService promptTemplateService;
   private final ProviderInvocationService invocationService;
+  private final ProviderLimits limits;
   private final JobService jobService;
   private final GenerationJobPublisher jobPublisher;
-  private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -54,9 +54,9 @@ public final class TopicService {
       ContentSeriesRepository seriesRepository,
       PromptTemplateService promptTemplateService,
       ProviderInvocationService invocationService,
+      ProviderLimits limits,
       JobService jobService,
       GenerationJobPublisher jobPublisher,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -65,31 +65,31 @@ public final class TopicService {
     this.seriesRepository = seriesRepository;
     this.promptTemplateService = promptTemplateService;
     this.invocationService = invocationService;
+    this.limits = limits;
     this.jobService = jobService;
     this.jobPublisher = jobPublisher;
-    this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
     this.clock = clock;
   }
 
-  public List<Topic> list(UUID actorUserId, UUID workspaceId, UUID seriesId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    requireSeries(workspaceId, seriesId);
+  public List<Topic> list(UUID actorUserId, UUID userId, UUID seriesId) {
+    ContentAccess.requireOwner(userId, actorUserId);
+    requireSeries(userId, seriesId);
     return topicRepository.listBySeries(seriesId);
   }
 
   /** Validates preconditions, persists a QUEUED job, and dispatches it to RabbitMQ. */
   public BackgroundJob enqueueGenerate(
       UUID actorUserId,
-      UUID workspaceId,
+      UUID userId,
       UUID seriesId,
       Integer count,
       String idempotencyKey,
       String requestId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    requireSeries(workspaceId, seriesId);
+    ContentAccess.requireOwner(userId, actorUserId);
+    requireSeries(userId, seriesId);
     int requested = count == null ? DEFAULT_TOPIC_COUNT : count;
     if (requested < 1 || requested > MAX_TOPIC_COUNT) {
       throw ApplicationException.validation(
@@ -98,7 +98,7 @@ public final class TopicService {
     JobService.JobClaim claim =
         jobService.enqueue(
             new JobService.JobStartCommand(
-                workspaceId,
+                userId,
                 actorUserId,
                 "TOPIC_GENERATION",
                 GenerationJobPublisher.TOPIC_QUEUE,
@@ -110,7 +110,7 @@ public final class TopicService {
     try {
       jobPublisher.publishTopic(
           new GenerationJobPublisher.TopicMessage(
-              claim.job().id(), workspaceId, actorUserId, seriesId, requested, requestId));
+              claim.job().id(), userId, actorUserId, seriesId, requested, requestId));
     } catch (RuntimeException exception) {
       jobService.fail(claim.job().id(), "QUEUE_DISPATCH_FAILED");
       throw ApplicationException.serviceUnavailable(
@@ -127,10 +127,10 @@ public final class TopicService {
     }
     BackgroundJob job = claimed.get();
     try {
-      ContentSeries series = requireSeries(message.workspaceId(), message.seriesId());
+      ContentSeries series = requireSeries(message.userId(), message.seriesId());
       runGeneration(
           message.actorUserId(),
-          message.workspaceId(),
+          message.userId(),
           series,
           message.count(),
           job,
@@ -144,13 +144,13 @@ public final class TopicService {
 
   public BackgroundJob generate(
       UUID actorUserId,
-      UUID workspaceId,
+      UUID userId,
       UUID seriesId,
       Integer count,
       String idempotencyKey,
       String requestId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    ContentSeries series = requireSeries(workspaceId, seriesId);
+    ContentAccess.requireOwner(userId, actorUserId);
+    ContentSeries series = requireSeries(userId, seriesId);
     int requested = count == null ? DEFAULT_TOPIC_COUNT : count;
     if (requested < 1 || requested > MAX_TOPIC_COUNT) {
       throw ApplicationException.validation(
@@ -159,7 +159,7 @@ public final class TopicService {
     JobService.JobClaim claim =
         jobService.claim(
             new JobService.JobStartCommand(
-                workspaceId,
+                userId,
                 actorUserId,
                 "TOPIC_GENERATION",
                 GenerationJobPublisher.TOPIC_QUEUE,
@@ -169,7 +169,7 @@ public final class TopicService {
       return claim.job();
     }
     try {
-      return runGeneration(actorUserId, workspaceId, series, requested, claim.job(), requestId);
+      return runGeneration(actorUserId, userId, series, requested, claim.job(), requestId);
     } catch (ApplicationException exception) {
       jobService.fail(claim.job().id(), exception.code());
       throw exception;
@@ -181,13 +181,13 @@ public final class TopicService {
 
   private BackgroundJob runGeneration(
       UUID actorUserId,
-      UUID workspaceId,
+      UUID userId,
       ContentSeries series,
       int requested,
       BackgroundJob job,
       String requestId) {
     jobService.progress(job.id(), 25, "Generating topic ideas");
-    String template = promptTemplateService.resolveContent(workspaceId, BuiltinPrompts.TOPIC_KEY);
+    String template = promptTemplateService.resolveContent(userId, BuiltinPrompts.TOPIC_KEY);
     Map<String, String> values = ContentPromptContext.seriesValues(series);
     values.put("count", String.valueOf(requested));
     String prompt = PromptRenderer.render(template, values);
@@ -195,26 +195,26 @@ public final class TopicService {
     ProviderInvocationService.TextInvocationOutcome outcome =
         invocationService.generateText(
             new TextGenerationCommand(
-                workspaceId,
+                userId,
                 actorUserId,
                 TaskType.TOPIC_IDEATION,
                 builtin.systemPrompt(),
                 prompt,
-                builtin.maxOutputTokens(),
+                limits.clampOutputTokens(builtin.maxOutputTokens()),
                 ContentPromptContext.providerIdempotencyKey(job),
                 series.id(),
                 requestId));
     List<TopicIdeaParser.TopicIdea> ideas = TopicIdeaParser.parseOrThrow(outcome.result().text());
     int inserted =
         transactions.inTransaction(
-            () -> persistTopics(actorUserId, workspaceId, series, requested, ideas, job));
+            () -> persistTopics(actorUserId, userId, series, requested, ideas, job));
     String message = inserted + (inserted == 1 ? " topic generated" : " topics generated");
     return jobService.complete(job.id(), series.id(), message);
   }
 
   private int persistTopics(
       UUID actorUserId,
-      UUID workspaceId,
+      UUID userId,
       ContentSeries series,
       int requested,
       List<TopicIdeaParser.TopicIdea> ideas,
@@ -236,7 +236,7 @@ public final class TopicService {
         candidates.add(
             new Topic(
                 idGenerator.nextId(),
-                workspaceId,
+                userId,
                 series.id(),
                 idea.title(),
                 idea.angle(),
@@ -251,7 +251,7 @@ public final class TopicService {
         candidates.isEmpty() ? List.of() : topicRepository.insertIgnoreDuplicates(candidates);
     auditPort.record(
         new AuditEntry(
-            workspaceId,
+            userId,
             actorUserId,
             "TOPIC_GENERATED",
             "topic",
@@ -263,21 +263,21 @@ public final class TopicService {
     return inserted.size();
   }
 
-  public Topic select(UUID actorUserId, UUID workspaceId, UUID topicId) {
-    ContentAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public Topic select(UUID actorUserId, UUID userId, UUID topicId) {
+    ContentAccess.requireOwner(userId, actorUserId);
     return transactions.inTransaction(() -> {
       Topic topic =
           topicRepository
               .findById(topicId)
-              .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+              .filter(candidate -> candidate.userId().equals(userId))
               .orElseThrow(
                   () -> ApplicationException.notFound("TOPIC_NOT_FOUND", "Topic not found."));
-      requireSeries(workspaceId, topic.seriesId());
+      requireSeries(userId, topic.seriesId());
       topicRepository.clearSelectedInSeries(topic.seriesId(), topic.id());
       topicRepository.updateStatus(topic.id(), TopicStatus.SELECTED);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "TOPIC_SELECTED",
               "topic",
@@ -287,10 +287,10 @@ public final class TopicService {
     });
   }
 
-  private ContentSeries requireSeries(UUID workspaceId, UUID seriesId) {
+  private ContentSeries requireSeries(UUID userId, UUID seriesId) {
     return seriesRepository
         .findById(seriesId)
-        .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+        .filter(candidate -> candidate.userId().equals(userId))
         .orElseThrow(() -> ApplicationException.notFound("SERIES_NOT_FOUND", "Series not found."));
   }
 }

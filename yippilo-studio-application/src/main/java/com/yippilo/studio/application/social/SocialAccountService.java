@@ -12,7 +12,6 @@ import com.yippilo.studio.application.social.port.SocialOAuthProvider;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider.OAuthAccountInfo;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider.OAuthProviderException;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider.OAuthTokenResponse;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.social.AuthorizationStatus;
 import com.yippilo.studio.domain.social.SocialAccount;
 import com.yippilo.studio.domain.social.SocialPlatform;
@@ -56,7 +55,6 @@ public final class SocialAccountService {
   private final OAuthStateService stateService;
   private final SocialTokenCipher tokenCipher;
   private final List<SocialOAuthProvider> oauthProviders;
-  private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -68,7 +66,6 @@ public final class SocialAccountService {
       OAuthStateService stateService,
       SocialTokenCipher tokenCipher,
       List<SocialOAuthProvider> oauthProviders,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -78,7 +75,6 @@ public final class SocialAccountService {
     this.stateService = stateService;
     this.tokenCipher = tokenCipher;
     this.oauthProviders = oauthProviders;
-    this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
@@ -86,16 +82,16 @@ public final class SocialAccountService {
     this.oauthCallbackBaseUrl = trimTrailingSlash(oauthCallbackBaseUrl);
   }
 
-  public List<SocialAccount> list(UUID actorUserId, UUID workspaceId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    reconcileExpiry(workspaceId);
-    return accountRepository.listByWorkspace(workspaceId);
+  public List<SocialAccount> list(UUID actorUserId, UUID userId) {
+    SocialAccess.requireOwner(userId, actorUserId);
+    reconcileExpiry(userId);
+    return accountRepository.listByUser(userId);
   }
 
   /**
    * OAuth readiness for every publish destination, so the connect onboarding can tell a connectable
    * platform from one whose developer app the operator has not configured yet (FR-SOC-001/004/007).
-   * Server capability only: no workspace data and no secrets are returned.
+   * Server capability only: no user data and no secrets are returned.
    */
   public List<PlatformReadiness> platformReadiness() {
     return Arrays.stream(SocialPlatform.values())
@@ -126,11 +122,11 @@ public final class SocialAccountService {
 
   /** Starts an OAuth redirect for a platform (state + PKCE); returns the authorization URL. */
   public OAuthStart startConnect(
-      UUID actorUserId, UUID workspaceId, SocialPlatform platform, String lookup) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, SocialPlatform platform, String lookup) {
+    SocialAccess.requireOwner(userId, actorUserId);
     SocialOAuthProvider provider = providerFor(platform);
     String redirectUri = redirectUri(platform);
-    CreatedState created = stateService.create(workspaceId, actorUserId, platform, redirectUri);
+    CreatedState created = stateService.create(actorUserId, platform, redirectUri);
     if (lookup != null && !lookup.isBlank()) {
       accountRepository.updateOAuthStateLookup(created.state(), lookup.trim());
     }
@@ -176,11 +172,11 @@ public final class SocialAccountService {
     Instant now = clock.instant();
     SocialAccount existing =
         accountRepository
-            .findByExternal(oauthState.workspaceId(), platform, accountInfo.externalAccountId())
+            .findByExternal(oauthState.userId(), platform, accountInfo.externalAccountId())
             .orElse(null);
     UUID accountId = existing == null ? idGenerator.nextId() : existing.id();
     SocialTokenCipher.EncryptedSecret access =
-        tokenCipher.encrypt(oauthState.workspaceId(), accountId, tokens.accessToken());
+        tokenCipher.encrypt(oauthState.userId(), accountId, tokens.accessToken());
     // Refresh tokens are persisted for YouTube (Google offline access) only: Google renews expired
     // access tokens with them, while Meta long-lived tokens are re-acquired by reconnecting.
     SocialTokenCipher.EncryptedSecret refresh =
@@ -188,7 +184,7 @@ public final class SocialAccountService {
                 || tokens.refreshToken() == null
                 || tokens.refreshToken().isBlank()
             ? null
-            : tokenCipher.encrypt(oauthState.workspaceId(), accountId, tokens.refreshToken());
+            : tokenCipher.encrypt(oauthState.userId(), accountId, tokens.refreshToken());
     List<String> scopes =
         tokens.scopes() != null && !tokens.scopes().isEmpty()
             ? tokens.scopes()
@@ -200,7 +196,8 @@ public final class SocialAccountService {
       account =
           new SocialAccount(
               accountId,
-              oauthState.workspaceId(),
+              oauthState.userId(),
+              null,
               platform,
               accountInfo.externalAccountId(),
               accountInfo.accountName(),
@@ -222,7 +219,7 @@ public final class SocialAccountService {
       SocialAccount stored = accountRepository.upsert(account);
       auditPort.record(
           new AuditEntry(
-              oauthState.workspaceId(),
+              oauthState.userId(),
               oauthState.userId(),
               existing == null ? "SOCIAL_ACCOUNT_CONNECTED" : "SOCIAL_ACCOUNT_RECONNECTED",
               "social_account",
@@ -238,9 +235,9 @@ public final class SocialAccountService {
   /**
    * Reconnect an expired/invalidated account: refreshes the token from the stored refresh token.
    */
-  public SocialAccount reconnect(UUID actorUserId, UUID workspaceId, UUID accountId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    SocialAccount account = SocialAccess.requireAccount(accountRepository, workspaceId, accountId);
+  public SocialAccount reconnect(UUID actorUserId, UUID userId, UUID accountId) {
+    SocialAccess.requireOwner(userId, actorUserId);
+    SocialAccount account = SocialAccess.requireAccount(accountRepository, userId, accountId);
     if (account.isConnected(clock.instant())) {
       return account;
     }
@@ -261,9 +258,9 @@ public final class SocialAccountService {
   }
 
   /** Disconnects an account, revokes remote tokens where possible and deletes stored tokens. */
-  public void disconnect(UUID actorUserId, UUID workspaceId, UUID accountId) {
-    SocialAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    SocialAccount account = SocialAccess.requireAccount(accountRepository, workspaceId, accountId);
+  public void disconnect(UUID actorUserId, UUID userId, UUID accountId) {
+    SocialAccess.requireOwner(userId, actorUserId);
+    SocialAccount account = SocialAccess.requireAccount(accountRepository, userId, accountId);
     String token =
         decryptQuietly(account, account.encryptedAccessToken(), account.tokenKeyVersion());
     if (token != null) {
@@ -277,7 +274,7 @@ public final class SocialAccountService {
       accountRepository.deleteById(accountId);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "SOCIAL_ACCOUNT_DISCONNECTED",
               "social_account",
@@ -340,12 +337,12 @@ public final class SocialAccountService {
     }
     Instant now = clock.instant();
     SocialTokenCipher.EncryptedSecret access =
-        tokenCipher.encrypt(account.workspaceId(), account.id(), tokens.accessToken());
+        tokenCipher.encrypt(account.tokenScopeId(), account.id(), tokens.accessToken());
     SocialTokenCipher.EncryptedSecret refresh =
         tokens.refreshToken() == null || tokens.refreshToken().isBlank()
             ? new SocialTokenCipher.EncryptedSecret(
                 account.encryptedRefreshToken(), account.tokenKeyVersion())
-            : tokenCipher.encrypt(account.workspaceId(), account.id(), tokens.refreshToken());
+            : tokenCipher.encrypt(account.tokenScopeId(), account.id(), tokens.refreshToken());
     List<String> scopes =
         tokens.scopes() != null && !tokens.scopes().isEmpty() ? tokens.scopes() : account.scopes();
     SocialAccount updated;
@@ -353,7 +350,8 @@ public final class SocialAccountService {
       updated =
           new SocialAccount(
               account.id(),
-              account.workspaceId(),
+              account.userId(),
+              account.aadScopeId(),
               account.platform(),
               account.externalAccountId(),
               account.accountName(),
@@ -378,7 +376,7 @@ public final class SocialAccountService {
    * Marks CONNECTED accounts whose token expiry has passed as EXPIRED so publishing pauses with a
    * reconnect requirement (FR-SOC-010, T051).
    */
-  public int reconcileExpiry(UUID workspaceId) {
+  public int reconcileExpiry(UUID userId) {
     return accountRepository.markExpired(clock.instant());
   }
 
@@ -436,7 +434,7 @@ public final class SocialAccountService {
       return null;
     }
     try {
-      return tokenCipher.decrypt(account.workspaceId(), account.id(), ciphertext, keyVersion);
+      return tokenCipher.decrypt(account.tokenScopeId(), account.id(), ciphertext, keyVersion);
     } catch (RuntimeException exception) {
       return null;
     }

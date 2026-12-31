@@ -3,7 +3,7 @@ package com.yippilo.studio.application.automation;
 import com.yippilo.studio.application.automation.port.AutomationConfigRepository;
 import com.yippilo.studio.application.automation.port.AutomationRunRepository;
 import com.yippilo.studio.application.shared.ApplicationException;
-import com.yippilo.studio.application.workspace.WorkspaceService;
+import com.yippilo.studio.application.shared.OwnerGuard;
 import com.yippilo.studio.domain.automation.AutomationConfig;
 import com.yippilo.studio.domain.automation.AutomationRun;
 import java.util.List;
@@ -17,35 +17,32 @@ public final class AutomationRunService {
   private final AutomationConfigRepository configRepository;
   private final AutomationRunRepository runRepository;
   private final AutomationSchedulerService schedulerService;
-  private final WorkspaceService workspaceService;
 
   public AutomationRunService(
       AutomationConfigRepository configRepository,
       AutomationRunRepository runRepository,
-      AutomationSchedulerService schedulerService,
-      WorkspaceService workspaceService) {
+      AutomationSchedulerService schedulerService) {
     this.configRepository = configRepository;
     this.runRepository = runRepository;
     this.schedulerService = schedulerService;
-    this.workspaceService = workspaceService;
   }
 
-  /** Newest-first run history for a workspace, optionally narrowed to one series. */
-  public List<AutomationRun> list(UUID actorUserId, UUID workspaceId, UUID seriesId) {
-    workspaceService.get(workspaceId, actorUserId);
-    return runRepository.listByWorkspace(workspaceId, seriesId, MAX_LISTED);
+  /** Newest-first run history for a user, optionally narrowed to one series. */
+  public List<AutomationRun> list(UUID actorUserId, UUID userId, UUID seriesId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
+    return runRepository.listByUser(userId, seriesId, MAX_LISTED);
   }
 
   /**
    * Triggers one run now for a configuration whose automation is enabled and not paused. The same
    * approval, budget and authorization boundaries apply as for a scheduled run.
    */
-  public AutomationRun runNow(UUID actorUserId, UUID workspaceId, UUID configId) {
-    workspaceService.get(workspaceId, actorUserId);
+  public AutomationRun runNow(UUID actorUserId, UUID userId, UUID configId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
     AutomationConfig config =
         configRepository
             .findById(configId)
-            .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+            .filter(candidate -> candidate.userId().equals(userId))
             .orElseThrow(() ->
                 ApplicationException.notFound(
                     "AUTOMATION_CONFIG_NOT_FOUND", "Automation configuration not found."));

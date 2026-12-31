@@ -23,7 +23,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcUsageRepository implements UsageRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, credential_id, provider_id, model_id, task, billing_mode, status,"
+      "id, user_id, credential_id, provider_id, model_id, task, billing_mode, status,"
           + " failure_class, input_tokens, output_tokens, quantity, unit, estimated_cost,"
           + " actual_cost, cost_type, usage_source, currency, idempotency_key, reservation_id,"
           + " request_id, created_at";
@@ -37,7 +37,7 @@ public class JdbcUsageRepository implements UsageRepository {
   @Override
   public void insert(GenerationUsage usage) {
     jdbc.sql(
-            "INSERT INTO generation_usage (id, workspace_id, credential_id, provider_id, model_id,"
+            "INSERT INTO generation_usage (id, user_id, credential_id, provider_id, model_id,"
                 + " task, billing_mode, status, failure_class, input_tokens, output_tokens,"
                 + " quantity, unit, estimated_cost, actual_cost, cost_type, usage_source, currency,"
                 + " idempotency_key, reservation_id, request_id, created_at)"
@@ -45,7 +45,7 @@ public class JdbcUsageRepository implements UsageRepository {
                 + " ?::timestamptz)")
         .params(
             usage.id(),
-            usage.workspaceId(),
+            usage.userId(),
             usage.credentialId(),
             usage.providerId(),
             usage.modelId(),
@@ -90,37 +90,37 @@ public class JdbcUsageRepository implements UsageRepository {
   }
 
   @Override
-  public List<GenerationUsage> listByWorkspace(UUID workspaceId, int offset, int limit) {
+  public List<GenerationUsage> listByUser(UUID userId, int offset, int limit) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM generation_usage WHERE workspace_id = ?"
+                + " FROM generation_usage WHERE user_id = ?"
                 + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
-        .params(workspaceId, limit, offset)
+        .params(userId, limit, offset)
         .query(this::map)
         .list();
   }
 
   @Override
-  public long countByWorkspace(UUID workspaceId) {
-    return jdbc.sql("SELECT count(*) FROM generation_usage WHERE workspace_id = ?")
-        .param(workspaceId)
+  public long countByUser(UUID userId) {
+    return jdbc.sql("SELECT count(*) FROM generation_usage WHERE user_id = ?")
+        .param(userId)
         .query(Long.class)
         .single();
   }
 
   @Override
-  public List<UsageTotals> summarizeByProvider(UUID workspaceId, Instant from, Instant to) {
+  public List<UsageTotals> summarizeByProvider(UUID userId, Instant from, Instant to) {
     return jdbc.sql(
             "SELECT provider_id, COUNT(*) AS requests,"
                 + " COALESCE(SUM(input_tokens), 0) AS input_tokens,"
                 + " COALESCE(SUM(output_tokens), 0) AS output_tokens,"
                 + " COALESCE(SUM(estimated_cost), 0) AS estimated_cost,"
                 + " SUM(actual_cost) AS actual_cost"
-                + " FROM generation_usage WHERE workspace_id = ?"
+                + " FROM generation_usage WHERE user_id = ?"
                 + " AND created_at >= ?::timestamptz AND created_at < ?::timestamptz"
                 + " GROUP BY provider_id ORDER BY provider_id")
-        .params(workspaceId, JsonCodec.toDb(from), JsonCodec.toDb(to))
+        .params(userId, JsonCodec.toDb(from), JsonCodec.toDb(to))
         .query((rs, rowNum) ->
             new UsageTotals(
                 rs.getObject("provider_id", UUID.class),
@@ -136,7 +136,7 @@ public class JdbcUsageRepository implements UsageRepository {
     BigDecimal quantity = rs.getBigDecimal("quantity");
     return new GenerationUsage(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("credential_id", UUID.class),
         rs.getObject("provider_id", UUID.class),
         rs.getObject("model_id", UUID.class),

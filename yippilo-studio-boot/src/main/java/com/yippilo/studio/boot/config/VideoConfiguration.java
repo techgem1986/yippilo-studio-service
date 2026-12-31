@@ -11,15 +11,16 @@ import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.video.TextOverlayRenderer;
+import com.yippilo.studio.application.video.VideoLibraryQueryService;
 import com.yippilo.studio.application.video.VideoProjectService;
 import com.yippilo.studio.application.video.VideoRenderExecutor;
 import com.yippilo.studio.application.video.VideoRenderService;
 import com.yippilo.studio.application.video.port.MediaRenderer;
 import com.yippilo.studio.application.video.port.RenderJobPublisher;
+import com.yippilo.studio.application.video.port.VideoLibraryRepository;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.application.video.port.VideoRenderRepository;
 import com.yippilo.studio.application.video.port.VideoSceneRepository;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.worker.concurrency.ConcurrencyLimiter;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -62,7 +63,6 @@ public class VideoConfiguration {
       ContentSeriesRepository seriesRepository,
       MediaAssetRepository assetRepository,
       ObjectStoragePort objectStoragePort,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -75,7 +75,6 @@ public class VideoConfiguration {
         seriesRepository,
         assetRepository,
         objectStoragePort,
-        workspaceService,
         auditPort,
         transactions,
         idGenerator,
@@ -91,7 +90,6 @@ public class VideoConfiguration {
       MediaAssetRepository assetRepository,
       JobService jobService,
       RenderJobPublisher renderJobPublisher,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -104,7 +102,6 @@ public class VideoConfiguration {
         assetRepository,
         jobService,
         renderJobPublisher,
-        workspaceService,
         auditPort,
         transactions,
         idGenerator,
@@ -164,5 +161,10 @@ public class VideoConfiguration {
         log.warn("Reconciled {} unfinished render attempts after abandoned jobs", reconciled);
       }
     };
+  }
+
+  @Bean
+  public VideoLibraryQueryService videoLibraryQueryService(VideoLibraryRepository repository) {
+    return new VideoLibraryQueryService(repository);
   }
 }

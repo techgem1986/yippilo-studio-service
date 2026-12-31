@@ -15,19 +15,19 @@ final class VideoManifestSupport {
 
   private VideoManifestSupport() {}
 
-  /** Resolves a workspace-scoped asset; assets from another workspace answer 404. */
-  static MediaAsset requireWorkspaceAsset(
-      MediaAssetRepository assetRepository, UUID workspaceId, UUID assetId) {
+  /** Resolves a user-scoped asset; assets from another user answer 404. */
+  static MediaAsset requireUserAsset(
+      MediaAssetRepository assetRepository, UUID userId, UUID assetId) {
     if (assetId == null) {
       throw ApplicationException.validation(
           "SCENE_ASSET_REQUIRED", "Every scene needs an owned visual asset before rendering.");
     }
     return assetRepository
         .findById(assetId)
-        .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+        .filter(candidate -> candidate.userId().equals(userId))
         .orElseThrow(() ->
             ApplicationException.notFound(
-                "MEDIA_ASSET_NOT_FOUND", "Media asset not found in this workspace."));
+                "MEDIA_ASSET_NOT_FOUND", "Media asset not found in this user."));
   }
 
   /** Maps a visual media asset kind to the scene visual type. */
@@ -57,11 +57,11 @@ final class VideoManifestSupport {
 
   static MediaAsset requireTrackAsset(
       MediaAssetRepository assetRepository,
-      UUID workspaceId,
+      UUID userId,
       UUID assetId,
       String field,
       List<MediaKind> allowedKinds) {
-    MediaAsset asset = requireWorkspaceAsset(assetRepository, workspaceId, assetId);
+    MediaAsset asset = requireUserAsset(assetRepository, userId, assetId);
     if (!allowedKinds.contains(asset.kind())) {
       throw ApplicationException.validation(
           "INVALID_AUDIO_TRACK",
@@ -78,14 +78,13 @@ final class VideoManifestSupport {
           "TIMELINE_REQUIRES_SCENE", "Add at least one scene before rendering.");
     }
     for (VideoScene scene : scenes) {
-      MediaAsset asset =
-          requireWorkspaceAsset(assetRepository, project.workspaceId(), scene.assetId());
+      MediaAsset asset = requireUserAsset(assetRepository, project.userId(), scene.assetId());
       requireVisualAsset(asset, scene.visualType());
     }
     if (project.musicTrackId() != null) {
       requireTrackAsset(
           assetRepository,
-          project.workspaceId(),
+          project.userId(),
           project.musicTrackId(),
           "musicTrackId",
           List.of(MediaKind.MUSIC, MediaKind.AUDIO));
@@ -93,7 +92,7 @@ final class VideoManifestSupport {
     if (project.narrationTrackId() != null) {
       requireTrackAsset(
           assetRepository,
-          project.workspaceId(),
+          project.userId(),
           project.narrationTrackId(),
           "narrationTrackId",
           List.of(MediaKind.AUDIO));

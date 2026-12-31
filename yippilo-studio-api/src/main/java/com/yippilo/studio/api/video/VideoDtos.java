@@ -66,7 +66,8 @@ public final class VideoDtos {
       String failedReason,
       Instant startedAt,
       Instant finishedAt,
-      Instant createdAt) {
+      Instant createdAt,
+      java.util.Map<String, Object> qualityReport) {
 
     public static RenderRecordResponse from(VideoRender render) {
       BigDecimal sizeMb =
@@ -95,13 +96,14 @@ public final class VideoDtos {
           render.failedReason(),
           render.startedAt(),
           render.finishedAt(),
-          render.createdAt());
+          render.createdAt(),
+          render.qualityReport());
     }
   }
 
   public record VideoProjectResponse(
       UUID id,
-      UUID workspaceId,
+      UUID userId,
       UUID seriesId,
       UUID scriptId,
       String title,
@@ -115,7 +117,11 @@ public final class VideoDtos {
       UUID musicTrackId,
       UUID narrationTrackId,
       String subtitleStyle,
+      String captionStyle,
       boolean brandWatermark,
+      boolean brandingEnabled,
+      String brandName,
+      UUID brandLogoAssetId,
       Instant createdAt,
       Instant updatedAt) {
 
@@ -123,7 +129,7 @@ public final class VideoDtos {
       VideoProject project = detail.project();
       return new VideoProjectResponse(
           project.id(),
-          project.workspaceId(),
+          project.userId(),
           project.seriesId(),
           project.scriptId(),
           project.title(),
@@ -137,7 +143,11 @@ public final class VideoDtos {
           project.musicTrackId(),
           project.narrationTrackId(),
           project.subtitleStyle().name(),
+          project.captionStyle(),
           project.brandWatermark(),
+          project.branding().enabled(),
+          project.branding().name(),
+          project.branding().logoAssetId(),
           project.createdAt(),
           project.updatedAt());
     }
@@ -151,11 +161,15 @@ public final class VideoDtos {
       String resolution,
       Integer fps,
       String subtitleStyle,
+      String captionStyle,
       Boolean brandWatermark,
       UUID musicTrackId,
       Boolean clearMusicTrack,
       UUID narrationTrackId,
-      Boolean clearNarrationTrack) {}
+      Boolean clearNarrationTrack,
+      Boolean brandingEnabled,
+      @Size(max = 80) String brandName,
+      UUID brandLogoAssetId) {}
 
   public record ManifestSceneRequest(
       UUID id,

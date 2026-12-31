@@ -20,11 +20,11 @@ import org.springframework.stereotype.Repository;
 public class JdbcSocialAccountRepository implements SocialAccountRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, platform, external_account_id, account_name, account_type,"
+      "id, user_id, aad_scope_id, platform, external_account_id, account_name, account_type,"
           + " authorization_status, scopes, encrypted_access_token, encrypted_refresh_token,"
           + " token_key_version, token_expires_at, connected_by, last_error, created_at, updated_at";
   private static final String STATE_COLUMNS =
-      "state, workspace_id, user_id, platform, code_verifier, redirect_uri, account_lookup,"
+      "state, user_id, platform, code_verifier, redirect_uri, account_lookup,"
           + " expires_at, consumed_at, created_at";
 
   private final JdbcClient jdbc;
@@ -37,13 +37,14 @@ public class JdbcSocialAccountRepository implements SocialAccountRepository {
   @Override
   public SocialAccount upsert(SocialAccount account) {
     jdbc.sql(
-            "INSERT INTO social_accounts (id, workspace_id, platform, external_account_id,"
+            "INSERT INTO social_accounts (id, user_id, aad_scope_id, platform, external_account_id,"
                 + " account_name, account_type, authorization_status, scopes,"
                 + " encrypted_access_token, encrypted_refresh_token, token_key_version,"
                 + " token_expires_at, connected_by, last_error, created_at, updated_at) VALUES"
-                + " (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?::timestamptz, ?, ?,"
-                + " ?::timestamptz, ?::timestamptz) ON CONFLICT (workspace_id, platform,"
+                + " (?, ?, ?::uuid, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?::timestamptz, ?, ?,"
+                + " ?::timestamptz, ?::timestamptz) ON CONFLICT (user_id, platform,"
                 + " external_account_id) DO UPDATE SET account_name = EXCLUDED.account_name,"
+                + " aad_scope_id = EXCLUDED.aad_scope_id,"
                 + " account_type = EXCLUDED.account_type,"
                 + " authorization_status = EXCLUDED.authorization_status,"
                 + " scopes = EXCLUDED.scopes,"
@@ -55,7 +56,8 @@ public class JdbcSocialAccountRepository implements SocialAccountRepository {
                 + " updated_at = EXCLUDED.updated_at")
         .params(
             account.id(),
-            account.workspaceId(),
+            account.userId(),
+            account.aadScopeId(),
             account.platform().name(),
             account.externalAccountId(),
             account.accountName(),
@@ -71,7 +73,7 @@ public class JdbcSocialAccountRepository implements SocialAccountRepository {
             JsonCodec.toDb(account.createdAt()),
             JsonCodec.toDb(account.updatedAt()))
         .update();
-    return findByExternal(account.workspaceId(), account.platform(), account.externalAccountId())
+    return findByExternal(account.userId(), account.platform(), account.externalAccountId())
         .orElseThrow(
             () -> new IllegalStateException("Social account upsert did not persist the row."));
   }
@@ -94,24 +96,22 @@ public class JdbcSocialAccountRepository implements SocialAccountRepository {
 
   @Override
   public Optional<SocialAccount> findByExternal(
-      UUID workspaceId, SocialPlatform platform, String externalAccountId) {
+      UUID userId, SocialPlatform platform, String externalAccountId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM social_accounts WHERE workspace_id = ? AND platform = ?"
+                + " FROM social_accounts WHERE user_id = ? AND platform = ?"
                 + " AND external_account_id = ?")
-        .params(workspaceId, platform.name(), externalAccountId)
+        .params(userId, platform.name(), externalAccountId)
         .query(this::map)
         .optional();
   }
 
   @Override
-  public List<SocialAccount> listByWorkspace(UUID workspaceId) {
+  public List<SocialAccount> listByUser(UUID userId) {
     return jdbc.sql(
-            "SELECT "
-                + COLUMNS
-                + " FROM social_accounts WHERE workspace_id = ? ORDER BY created_at, id")
-        .param(workspaceId)
+            "SELECT " + COLUMNS + " FROM social_accounts WHERE user_id = ? ORDER BY created_at, id")
+        .param(userId)
         .query(this::map)
         .list();
   }
@@ -146,12 +146,11 @@ public class JdbcSocialAccountRepository implements SocialAccountRepository {
   @Override
   public void insertOAuthState(OAuthState state) {
     jdbc.sql(
-            "INSERT INTO oauth_states (state, workspace_id, user_id, platform, code_verifier,"
+            "INSERT INTO oauth_states (state, user_id, platform, code_verifier,"
                 + " redirect_uri, account_lookup, expires_at, consumed_at, created_at) VALUES"
-                + " (?, ?, ?, ?, ?, ?, ?, ?::timestamptz, ?::timestamptz, ?::timestamptz)")
+                + " (?, ?, ?, ?, ?, ?, ?::timestamptz, ?::timestamptz, ?::timestamptz)")
         .params(
             state.state(),
-            state.workspaceId(),
             state.userId(),
             state.platform().name(),
             state.codeVerifier(),
@@ -189,10 +188,39 @@ public class JdbcSocialAccountRepository implements SocialAccountRepository {
         .update();
   }
 
+  @Override
+  public List<SocialAccount> listWithLegacyScope() {
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM social_accounts WHERE aad_scope_id IS NOT NULL"
+                + " ORDER BY created_at, id")
+        .query(this::map)
+        .list();
+  }
+
+  @Override
+  public boolean migrateTokenScope(
+      UUID id,
+      byte[] encryptedAccessToken,
+      byte[] encryptedRefreshToken,
+      String keyVersion,
+      Instant now) {
+    return jdbc.sql(
+                "UPDATE social_accounts SET encrypted_access_token = ?, encrypted_refresh_token = ?,"
+                    + " token_key_version = ?, aad_scope_id = NULL, updated_at = ?::timestamptz"
+                    + " WHERE id = ? AND aad_scope_id IS NOT NULL")
+            .params(
+                encryptedAccessToken, encryptedRefreshToken, keyVersion, JsonCodec.toDb(now), id)
+            .update()
+        > 0;
+  }
+
   private SocialAccount map(ResultSet rs, int rowNum) throws SQLException {
     return new SocialAccount(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
+        rs.getObject("aad_scope_id", UUID.class),
         SocialPlatform.valueOf(rs.getString("platform")),
         rs.getString("external_account_id"),
         rs.getString("account_name"),
@@ -212,7 +240,6 @@ public class JdbcSocialAccountRepository implements SocialAccountRepository {
   private OAuthState mapState(ResultSet rs, int rowNum) throws SQLException {
     return new OAuthState(
         rs.getString("state"),
-        rs.getObject("workspace_id", UUID.class),
         rs.getObject("user_id", UUID.class),
         SocialPlatform.valueOf(rs.getString("platform")),
         rs.getString("code_verifier"),

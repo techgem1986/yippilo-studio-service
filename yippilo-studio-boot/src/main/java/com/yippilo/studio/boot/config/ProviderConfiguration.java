@@ -5,7 +5,9 @@ import com.yippilo.studio.application.billing.BillingLedgerService;
 import com.yippilo.studio.application.billing.port.BillingAccountRepository;
 import com.yippilo.studio.application.billing.port.CreditTransactionRepository;
 import com.yippilo.studio.application.billing.port.ReconciliationRepository;
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.provider.BudgetService;
+import com.yippilo.studio.application.provider.CredentialScopeMigrationService;
 import com.yippilo.studio.application.provider.EncryptionRotationService;
 import com.yippilo.studio.application.provider.ModelRoutingService;
 import com.yippilo.studio.application.provider.ProviderAdmissionService;
@@ -30,12 +32,8 @@ import com.yippilo.studio.application.provider.port.UsageRepository;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
-import com.yippilo.studio.application.workspace.WorkspaceService;
-import com.yippilo.studio.application.workspace.port.WorkspaceProvisioner;
-import com.yippilo.studio.application.workspace.port.WorkspaceRepository;
 import java.time.Clock;
 import java.util.List;
-import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationRunner;
@@ -79,7 +77,7 @@ public class ProviderConfiguration {
       BudgetRepository budgetRepository,
       CredentialRepository credentialRepository,
       SpendReservationRepository spendRepository,
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       IdGenerator idGenerator,
       Clock clock,
       TransactionRunner transactions,
@@ -88,7 +86,7 @@ public class ProviderConfiguration {
         budgetRepository,
         credentialRepository,
         spendRepository,
-        workspaceService,
+        adminGuard,
         idGenerator,
         clock,
         transactions,
@@ -107,7 +105,7 @@ public class ProviderConfiguration {
       ProviderAdapterRegistry adapterRegistry,
       SecretCipher secretCipher,
       EndpointGuard endpointGuard,
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -123,7 +121,7 @@ public class ProviderConfiguration {
         adapterRegistry,
         secretCipher,
         endpointGuard,
-        workspaceService,
+        adminGuard,
         auditPort,
         transactions,
         idGenerator,
@@ -137,7 +135,7 @@ public class ProviderConfiguration {
       ProviderRepository providerRepository,
       CredentialRepository credentialRepository,
       ProviderAdapterRegistry providerAdapterRegistry,
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       AuditPort auditPort,
       TransactionRunner transactions,
       Clock clock) {
@@ -147,7 +145,7 @@ public class ProviderConfiguration {
         providerRepository,
         credentialRepository,
         providerAdapterRegistry,
-        workspaceService,
+        adminGuard,
         auditPort,
         transactions,
         clock);
@@ -159,7 +157,6 @@ public class ProviderConfiguration {
       CreditTransactionRepository creditTransactionRepository,
       ReconciliationRepository reconciliationRepository,
       ManagedBillingGateway managedBillingGateway,
-      WorkspaceService workspaceService,
       IdGenerator idGenerator,
       Clock clock) {
     return new BillingLedgerService(
@@ -167,7 +164,6 @@ public class ProviderConfiguration {
         creditTransactionRepository,
         reconciliationRepository,
         managedBillingGateway,
-        workspaceService,
         idGenerator,
         clock);
   }
@@ -224,20 +220,48 @@ public class ProviderConfiguration {
 
   @Bean
   public UsageQueryService usageQueryService(
-      UsageRepository usageRepository, WorkspaceService workspaceService, Clock clock) {
-    return new UsageQueryService(usageRepository, workspaceService, clock);
+      UsageRepository usageRepository, AdminGuard adminGuard, Clock clock) {
+    return new UsageQueryService(usageRepository, adminGuard, clock);
   }
 
   @Bean
   public EncryptionRotationService encryptionRotationService(
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       CredentialRepository credentialRepository,
       SecretCipher secretCipher,
       TransactionRunner transactions,
       AuditPort auditPort,
       Clock clock) {
     return new EncryptionRotationService(
-        workspaceService, credentialRepository, secretCipher, transactions, auditPort, clock);
+        adminGuard, credentialRepository, secretCipher, transactions, auditPort, clock);
+  }
+
+  @Bean
+  public CredentialScopeMigrationService credentialScopeMigrationService(
+      CredentialRepository credentialRepository, SecretCipher secretCipher, Clock clock) {
+    return new CredentialScopeMigrationService(credentialRepository, secretCipher, clock);
+  }
+
+  /** Re-encrypts legacy workspace-bound credentials to the platform AAD once at startup (V020). */
+  @Bean
+  @Order(3)
+  public ApplicationRunner credentialScopeMigrationRunner(
+      CredentialScopeMigrationService migrationService) {
+    return args -> {
+      try {
+        CredentialScopeMigrationService.MigrationResult result =
+            migrationService.migrateLegacyScopes();
+        if (result.migrated() > 0 || result.failed() > 0) {
+          log.info(
+              "Re-encrypted {} legacy-scoped provider credentials ({} skipped, {} failed)",
+              result.migrated(),
+              result.skipped(),
+              result.failed());
+        }
+      } catch (RuntimeException exception) {
+        log.warn("Legacy credential scope migration skipped: {}", exception.getMessage());
+      }
+    };
   }
 
   @Bean
@@ -249,28 +273,17 @@ public class ProviderConfiguration {
     return new ProviderCatalogSeeder(providerRepository, adapterRegistry, idGenerator, clock);
   }
 
-  /** New workspaces get their own copy of the built-in provider catalog (FR-WS-004). */
-  @Bean
-  public WorkspaceProvisioner providerCatalogProvisioner(ProviderCatalogSeeder catalogSeeder) {
-    return catalogSeeder::seedForWorkspace;
-  }
-
   @Bean
   @Order(2)
   public ApplicationRunner providerCatalogBootstrapRunner(
-      ProviderCatalogSeeder catalogSeeder,
-      WorkspaceRepository workspaceRepository,
-      ProviderProperties properties) {
+      ProviderCatalogSeeder catalogSeeder, ProviderProperties properties) {
     return args -> {
       if (!properties.isSeedCatalog()) {
         return;
       }
-      int inserted = 0;
-      for (UUID workspaceId : workspaceRepository.findAllIds()) {
-        inserted += catalogSeeder.seedForWorkspace(workspaceId);
-      }
+      int inserted = catalogSeeder.seedCatalog();
       if (inserted > 0) {
-        log.info("Seeded {} built-in provider catalog entries across workspaces", inserted);
+        log.info("Seeded {} built-in provider catalog entries", inserted);
       }
     };
   }

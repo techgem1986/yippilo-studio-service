@@ -1,7 +1,7 @@
 package com.yippilo.studio.api.notification;
 
-import com.yippilo.studio.api.web.WorkspaceContextResolver;
-import com.yippilo.studio.api.web.WorkspaceContextResolver.WorkspaceContext;
+import com.yippilo.studio.api.web.UserContextResolver;
+import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.notification.NotificationService;
 import com.yippilo.studio.domain.notification.Notification;
 import io.swagger.v3.oas.annotations.Operation;
@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Persisted workspace notifications (FR-AUTO-012). */
+/** Persisted user notifications (FR-AUTO-012). */
 @RestController
 @RequestMapping("/api/v1/notifications")
 @Tag(name = "System")
@@ -40,10 +40,10 @@ public class NotificationController {
   }
 
   private final NotificationService notificationService;
-  private final WorkspaceContextResolver contextResolver;
+  private final UserContextResolver contextResolver;
 
   public NotificationController(
-      NotificationService notificationService, WorkspaceContextResolver contextResolver) {
+      NotificationService notificationService, UserContextResolver contextResolver) {
     this.notificationService = notificationService;
     this.contextResolver = contextResolver;
   }
@@ -54,8 +54,8 @@ public class NotificationController {
       @RequestParam(defaultValue = "false") boolean unreadOnly,
       Authentication authentication,
       HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    return notificationService.list(context.userId(), context.workspaceId(), unreadOnly).stream()
+    UserContext context = contextResolver.resolve(authentication, request);
+    return notificationService.list(context.userId(), context.userId(), unreadOnly).stream()
         .map(NotificationResponse::from)
         .toList();
   }
@@ -64,8 +64,8 @@ public class NotificationController {
   @Operation(summary = "Mark all notifications read")
   public ResponseEntity<Void> markAllRead(
       Authentication authentication, HttpServletRequest request) {
-    WorkspaceContext context = contextResolver.resolve(authentication, request);
-    notificationService.markAllRead(context.userId(), context.workspaceId());
+    UserContext context = contextResolver.resolve(authentication, request);
+    notificationService.markAllRead(context.userId(), context.userId());
     return ResponseEntity.noContent().build();
   }
 }

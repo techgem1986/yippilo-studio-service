@@ -31,14 +31,25 @@ public interface ObjectStoragePort {
   /** Creates a short-lived presigned GET URL for the object. */
   URI presignedGetUrl(String objectKey, Duration ttl);
 
+  /**
+   * Creates a short-lived presigned GET URL signed against the endpoint this service itself talks
+   * to (the internal container/storage address rather than the browser-facing one). Used when the
+   * service downloads the object itself — a social upload that pushes the bytes to the provider —
+   * so no publicly reachable URL is required.
+   */
+  URI presignedInternalGetUrl(String objectKey, Duration ttl);
+
   /** Deletes the object; deleting a missing object is not an error. */
   void delete(String objectKey);
 
   /**
-   * Deletes every object whose key starts with the prefix (workspace/media cleanup). Deleting a
-   * prefix with no objects is not an error. Returns the number of objects removed.
+   * Deletes every object whose key starts with the prefix (user/media cleanup). Deleting a prefix
+   * with no objects is not an error. Returns the number of objects removed.
    */
   int deletePrefix(String prefix);
 
   boolean exists(String objectKey);
+
+  /** Size in bytes of a stored object; throws {@link ObjectStorageException} when it is missing. */
+  long size(String objectKey);
 }

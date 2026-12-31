@@ -3,6 +3,7 @@ package com.yippilo.studio.application.video;
 import com.yippilo.studio.application.content.ScriptService;
 import com.yippilo.studio.application.content.ScriptTextAnalyzer;
 import com.yippilo.studio.application.content.port.ContentSeriesRepository;
+import com.yippilo.studio.application.media.NarrationTimings;
 import com.yippilo.studio.application.media.port.MediaAssetRepository;
 import com.yippilo.studio.application.media.port.ObjectStorageException;
 import com.yippilo.studio.application.media.port.ObjectStoragePort;
@@ -14,12 +15,13 @@ import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.application.video.port.VideoRenderRepository;
 import com.yippilo.studio.application.video.port.VideoSceneRepository;
-import com.yippilo.studio.application.workspace.WorkspaceService;
 import com.yippilo.studio.domain.content.AspectRatio;
+import com.yippilo.studio.domain.content.Branding;
 import com.yippilo.studio.domain.content.ContentSeries;
 import com.yippilo.studio.domain.content.ScriptScene;
 import com.yippilo.studio.domain.media.MediaAsset;
 import com.yippilo.studio.domain.media.MediaKind;
+import com.yippilo.studio.domain.video.CaptionStyleCatalog;
 import com.yippilo.studio.domain.video.MotionEffect;
 import com.yippilo.studio.domain.video.SubtitleStyle;
 import com.yippilo.studio.domain.video.TransitionKind;
@@ -43,7 +45,7 @@ import java.util.UUID;
 /**
  * Video project and timeline manifest use cases (FR-VID-001..010, FR-VID-013..016). The scene
  * manifest is the rendering source of truth; every manifest/settings mutation bumps {@code
- * manifestRevision}, enforces workspace asset ownership, and requires the matching revision for
+ * manifestRevision}, enforces user asset ownership, and requires the matching revision for
  * optimistic concurrency. Project creation is gated on script approval.
  */
 public final class VideoProjectService {
@@ -62,11 +64,16 @@ public final class VideoProjectService {
       String resolution,
       Integer fps,
       String subtitleStyle,
+      /** Named caption style id ({@code ""} resets to the default look; {@code null} keeps it). */
+      String captionStyle,
       Boolean brandWatermark,
       UUID musicTrackId,
       boolean clearMusicTrack,
       UUID narrationTrackId,
-      boolean clearNarrationTrack) {}
+      boolean clearNarrationTrack,
+      Boolean brandingEnabled,
+      String brandName,
+      UUID brandLogoAssetId) {}
 
   /** One scene entry of a full manifest replacement. */
   public record ManifestSceneCommand(
@@ -98,7 +105,6 @@ public final class VideoProjectService {
       String subtitle) {}
 
   private static final BigDecimal DEFAULT_ADDED_SCENE_DURATION = new BigDecimal("6.00");
-  private static final TransitionKind DEFAULT_TRANSITION = TransitionKind.FADE;
 
   private final VideoProjectRepository projectRepository;
   private final VideoSceneRepository sceneRepository;
@@ -107,7 +113,6 @@ public final class VideoProjectService {
   private final ContentSeriesRepository seriesRepository;
   private final MediaAssetRepository assetRepository;
   private final ObjectStoragePort storage;
-  private final WorkspaceService workspaceService;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
@@ -121,7 +126,6 @@ public final class VideoProjectService {
       ContentSeriesRepository seriesRepository,
       MediaAssetRepository assetRepository,
       ObjectStoragePort storage,
-      WorkspaceService workspaceService,
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
@@ -133,32 +137,93 @@ public final class VideoProjectService {
     this.seriesRepository = seriesRepository;
     this.assetRepository = assetRepository;
     this.storage = storage;
-    this.workspaceService = workspaceService;
     this.auditPort = auditPort;
     this.transactions = transactions;
     this.idGenerator = idGenerator;
     this.clock = clock;
   }
 
-  public List<ProjectDetail> list(UUID actorUserId, UUID workspaceId) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    return projectRepository.listByWorkspace(workspaceId).stream().map(this::detail).toList();
+  public List<ProjectDetail> list(UUID actorUserId, UUID userId) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    return projectRepository.listByUser(userId).stream().map(this::detail).toList();
   }
 
-  public ProjectDetail get(UUID actorUserId, UUID workspaceId, UUID projectId) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
-    return detail(VideoAccess.requireProject(projectRepository, workspaceId, projectId));
+  public ProjectDetail get(UUID actorUserId, UUID userId, UUID projectId) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    return detail(VideoAccess.requireProject(projectRepository, userId, projectId));
+  }
+
+  /**
+   * Publish quality gate report for a project manifest (FR-VID-015): caption sync, caption text,
+   * visual pacing, image orientation, image brightness and audio presence. Used by the automation
+   * workflow before it renders (so a failing video stops at {@code VIDEO_APPROVAL}) and stored on
+   * every render attempt by the render executor.
+   */
+  public RenderQualityCheck.Report qualityReport(UUID actorUserId, UUID userId, UUID projectId) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    VideoProject project = VideoAccess.requireProject(projectRepository, userId, projectId);
+    List<VideoScene> scenes = sceneRepository.listByProject(projectId);
+    List<RenderQualityCheck.Scene> gateScenes = new ArrayList<>(scenes.size());
+    for (VideoScene scene : scenes) {
+      Integer imageWidth = null;
+      Integer imageHeight = null;
+      Double meanLuma = null;
+      if (scene.assetId() != null) {
+        MediaAsset asset =
+            assetRepository
+                .findById(scene.assetId())
+                .filter(candidate -> candidate.userId().equals(userId))
+                .orElse(null);
+        if (asset != null) {
+          imageWidth = asset.width();
+          imageHeight = asset.height();
+          Map<String, Object> metadata =
+              assetRepository
+                  .findVersion(asset.id(), asset.currentVersion())
+                  .map(version -> version.metadata())
+                  .orElse(Map.of());
+          Object luma = metadata.get("meanLuma");
+          if (luma instanceof Number number) {
+            meanLuma = number.doubleValue();
+          }
+        }
+      }
+      gateScenes.add(
+          new RenderQualityCheck.Scene(
+              scene.sceneNumber(),
+              scene.durationSeconds(),
+              scene.narration(),
+              scene.subtitle(),
+              imageWidth,
+              imageHeight,
+              meanLuma));
+    }
+    boolean narrationPresent = project.narrationTrackId() != null;
+    boolean timingEstimated = true;
+    String timingIssue = null;
+    if (narrationPresent) {
+      Map<String, Object> narrationMetadata =
+          assetRepository
+              .findById(project.narrationTrackId())
+              .filter(asset -> asset.userId().equals(userId))
+              .flatMap(asset -> assetRepository.findVersion(asset.id(), asset.currentVersion()))
+              .map(version -> version.metadata())
+              .orElse(Map.of());
+      timingEstimated = !RenderQualityCheck.hasWordTimings(narrationMetadata);
+      timingIssue = NarrationTimings.issue(narrationMetadata);
+    }
+    return RenderQualityCheck.evaluate(
+        project.aspectRatio(), gateScenes, narrationPresent, timingEstimated, null, timingIssue);
   }
 
   /** Creates a video project and initial scene manifest from an approved script (FR-VID-001). */
-  public ProjectDetail createFromScript(
-      UUID actorUserId, UUID workspaceId, CreateVideoCommand command) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public ProjectDetail createFromScript(UUID actorUserId, UUID userId, CreateVideoCommand command) {
+    VideoAccess.requireOwner(userId, actorUserId);
     if (command.scriptId() == null) {
       throw ApplicationException.validation("INVALID_SCRIPT", "scriptId is required.");
     }
     ScriptService.ScriptDetail scriptDetail =
-        scriptService.requireApproved(actorUserId, workspaceId, command.scriptId());
+        scriptService.requireApproved(actorUserId, userId, command.scriptId());
     if (scriptDetail.scenes() == null || scriptDetail.scenes().isEmpty()) {
       throw ApplicationException.validation(
           "SCRIPT_HAS_NO_SCENES", "The script produced no scenes to build a video project.");
@@ -167,14 +232,21 @@ public final class VideoProjectService {
         command.title() == null || command.title().isBlank()
             ? scriptDetail.script().title()
             : command.title().trim();
-    AspectRatio aspectRatio =
+    ContentSeries series =
         scriptDetail.script().seriesId() == null
-            ? AspectRatio.PORTRAIT
+            ? null
             : seriesRepository
                 .findById(scriptDetail.script().seriesId())
-                .filter(series -> series.workspaceId().equals(workspaceId))
-                .map(ContentSeries::aspectRatio)
-                .orElse(AspectRatio.PORTRAIT);
+                .filter(candidate -> candidate.userId().equals(userId))
+                .orElse(null);
+    AspectRatio aspectRatio = series == null ? AspectRatio.PORTRAIT : series.aspectRatio();
+    // A project created from a script inherits its series' journey caption style (if any), so the
+    // burn-in look is right even when the project is rendered outside the automation workflow.
+    String captionStyle = series == null ? "" : series.captionStyle();
+    SubtitleStyle subtitleStyle =
+        CaptionStyleCatalog.resolve(captionStyle, SubtitleStyle.CAPTION_BLOCK).wordByWord()
+            ? SubtitleStyle.WORD_BY_WORD
+            : SubtitleStyle.CAPTION_BLOCK;
     Instant now = clock.instant();
     UUID projectId = idGenerator.nextId();
     VideoProject project;
@@ -182,7 +254,7 @@ public final class VideoProjectService {
       project =
           new VideoProject(
               projectId,
-              workspaceId,
+              userId,
               scriptDetail.script().seriesId(),
               scriptDetail.script().id(),
               title,
@@ -193,11 +265,13 @@ public final class VideoProjectService {
               1,
               null,
               null,
-              SubtitleStyle.CAPTION_BLOCK,
+              subtitleStyle,
+              captionStyle,
               false,
               actorUserId,
               now,
-              now);
+              now,
+              series == null ? Branding.NONE : series.branding());
     } catch (IllegalArgumentException exception) {
       throw ApplicationException.validation("INVALID_VIDEO", exception.getMessage());
     }
@@ -214,7 +288,7 @@ public final class VideoProjectService {
       }
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "VIDEO_PROJECT_CREATED",
               "video_project",
@@ -240,7 +314,7 @@ public final class VideoProjectService {
           null,
           duration,
           defaultMotion(sceneNumber),
-          DEFAULT_TRANSITION,
+          defaultTransition(sceneNumber),
           scriptScene.narration(),
           ScriptTextAnalyzer.captionFor(scriptScene.narration()),
           now,
@@ -251,11 +325,22 @@ public final class VideoProjectService {
   }
 
   /**
-   * Alternating slow zoom keeps a still-image scene alive instead of freezing on one frame; scenes
-   * cross-fade into each other rather than snapping. Both are editable per scene in the editor.
+   * Motion cycles through zoom-in, pan, zoom-out and pan-back so consecutive shots never move the
+   * same way; scenes cut hard into each other and only every fourth cut is a short cross-fade as an
+   * accent. Both are editable per scene in the editor.
    */
   private static MotionEffect defaultMotion(int sceneNumber) {
-    return sceneNumber % 2 == 1 ? MotionEffect.SLOW_ZOOM_IN : MotionEffect.SLOW_ZOOM_OUT;
+    return switch ((sceneNumber - 1) % 4) {
+      case 0 -> MotionEffect.SLOW_ZOOM_IN;
+      case 1 -> MotionEffect.PAN_RIGHT;
+      case 2 -> MotionEffect.SLOW_ZOOM_OUT;
+      default -> MotionEffect.PAN_LEFT;
+    };
+  }
+
+  /** Mostly hard cuts, with a cross-fade every fourth scene as an accent transition. */
+  private static TransitionKind defaultTransition(int sceneNumber) {
+    return sceneNumber > 1 && sceneNumber % 4 == 0 ? TransitionKind.FADE : TransitionKind.CUT;
   }
 
   private ProjectDetail detail(VideoProject project) {
@@ -266,11 +351,11 @@ public final class VideoProjectService {
   }
 
   public ProjectDetail updateSettings(
-      UUID actorUserId, UUID workspaceId, UUID projectId, UpdateSettingsCommand command) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, UUID projectId, UpdateSettingsCommand command) {
+    VideoAccess.requireOwner(userId, actorUserId);
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      VideoProject project = requireProjectForUpdate(workspaceId, projectId);
+      VideoProject project = requireProjectForUpdate(userId, projectId);
       String title = project.title();
       if (command.title() != null) {
         if (command.title().isBlank()) {
@@ -291,6 +376,10 @@ public final class VideoProjectService {
           command.subtitleStyle() == null
               ? project.subtitleStyle()
               : parseSubtitleStyle(command.subtitleStyle());
+      String captionStyle =
+          command.captionStyle() == null
+              ? project.captionStyle()
+              : parseCaptionStyle(command.captionStyle());
       boolean watermark =
           command.brandWatermark() == null ? project.brandWatermark() : command.brandWatermark();
       UUID musicTrackId = project.musicTrackId();
@@ -300,7 +389,7 @@ public final class VideoProjectService {
         musicTrackId =
             VideoManifestSupport.requireTrackAsset(
                     assetRepository,
-                    workspaceId,
+                    userId,
                     command.musicTrackId(),
                     "musicTrackId",
                     List.of(MediaKind.MUSIC, MediaKind.AUDIO))
@@ -313,7 +402,7 @@ public final class VideoProjectService {
         narrationTrackId =
             VideoManifestSupport.requireTrackAsset(
                     assetRepository,
-                    workspaceId,
+                    userId,
                     command.narrationTrackId(),
                     "narrationTrackId",
                     List.of(MediaKind.AUDIO))
@@ -321,10 +410,14 @@ public final class VideoProjectService {
       }
       VideoProject updated;
       try {
+        Branding branding =
+            project
+                .branding()
+                .with(command.brandingEnabled(), command.brandName(), command.brandLogoAssetId());
         updated =
             new VideoProject(
                 project.id(),
-                project.workspaceId(),
+                project.userId(),
                 project.seriesId(),
                 project.scriptId(),
                 title,
@@ -336,17 +429,19 @@ public final class VideoProjectService {
                 musicTrackId,
                 narrationTrackId,
                 subtitleStyle,
+                captionStyle,
                 watermark,
                 project.createdBy(),
                 project.createdAt(),
-                now);
+                now,
+                branding);
       } catch (IllegalArgumentException exception) {
         throw ApplicationException.validation("INVALID_VIDEO", exception.getMessage());
       }
       projectRepository.update(updated);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "VIDEO_SETTINGS_UPDATED",
               "video_project",
@@ -362,8 +457,8 @@ public final class VideoProjectService {
 
   /** Replaces the scene manifest under optimistic revision control (rendering source of truth). */
   public ProjectDetail updateManifest(
-      UUID actorUserId, UUID workspaceId, UUID projectId, UpdateManifestCommand command) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, UUID projectId, UpdateManifestCommand command) {
+    VideoAccess.requireOwner(userId, actorUserId);
     if (command.revision() == null) {
       throw ApplicationException.validation(
           "INVALID_MANIFEST_REVISION", "The manifest revision is required.");
@@ -374,7 +469,7 @@ public final class VideoProjectService {
     }
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      VideoProject project = requireProjectForUpdate(workspaceId, projectId);
+      VideoProject project = requireProjectForUpdate(userId, projectId);
       if (command.revision() != project.manifestRevision()) {
         throw ApplicationException.conflict(
             "MANIFEST_REVISION_CONFLICT",
@@ -405,7 +500,7 @@ public final class VideoProjectService {
           throw ApplicationException.notFound(
               "SCENE_NOT_FOUND", "Scene does not belong to this project.");
         }
-        next.add(applyManifestItem(workspaceId, projectId, current, number, item, now));
+        next.add(applyManifestItem(userId, projectId, current, number, item, now));
       }
       for (VideoScene scene : existing) {
         if (!seen.contains(scene.id())) {
@@ -436,7 +531,7 @@ public final class VideoProjectService {
         updated =
             new VideoProject(
                 project.id(),
-                project.workspaceId(),
+                project.userId(),
                 project.seriesId(),
                 project.scriptId(),
                 project.title(),
@@ -448,6 +543,7 @@ public final class VideoProjectService {
                 project.musicTrackId(),
                 project.narrationTrackId(),
                 project.subtitleStyle(),
+                project.captionStyle(),
                 project.brandWatermark(),
                 project.createdBy(),
                 project.createdAt(),
@@ -458,7 +554,7 @@ public final class VideoProjectService {
       projectRepository.update(updated);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "VIDEO_MANIFEST_UPDATED",
               "video_project",
@@ -469,7 +565,7 @@ public final class VideoProjectService {
   }
 
   private VideoScene applyManifestItem(
-      UUID workspaceId,
+      UUID userId,
       UUID projectId,
       VideoScene current,
       int sceneNumber,
@@ -481,7 +577,7 @@ public final class VideoProjectService {
     VisualType visualType = current.visualType();
     if (item.assetId() != null) {
       MediaAsset asset =
-          VideoManifestSupport.requireWorkspaceAsset(assetRepository, workspaceId, item.assetId());
+          VideoManifestSupport.requireUserAsset(assetRepository, userId, item.assetId());
       visualType = VideoManifestSupport.visualTypeFor(asset);
       assetId = asset.id();
     } else if (item.visualType() != null) {
@@ -514,14 +610,13 @@ public final class VideoProjectService {
 
   /** Appends a scene built from an owned IMAGE/VIDEO_CLIP asset (FR-VID-002/010). */
   public ProjectDetail addScene(
-      UUID actorUserId, UUID workspaceId, UUID projectId, AddSceneCommand command) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, UUID projectId, AddSceneCommand command) {
+    VideoAccess.requireOwner(userId, actorUserId);
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      VideoProject project = requireProjectForUpdate(workspaceId, projectId);
+      VideoProject project = requireProjectForUpdate(userId, projectId);
       MediaAsset asset =
-          VideoManifestSupport.requireWorkspaceAsset(
-              assetRepository, workspaceId, command.assetId());
+          VideoManifestSupport.requireUserAsset(assetRepository, userId, command.assetId());
       VisualType visualType = VideoManifestSupport.visualTypeFor(asset);
       BigDecimal duration =
           command.durationSeconds() == null
@@ -539,7 +634,7 @@ public final class VideoProjectService {
                 asset.id(),
                 duration,
                 defaultMotion(sceneNumber),
-                DEFAULT_TRANSITION,
+                defaultTransition(sceneNumber),
                 "",
                 command.subtitle() == null ? "" : command.subtitle(),
                 now,
@@ -552,7 +647,7 @@ public final class VideoProjectService {
       projectRepository.update(updated);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "VIDEO_SCENE_ADDED",
               "video_scene",
@@ -567,15 +662,11 @@ public final class VideoProjectService {
 
   /** Edits a single scene: duration, asset replacement, motion, transition, narration, subtitle. */
   public ProjectDetail updateScene(
-      UUID actorUserId,
-      UUID workspaceId,
-      UUID projectId,
-      UUID sceneId,
-      UpdateSceneCommand command) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, UUID projectId, UUID sceneId, UpdateSceneCommand command) {
+    VideoAccess.requireOwner(userId, actorUserId);
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      VideoProject project = requireProjectForUpdate(workspaceId, projectId);
+      VideoProject project = requireProjectForUpdate(userId, projectId);
       VideoScene current = requireScene(projectId, sceneId);
       BigDecimal duration =
           command.durationSeconds() == null ? current.durationSeconds() : command.durationSeconds();
@@ -583,8 +674,7 @@ public final class VideoProjectService {
       VisualType visualType = current.visualType();
       if (command.assetId() != null) {
         MediaAsset asset =
-            VideoManifestSupport.requireWorkspaceAsset(
-                assetRepository, workspaceId, command.assetId());
+            VideoManifestSupport.requireUserAsset(assetRepository, userId, command.assetId());
         visualType = VideoManifestSupport.visualTypeFor(asset);
         assetId = asset.id();
       }
@@ -622,7 +712,7 @@ public final class VideoProjectService {
       projectRepository.update(updated);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "VIDEO_SCENE_UPDATED",
               "video_scene",
@@ -638,12 +728,11 @@ public final class VideoProjectService {
   /**
    * Removes a scene; a timeline always keeps at least one scene, remaining scenes are renumbered.
    */
-  public ProjectDetail removeScene(
-      UUID actorUserId, UUID workspaceId, UUID projectId, UUID sceneId) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
+  public ProjectDetail removeScene(UUID actorUserId, UUID userId, UUID projectId, UUID sceneId) {
+    VideoAccess.requireOwner(userId, actorUserId);
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      VideoProject project = requireProjectForUpdate(workspaceId, projectId);
+      VideoProject project = requireProjectForUpdate(userId, projectId);
       List<VideoScene> scenes = sceneRepository.listByProject(projectId);
       VideoScene target = requireScene(projectId, sceneId);
       if (scenes.size() <= 1) {
@@ -665,7 +754,7 @@ public final class VideoProjectService {
       projectRepository.update(updated);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "VIDEO_SCENE_REMOVED",
               "video_scene",
@@ -680,11 +769,11 @@ public final class VideoProjectService {
 
   /** Reorders the manifest; {@code sceneIds} must be an exact permutation of the current scenes. */
   public ProjectDetail reorderScenes(
-      UUID actorUserId, UUID workspaceId, UUID projectId, List<UUID> sceneIds) {
-    VideoAccess.requireMember(workspaceService, workspaceId, actorUserId);
+      UUID actorUserId, UUID userId, UUID projectId, List<UUID> sceneIds) {
+    VideoAccess.requireOwner(userId, actorUserId);
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
-      VideoProject project = requireProjectForUpdate(workspaceId, projectId);
+      VideoProject project = requireProjectForUpdate(userId, projectId);
       List<VideoScene> scenes = sceneRepository.listByProject(projectId);
       List<UUID> requested = sceneIds == null ? List.of() : sceneIds;
       Set<UUID> existingIds = new HashSet<>();
@@ -716,7 +805,7 @@ public final class VideoProjectService {
       projectRepository.update(updated);
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "VIDEO_SCENES_REORDERED",
               "video_project",
@@ -727,9 +816,9 @@ public final class VideoProjectService {
   }
 
   /** Deletes a video project (ADMIN) and its stored render outputs/thumbnails. */
-  public void deleteProject(UUID actorUserId, UUID workspaceId, UUID projectId) {
-    VideoAccess.requireAdmin(workspaceService, workspaceId, actorUserId);
-    VideoProject project = VideoAccess.requireProject(projectRepository, workspaceId, projectId);
+  public void deleteProject(UUID actorUserId, UUID userId, UUID projectId) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    VideoProject project = VideoAccess.requireProject(projectRepository, userId, projectId);
     List<VideoRender> renders = renderRepository.listByProject(project.id());
     for (VideoRender render : renders) {
       deleteObject(render.outputObjectKey());
@@ -739,7 +828,7 @@ public final class VideoProjectService {
       projectRepository.deleteById(project.id());
       auditPort.record(
           new AuditEntry(
-              workspaceId,
+              userId,
               actorUserId,
               "VIDEO_PROJECT_DELETED",
               "video_project",
@@ -761,10 +850,10 @@ public final class VideoProjectService {
     }
   }
 
-  private VideoProject requireProjectForUpdate(UUID workspaceId, UUID projectId) {
+  private VideoProject requireProjectForUpdate(UUID userId, UUID projectId) {
     return projectRepository
         .findByIdForUpdate(projectId)
-        .filter(candidate -> candidate.workspaceId().equals(workspaceId))
+        .filter(candidate -> candidate.userId().equals(userId))
         .orElseThrow(() ->
             ApplicationException.notFound("VIDEO_PROJECT_NOT_FOUND", "Video project not found."));
   }
@@ -808,6 +897,20 @@ public final class VideoProjectService {
         .orElseThrow(() ->
             ApplicationException.validation(
                 "INVALID_SUBTITLE_STYLE", "subtitleStyle must be CAPTION_BLOCK or WORD_BY_WORD."));
+  }
+
+  /**
+   * Blank clears the named caption style (back to the subtitle-style look); otherwise a known id.
+   */
+  private static String parseCaptionStyle(String value) {
+    if (value == null || value.isBlank()) {
+      return "";
+    }
+    return CaptionStyleCatalog.find(value)
+        .map(CaptionStyleCatalog.CaptionStyleSpec::id)
+        .orElseThrow(() ->
+            ApplicationException.validation(
+                "INVALID_CAPTION_STYLE", "captionStyle is not a known caption style."));
   }
 
   private static MotionEffect parseMotion(String value) {

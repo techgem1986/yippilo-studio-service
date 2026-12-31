@@ -16,7 +16,7 @@ public final class PublishingDtos {
 
   public record PublishingJobResponse(
       UUID id,
-      UUID workspaceId,
+      UUID userId,
       UUID videoProjectId,
       UUID socialAccountId,
       String platform,
@@ -36,7 +36,7 @@ public final class PublishingDtos {
     public static PublishingJobResponse from(PublishingJob job) {
       return new PublishingJobResponse(
           job.id(),
-          job.workspaceId(),
+          job.userId(),
           job.videoProjectId(),
           job.socialAccountId(),
           job.platform().name(),

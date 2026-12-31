@@ -10,8 +10,8 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * Usage report export (FR-BILL-010): CSV or JSON of the workspace usage records. Costs keep their
- * {@code costType} so an export never presents an estimate as a provider-reported actual cost.
+ * Usage report export (FR-BILL-010): CSV or JSON of the user usage records. Costs keep their {@code
+ * costType} so an export never presents an estimate as a provider-reported actual cost.
  */
 public final class UsageExportService {
 
@@ -30,25 +30,25 @@ public final class UsageExportService {
     this.usageQueryService = usageQueryService;
   }
 
-  public ExportFile export(UUID actorUserId, UUID workspaceId, String format) {
+  public ExportFile export(UUID actorUserId, UUID userId, String format) {
     String normalized =
         format == null || format.isBlank() ? "csv" : format.trim().toLowerCase(Locale.ROOT);
     if (!normalized.equals("csv") && !normalized.equals("json")) {
       throw ApplicationException.validation("INVALID_EXPORT_FORMAT", "format must be csv or json.");
     }
-    List<GenerationUsage> rows = collect(actorUserId, workspaceId);
+    List<GenerationUsage> rows = collect(actorUserId, userId);
     boolean json = normalized.equals("json");
     return new ExportFile(
-        "usage-" + workspaceId + (json ? ".json" : ".csv"),
+        "usage-" + userId + (json ? ".json" : ".csv"),
         json ? "application/json" : "text/csv",
         (json ? toJson(rows) : toCsv(rows)).getBytes(StandardCharsets.UTF_8));
   }
 
-  private List<GenerationUsage> collect(UUID actorUserId, UUID workspaceId) {
+  private List<GenerationUsage> collect(UUID actorUserId, UUID userId) {
     List<GenerationUsage> rows = new ArrayList<>();
     int page = 0;
     while (rows.size() < MAX_ROWS) {
-      var result = usageQueryService.usage(actorUserId, workspaceId, page, PAGE_SIZE);
+      var result = usageQueryService.usage(actorUserId, userId, page, PAGE_SIZE);
       rows.addAll(result.items());
       if (result.items().size() < PAGE_SIZE) {
         break;

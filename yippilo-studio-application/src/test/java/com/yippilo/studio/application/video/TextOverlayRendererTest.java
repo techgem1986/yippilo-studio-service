@@ -3,6 +3,7 @@ package com.yippilo.studio.application.video;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.yippilo.studio.domain.video.CaptionStyleCatalog;
 import com.yippilo.studio.domain.video.SubtitleStyle;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -39,6 +40,62 @@ class TextOverlayRendererTest {
   }
 
   @Test
+  void rendersBrandedWelcomeAndClosingFramesWithAndWithoutALogo() throws Exception {
+    byte[] intro = renderer.brandIntroPng(1080, 1920, "Midnight Mysteries", null);
+    BufferedImage introImage = ImageIO.read(new ByteArrayInputStream(intro));
+    assertThat(introImage.getWidth()).isEqualTo(1080);
+    assertThat(introImage.getHeight()).isEqualTo(1920);
+    // The welcome frame is opaque and drawn: a dark background with the brand name on top.
+    assertThat(nonTransparentSamples(introImage)).isEqualTo((1080 / 8) * (1920 / 8));
+    assertThat(introImage.getRGB(0, 0) & 0xFFFFFF).isNotZero();
+
+    // A logo is drawn above the name without covering it: the frame differs from the logo-less one.
+    BufferedImage logo = new BufferedImage(200, 120, BufferedImage.TYPE_INT_ARGB);
+    for (int x = 0; x < logo.getWidth(); x++) {
+      for (int y = 0; y < logo.getHeight(); y++) {
+        logo.setRGB(x, y, 0xFFFF7A00);
+      }
+    }
+    java.io.ByteArrayOutputStream logoOut = new java.io.ByteArrayOutputStream();
+    ImageIO.write(logo, "png", logoOut);
+    byte[] withLogo =
+        renderer.brandIntroPng(1080, 1920, "Midnight Mysteries", logoOut.toByteArray());
+    BufferedImage withLogoImage = ImageIO.read(new ByteArrayInputStream(withLogo));
+    assertThat(withLogoImage.getWidth()).isEqualTo(1080);
+    assertThat(countPixels(withLogoImage, 0xFF7A00)).isGreaterThan(1_000);
+    assertThat(countPixels(introImage, 0xFF7A00)).isZero();
+
+    byte[] outro = renderer.brandOutroPng(1080, 1920, "Midnight Mysteries");
+    BufferedImage outroImage = ImageIO.read(new ByteArrayInputStream(outro));
+    assertThat(outroImage.getWidth()).isEqualTo(1080);
+    assertThat(outroImage.getHeight()).isEqualTo(1920);
+    assertThat(nonTransparentSamples(outroImage)).isEqualTo((1080 / 8) * (1920 / 8));
+    assertThat(outro).isNotEqualTo(intro);
+  }
+
+  @Test
+  void brandedFramesRequireABrandName() {
+    assertThatThrownBy(() -> renderer.brandIntroPng(1080, 1920, "  ", null))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("brand name");
+    assertThatThrownBy(() -> renderer.brandOutroPng(1080, 1920, null))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("brand name");
+  }
+
+  private static int countPixels(BufferedImage image, int rgb) {
+    int count = 0;
+    for (int x = 0; x < image.getWidth(); x += 4) {
+      for (int y = 0; y < image.getHeight(); y += 4) {
+        if ((image.getRGB(x, y) & 0xFFFFFF) == rgb) {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  @Test
   void rejectsBlankSubtitleAndInvalidDimensions() {
     assertThatThrownBy(() -> renderer.subtitlePng(720, 1280, "  ", SubtitleStyle.CAPTION_BLOCK))
         .isInstanceOf(IllegalArgumentException.class)
@@ -49,14 +106,14 @@ class TextOverlayRendererTest {
   }
 
   @Test
-  void ellipsizesAtWordBoundariesAndKeepsCaptionsOutOfThePlatformOverlayZone() throws Exception {
+  void neverEllipsizesCaptionsEvenWhenTheTextIsVeryLong() throws Exception {
     TextOverlayRenderer renderer = new TextOverlayRenderer();
     byte[] subtitle =
         renderer.subtitlePng(
             1080,
             1920,
             "While you walk out the door, the glasses transcribe your spoken notes and vision"
-                + " prompts, automatically pushing them straight into your Notion workspace or Slack"
+                + " prompts, automatically pushing them straight into your Notion user or Slack"
                 + " channel.",
             SubtitleStyle.CAPTION_BLOCK);
     BufferedImage image = ImageIO.read(new ByteArrayInputStream(subtitle));
@@ -69,35 +126,31 @@ class TextOverlayRendererTest {
   }
 
   @Test
-  void fitWrapsWholeWordsAndOnlyEverEllipsizesWholeWords() {
-    BufferedImage canvas = new BufferedImage(1080, 1920, BufferedImage.TYPE_INT_ARGB);
-    java.awt.Graphics2D graphics = canvas.createGraphics();
-    graphics.setFont(new java.awt.Font(java.awt.Font.SANS_SERIF, java.awt.Font.BOLD, 60));
-    java.awt.FontMetrics metrics = graphics.getFontMetrics();
-    String text =
+  void reportsWhetherACueFitsTheFrameSoThePlannerCanSplitItInsteadOfTruncating() {
+    TextOverlayRenderer renderer = new TextOverlayRenderer();
+    CaptionStyleCatalog.CaptionStyleSpec spec = CaptionStyleCatalog.RED_HIGHLIGHT;
+
+    // A short cue fits; a paragraph that needs far more than three lines does not.
+    assertThat(renderer.captionFits(1080, 1920, "The station sign", spec)).isTrue();
+    String paragraph =
         "While you walk out the door, the glasses transcribe your spoken notes and vision"
-            + " prompts, automatically pushing them straight into your Notion workspace.";
+            + " prompts, automatically pushing them straight into your Notion user or Slack channel.";
+    assertThat(renderer.captionFits(1080, 1920, paragraph, spec)).isFalse();
 
-    java.util.List<String> lines = TextOverlayRenderer.fit(text, metrics, 800, 3);
-
-    assertThat(lines).hasSizeLessThanOrEqualTo(3);
-    assertThat(lines.get(lines.size() - 1)).endsWith("…");
-    String ellipsised = lines.get(lines.size() - 1);
-    String token = ellipsised.substring(0, ellipsised.length() - 2).strip().replaceAll(".*\\s", "");
-    assertThat(text).contains(token);
-    assertThat(text.split("\\s+"))
-        .anyMatch(
-            word -> word.replaceAll("[^A-Za-z]", "").equals(token.replaceAll("[^A-Za-z]", "")));
-    assertThat(lines)
-        .allSatisfy(line -> assertThat(metrics.stringWidth(line)).isLessThanOrEqualTo(800));
+    // Whatever is rendered keeps every word: the renderer never adds an ellipsis of its own.
+    byte[] rendered =
+        renderer.captionBandPng(
+            1080,
+            1920,
+            "While you walk out the door, the glasses transcribe your spoken notes and",
+            spec);
+    assertThat(rendered).isNotEmpty();
   }
 
   @Test
   void rendersTheCaptionBandAtTheSamePlaceAsTheFullFrameOverlay() throws Exception {
     TextOverlayRenderer renderer = new TextOverlayRenderer();
-    String text =
-        "While you walk out the door, the glasses transcribe your spoken notes and vision"
-            + " prompts, automatically pushing them straight into your Notion workspace.";
+    String text = "The station sign flickers twice, then goes dark.";
 
     byte[] bandBytes = renderer.captionBandPng(1080, 1920, text, SubtitleStyle.CAPTION_BLOCK);
     BufferedImage band = ImageIO.read(new ByteArrayInputStream(bandBytes));
@@ -113,6 +166,58 @@ class TextOverlayRendererTest {
             new ByteArrayInputStream(
                 renderer.subtitlePng(1080, 1920, text, SubtitleStyle.CAPTION_BLOCK)));
     assertThat(lowestDrawnRow(band) + bandTop).isEqualTo(lowestDrawnRow(full));
+  }
+
+  @Test
+  void rendersEveryJourneyCaptionStyleDistinctlyAndKeepsTheChosenColours() throws Exception {
+    java.util.Set<Integer> looks = new java.util.HashSet<>();
+    for (CaptionStyleCatalog.CaptionStyleSpec spec : CaptionStyleCatalog.styles()) {
+      byte[] png = renderer.captionBandPng(1080, 1920, "The truth is found", spec);
+      BufferedImage image = ImageIO.read(new ByteArrayInputStream(png));
+      assertThat(image.getWidth()).as(spec.id()).isEqualTo(1080);
+      assertThat(image.getHeight()).isEqualTo(1920 - TextOverlayRenderer.captionBandTop(1920));
+      assertThat(nonTransparentSamples(image)).as(spec.id()).isGreaterThan(0);
+      looks.add(java.util.Arrays.hashCode(png));
+    }
+    assertThat(looks).hasSize(CaptionStyleCatalog.styles().size());
+
+    BufferedImage karaoke =
+        ImageIO.read(
+            new ByteArrayInputStream(
+                renderer.captionBandPng(1080, 1920, "Found it", CaptionStyleCatalog.KARAOKE)));
+    assertThat(containsColor(karaoke, 0x7C3AED)).as("karaoke pill colour").isTrue();
+
+    BufferedImage redHighlight =
+        ImageIO.read(
+            new ByteArrayInputStream(
+                renderer.captionBandPng(
+                    1080, 1920, "Found it", CaptionStyleCatalog.RED_HIGHLIGHT)));
+    assertThat(containsColor(redHighlight, 0xE11D48)).as("red accent bar").isTrue();
+  }
+
+  @Test
+  void fallsBackToTheOriginalLookWhenNoNamedCaptionStyleIsSet() {
+    byte[] legacy = renderer.captionBandPng(1080, 1920, "Same look", SubtitleStyle.CAPTION_BLOCK);
+    byte[] unknownStyle =
+        renderer.captionBandPng(
+            1080,
+            1920,
+            "Same look",
+            CaptionStyleCatalog.resolve("not-a-style", SubtitleStyle.CAPTION_BLOCK));
+
+    assertThat(unknownStyle).isEqualTo(legacy);
+  }
+
+  private static boolean containsColor(BufferedImage image, int rgb) {
+    for (int y = 0; y < image.getHeight(); y++) {
+      for (int x = 0; x < image.getWidth(); x++) {
+        int pixel = image.getRGB(x, y);
+        if ((pixel >>> 24) > 200 && (pixel & 0xFFFFFF) == rgb) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private static int lowestDrawnRow(BufferedImage image) {

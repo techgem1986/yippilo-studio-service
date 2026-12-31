@@ -5,10 +5,10 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-/** A workspace prompt template pointing at its active immutable version (FR-CONT-011). */
+/** A user prompt template pointing at its active immutable version (FR-CONT-011). */
 public record PromptTemplate(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     String templateKey,
     PromptKind kind,
     int activeVersion,
@@ -19,7 +19,7 @@ public record PromptTemplate(
 
   public PromptTemplate {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     if (templateKey == null || !KEY_PATTERN.matcher(templateKey).matches()) {
       throw new IllegalArgumentException("templateKey must match ^[a-z0-9_\\-]{2,80}$");
     }
@@ -32,6 +32,6 @@ public record PromptTemplate(
   }
 
   public PromptTemplate withActiveVersion(int newActiveVersion, Instant now) {
-    return new PromptTemplate(id, workspaceId, templateKey, kind, newActiveVersion, createdAt, now);
+    return new PromptTemplate(id, userId, templateKey, kind, newActiveVersion, createdAt, now);
   }
 }

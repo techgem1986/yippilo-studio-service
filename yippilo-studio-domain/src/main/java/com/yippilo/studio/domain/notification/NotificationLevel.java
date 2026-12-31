@@ -3,7 +3,7 @@ package com.yippilo.studio.domain.notification;
 import java.util.Locale;
 import java.util.Optional;
 
-/** Severity of a persisted workspace notification (FR-AUTO-012). */
+/** Severity of a persisted user notification (FR-AUTO-012). */
 public enum NotificationLevel {
   INFO,
   SUCCESS,

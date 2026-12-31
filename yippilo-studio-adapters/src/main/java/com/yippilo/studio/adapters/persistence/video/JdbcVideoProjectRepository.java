@@ -3,6 +3,7 @@ package com.yippilo.studio.adapters.persistence.video;
 import com.yippilo.studio.adapters.persistence.support.JsonCodec;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.domain.content.AspectRatio;
+import com.yippilo.studio.domain.content.Branding;
 import com.yippilo.studio.domain.video.SubtitleStyle;
 import com.yippilo.studio.domain.video.VideoProductionStatus;
 import com.yippilo.studio.domain.video.VideoProject;
@@ -20,9 +21,10 @@ import org.springframework.stereotype.Repository;
 public class JdbcVideoProjectRepository implements VideoProjectRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, series_id, script_id, title, production_status, aspect_ratio, resolution,"
+      "id, user_id, series_id, script_id, title, production_status, aspect_ratio, resolution,"
           + " fps, manifest_revision, music_track_id, narration_track_id, subtitle_style,"
-          + " brand_watermark, created_by, created_at, updated_at";
+          + " caption_style, brand_watermark, created_by, created_at, updated_at,"
+          + " branding_enabled, brand_name, brand_logo_asset_id";
 
   private final JdbcClient jdbc;
 
@@ -33,14 +35,16 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
   @Override
   public void insert(VideoProject project) {
     jdbc.sql(
-            "INSERT INTO video_projects (id, workspace_id, series_id, script_id, title,"
+            "INSERT INTO video_projects (id, user_id, series_id, script_id, title,"
                 + " production_status, aspect_ratio, resolution, fps, manifest_revision,"
-                + " music_track_id, narration_track_id, subtitle_style, brand_watermark,"
-                + " created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                + " ?, ?, ?, ?::timestamptz, ?::timestamptz)")
+                + " music_track_id, narration_track_id, subtitle_style, caption_style,"
+                + " brand_watermark, created_by, created_at, updated_at,"
+                + " branding_enabled, brand_name, brand_logo_asset_id)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz,"
+                + " ?::timestamptz, ?, ?, ?::uuid)")
         .params(
             project.id(),
-            project.workspaceId(),
+            project.userId(),
             project.seriesId(),
             project.scriptId(),
             project.title(),
@@ -52,10 +56,14 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
             project.musicTrackId(),
             project.narrationTrackId(),
             project.subtitleStyle().name(),
+            project.captionStyle(),
             project.brandWatermark(),
             project.createdBy(),
             JsonCodec.toDb(project.createdAt()),
-            JsonCodec.toDb(project.updatedAt()))
+            JsonCodec.toDb(project.updatedAt()),
+            project.branding().enabled(),
+            project.branding().name(),
+            project.branding().logoAssetId())
         .update();
   }
 
@@ -64,8 +72,10 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
     jdbc.sql(
             "UPDATE video_projects SET title = ?, production_status = ?, aspect_ratio = ?,"
                 + " resolution = ?, fps = ?, manifest_revision = ?, music_track_id = ?,"
-                + " narration_track_id = ?, subtitle_style = ?, brand_watermark = ?,"
-                + " updated_at = ?::timestamptz WHERE id = ?")
+                + " narration_track_id = ?, subtitle_style = ?, caption_style = ?,"
+                + " brand_watermark = ?, updated_at = ?::timestamptz,"
+                + " branding_enabled = ?, brand_name = ?, brand_logo_asset_id = ?::uuid"
+                + " WHERE id = ?")
         .params(
             project.title(),
             project.productionStatus().name(),
@@ -76,8 +86,12 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
             project.musicTrackId(),
             project.narrationTrackId(),
             project.subtitleStyle().name(),
+            project.captionStyle(),
             project.brandWatermark(),
             JsonCodec.toDb(project.updatedAt()),
+            project.branding().enabled(),
+            project.branding().name(),
+            project.branding().logoAssetId(),
             project.id())
         .update();
   }
@@ -99,12 +113,12 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
   }
 
   @Override
-  public List<VideoProject> listByWorkspace(UUID workspaceId) {
+  public List<VideoProject> listByUser(UUID userId) {
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM video_projects WHERE workspace_id = ? ORDER BY updated_at DESC, id")
-        .param(workspaceId)
+                + " FROM video_projects WHERE user_id = ? ORDER BY updated_at DESC, id")
+        .param(userId)
         .query(this::map)
         .list();
   }
@@ -117,7 +131,7 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
   private VideoProject map(ResultSet rs, int rowNum) throws SQLException {
     return new VideoProject(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("series_id", UUID.class),
         rs.getObject("script_id", UUID.class),
         rs.getString("title"),
@@ -129,9 +143,14 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
         rs.getObject("music_track_id", UUID.class),
         rs.getObject("narration_track_id", UUID.class),
         SubtitleStyle.valueOf(rs.getString("subtitle_style")),
+        rs.getString("caption_style"),
         rs.getBoolean("brand_watermark"),
         rs.getObject("created_by", UUID.class),
         JsonCodec.toInstant(rs.getObject("created_at", OffsetDateTime.class)),
-        JsonCodec.toInstant(rs.getObject("updated_at", OffsetDateTime.class)));
+        JsonCodec.toInstant(rs.getObject("updated_at", OffsetDateTime.class)),
+        new Branding(
+            rs.getBoolean("branding_enabled"),
+            rs.getString("brand_name"),
+            rs.getObject("brand_logo_asset_id", UUID.class)));
   }
 }

@@ -9,15 +9,15 @@ import java.util.UUID;
 
 public interface PromptTemplateRepository {
 
-  List<PromptTemplate> listByWorkspace(UUID workspaceId);
+  List<PromptTemplate> listByUser(UUID userId);
 
-  Optional<PromptTemplate> findByWorkspaceAndKey(UUID workspaceId, String templateKey);
+  Optional<PromptTemplate> findByUserAndKey(UUID userId, String templateKey);
 
-  Optional<PromptTemplate> findByWorkspaceAndKeyForUpdate(UUID workspaceId, String templateKey);
+  Optional<PromptTemplate> findByUserAndKeyForUpdate(UUID userId, String templateKey);
 
   /**
-   * Inserts a template together with its first version when the workspace has no template with that
-   * key yet; returns false when the key already exists (no changes made).
+   * Inserts a template together with its first version when the user has no template with that key
+   * yet; returns false when the key already exists (no changes made).
    */
   boolean insertWithFirstVersionIfAbsent(PromptTemplate template, PromptTemplateVersion version);
 

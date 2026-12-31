@@ -58,10 +58,6 @@ public class SocialHttpTransport {
     return send("GET", uri, headers, null, null, timeout, HttpResponse.BodyHandlers.ofByteArray());
   }
 
-  public Response head(URI uri, Map<String, String> headers, Duration timeout) {
-    return send("HEAD", uri, headers, null, null, timeout, HttpResponse.BodyHandlers.ofByteArray());
-  }
-
   public Response postJson(URI uri, Map<String, String> headers, String json, Duration timeout) {
     return send(
         "POST",

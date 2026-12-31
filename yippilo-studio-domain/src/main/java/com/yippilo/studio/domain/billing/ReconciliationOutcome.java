@@ -6,7 +6,7 @@ public enum ReconciliationOutcome {
   RECONCILED,
   /** Operation failed before spending: the whole reservation was released. */
   RELEASED,
-  /** Charged amount returned to the workspace (FR-BILL-009). */
+  /** Charged amount returned to the user (FR-BILL-009). */
   REFUNDED,
   /** Operation failed after a partial charge was recorded. */
   FAILED;

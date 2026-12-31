@@ -19,8 +19,12 @@ public class ProviderProperties {
   /** Per-operation input token ceiling; larger requests are rejected before any paid call. */
   private long maxInputTokens = 8000;
 
-  /** Per-operation output token ceiling. */
-  private long maxOutputTokens = 2000;
+  /**
+   * Per-operation output token ceiling. It must stay above the largest built-in prompt budget
+   * ({@code BuiltinPrompts.script()} and {@code rewrite()} ask for 2400) so script generation —
+   * which video creation depends on — is never rejected by the admission gate.
+   */
+  private long maxOutputTokens = 4000;
 
   /** Bounded retry backoff between provider attempts (0 disables sleeping). */
   private Duration retryBackoff = Duration.ofMillis(200);

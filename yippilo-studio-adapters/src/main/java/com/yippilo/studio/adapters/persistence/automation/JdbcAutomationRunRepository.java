@@ -20,7 +20,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcAutomationRunRepository implements AutomationRunRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, config_id, series_id, scheduled_for, started_at, \"trigger\", outcome,"
+      "id, user_id, config_id, series_id, scheduled_for, started_at, \"trigger\", outcome,"
           + " stage, produced_script_id, produced_video_id, note, finished_at";
 
   private final JdbcClient jdbc;
@@ -33,14 +33,14 @@ public class JdbcAutomationRunRepository implements AutomationRunRepository {
   public Optional<AutomationRun> insertIfAbsent(AutomationRun run) {
     int inserted =
         jdbc.sql(
-                "INSERT INTO automation_runs (id, workspace_id, config_id, series_id,"
+                "INSERT INTO automation_runs (id, user_id, config_id, series_id,"
                     + " scheduled_for, started_at, \"trigger\", outcome, stage, produced_script_id,"
                     + " produced_video_id, note, finished_at) VALUES (?, ?, ?, ?,"
                     + " ?::timestamptz, ?::timestamptz, ?, ?, ?, ?, ?, ?, ?::timestamptz)"
                     + " ON CONFLICT (config_id, scheduled_for) DO NOTHING")
             .params(
                 run.id(),
-                run.workspaceId(),
+                run.userId(),
                 run.configId(),
                 run.seriesId(),
                 JsonCodec.toDb(run.scheduledFor()),
@@ -114,23 +114,23 @@ public class JdbcAutomationRunRepository implements AutomationRunRepository {
   }
 
   @Override
-  public List<AutomationRun> listByWorkspace(UUID workspaceId, UUID seriesId, int limit) {
+  public List<AutomationRun> listByUser(UUID userId, UUID seriesId, int limit) {
     if (seriesId == null) {
       return jdbc.sql(
               "SELECT "
                   + COLUMNS
-                  + " FROM automation_runs WHERE workspace_id = ?"
+                  + " FROM automation_runs WHERE user_id = ?"
                   + " ORDER BY started_at DESC, id LIMIT ?")
-          .params(workspaceId, Math.max(1, limit))
+          .params(userId, Math.max(1, limit))
           .query(this::map)
           .list();
     }
     return jdbc.sql(
             "SELECT "
                 + COLUMNS
-                + " FROM automation_runs WHERE workspace_id = ? AND series_id = ?"
+                + " FROM automation_runs WHERE user_id = ? AND series_id = ?"
                 + " ORDER BY started_at DESC, id LIMIT ?")
-        .params(workspaceId, seriesId, Math.max(1, limit))
+        .params(userId, seriesId, Math.max(1, limit))
         .query(this::map)
         .list();
   }
@@ -138,7 +138,7 @@ public class JdbcAutomationRunRepository implements AutomationRunRepository {
   private AutomationRun map(ResultSet rs, int rowNum) throws SQLException {
     return new AutomationRun(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("config_id", UUID.class),
         rs.getObject("series_id", UUID.class),
         JsonCodec.toInstant(rs.getObject("scheduled_for", OffsetDateTime.class)),

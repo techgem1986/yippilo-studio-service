@@ -10,7 +10,7 @@ import java.util.UUID;
  */
 public record BackgroundJob(
     UUID id,
-    UUID workspaceId,
+    UUID userId,
     String jobType,
     String queue,
     JobStatus status,
@@ -25,7 +25,7 @@ public record BackgroundJob(
 
   public BackgroundJob {
     Objects.requireNonNull(id, "id");
-    Objects.requireNonNull(workspaceId, "workspaceId");
+    Objects.requireNonNull(userId, "userId");
     if (jobType == null || jobType.isBlank() || jobType.length() > 64) {
       throw new IllegalArgumentException("jobType must be 1..64 characters");
     }
@@ -57,7 +57,7 @@ public record BackgroundJob(
   public BackgroundJob withProgress(int newProgress, String newMessage, Instant now) {
     return new BackgroundJob(
         id,
-        workspaceId,
+        userId,
         jobType,
         queue,
         status,
@@ -74,7 +74,7 @@ public record BackgroundJob(
   public BackgroundJob succeeded(UUID newEntityId, String newMessage, Instant now) {
     return new BackgroundJob(
         id,
-        workspaceId,
+        userId,
         jobType,
         queue,
         JobStatus.SUCCEEDED,
@@ -91,7 +91,7 @@ public record BackgroundJob(
   public BackgroundJob failed(String newErrorDetail, Instant now) {
     return new BackgroundJob(
         id,
-        workspaceId,
+        userId,
         jobType,
         queue,
         JobStatus.FAILED,

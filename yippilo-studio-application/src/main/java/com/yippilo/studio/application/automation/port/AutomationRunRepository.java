@@ -18,8 +18,8 @@ public interface AutomationRunRepository {
 
   Optional<AutomationRun> findBySlot(UUID configId, Instant scheduledFor);
 
-  /** Newest-first runs for a workspace, optionally filtered by series. */
-  List<AutomationRun> listByWorkspace(UUID workspaceId, UUID seriesId, int limit);
+  /** Newest-first runs for a user, optionally filtered by series. */
+  List<AutomationRun> listByUser(UUID userId, UUID seriesId, int limit);
 
   List<AutomationRun> listRunning();
 

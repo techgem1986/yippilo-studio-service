@@ -44,18 +44,20 @@ public class S3ObjectStorageAdapter implements ObjectStoragePort {
 
   private final S3Client client;
   private final S3Presigner presigner;
+  private final S3Presigner internalPresigner;
   private final String bucket;
   private final Object bucketLock = new Object();
   private volatile boolean bucketReady;
 
   public S3ObjectStorageAdapter(S3StorageSettings settings) {
-    this(settings, buildClient(settings), buildPresigner(settings));
+    this(settings, buildClient(settings), buildPresigner(settings, settings.publicEndpoint()));
   }
 
   S3ObjectStorageAdapter(S3StorageSettings settings, S3Client client, S3Presigner presigner) {
     this.bucket = settings.bucket();
     this.client = client;
     this.presigner = presigner;
+    this.internalPresigner = buildPresigner(settings, settings.endpoint());
   }
 
   private static S3Client buildClient(S3StorageSettings settings) {
@@ -68,9 +70,9 @@ public class S3ObjectStorageAdapter implements ObjectStoragePort {
         .build();
   }
 
-  private static S3Presigner buildPresigner(S3StorageSettings settings) {
+  private static S3Presigner buildPresigner(S3StorageSettings settings, String endpoint) {
     return S3Presigner.builder()
-        .endpointOverride(URI.create(settings.publicEndpoint()))
+        .endpointOverride(URI.create(endpoint))
         .region(Region.of(settings.region()))
         .credentialsProvider(credentials(settings))
         .serviceConfiguration(serviceConfiguration(settings))
@@ -143,6 +145,15 @@ public class S3ObjectStorageAdapter implements ObjectStoragePort {
 
   @Override
   public URI presignedGetUrl(String objectKey, Duration ttl) {
+    return presign(presigner, objectKey, ttl);
+  }
+
+  @Override
+  public URI presignedInternalGetUrl(String objectKey, Duration ttl) {
+    return presign(internalPresigner, objectKey, ttl);
+  }
+
+  private URI presign(S3Presigner signer, String objectKey, Duration ttl) {
     requireKey(objectKey);
     Duration effectiveTtl =
         ttl == null || ttl.isZero() || ttl.isNegative() ? Duration.ofMinutes(5) : ttl;
@@ -152,7 +163,7 @@ public class S3ObjectStorageAdapter implements ObjectStoragePort {
               .signatureDuration(effectiveTtl)
               .getObjectRequest(GetObjectRequest.builder().bucket(bucket).key(objectKey).build())
               .build();
-      PresignedGetObjectRequest presigned = presigner.presignGetObject(request);
+      PresignedGetObjectRequest presigned = signer.presignGetObject(request);
       return URI.create(presigned.url().toString());
     } catch (SdkException | IllegalArgumentException exception) {
       throw new ObjectStorageException("Failed to sign an object download URL.", exception);
@@ -222,6 +233,20 @@ public class S3ObjectStorageAdapter implements ObjectStoragePort {
       throw new ObjectStorageException("Failed to check object existence.", exception);
     } catch (SdkException exception) {
       throw new ObjectStorageException("Failed to check object existence.", exception);
+    }
+  }
+
+  @Override
+  public long size(String objectKey) {
+    requireKey(objectKey);
+    try {
+      return client
+          .headObject(HeadObjectRequest.builder().bucket(bucket).key(objectKey).build())
+          .contentLength();
+    } catch (NoSuchKeyException exception) {
+      throw new ObjectStorageException("Object not found in object storage.", exception);
+    } catch (SdkException exception) {
+      throw new ObjectStorageException("Failed to read the object size.", exception);
     }
   }
 

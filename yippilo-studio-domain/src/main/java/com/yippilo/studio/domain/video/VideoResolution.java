@@ -2,7 +2,6 @@ package com.yippilo.studio.domain.video;
 
 import com.yippilo.studio.domain.content.AspectRatio;
 import java.util.Locale;
-import java.util.Optional;
 
 /**
  * Render size presets (FR-VID-013/014). Pixel dimensions depend on the project aspect ratio: 720p
@@ -65,13 +64,5 @@ public enum VideoResolution {
       }
     }
     throw new IllegalArgumentException("resolution must be 720p or 1080p");
-  }
-
-  public static Optional<VideoResolution> tryParse(String value) {
-    try {
-      return Optional.of(parse(value));
-    } catch (IllegalArgumentException exception) {
-      return Optional.empty();
-    }
   }
 }

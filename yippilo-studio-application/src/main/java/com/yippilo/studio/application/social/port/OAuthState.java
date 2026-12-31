@@ -10,7 +10,6 @@ import java.util.UUID;
  */
 public record OAuthState(
     String state,
-    UUID workspaceId,
     UUID userId,
     SocialPlatform platform,
     String codeVerifier,

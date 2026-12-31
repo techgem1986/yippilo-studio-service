@@ -15,7 +15,7 @@ public final class AutomationDtos {
 
   public record AutomationConfigResponse(
       UUID id,
-      UUID workspaceId,
+      UUID userId,
       UUID seriesId,
       boolean enabled,
       boolean paused,
@@ -24,6 +24,7 @@ public final class AutomationDtos {
       List<Integer> daysOfWeek,
       String timezone,
       List<String> destinations,
+      List<UUID> socialAccountIds,
       boolean autoPublish,
       String scriptApproval,
       String videoApproval,
@@ -38,7 +39,7 @@ public final class AutomationDtos {
     public static AutomationConfigResponse from(AutomationConfig config) {
       return new AutomationConfigResponse(
           config.id(),
-          config.workspaceId(),
+          config.userId(),
           config.seriesId(),
           config.enabled(),
           config.paused(),
@@ -47,6 +48,7 @@ public final class AutomationDtos {
           config.daysOfWeek(),
           config.timezone(),
           config.destinations(),
+          config.socialAccountIds(),
           config.autoPublish(),
           config.scriptApproval().name(),
           config.videoApproval().name(),
@@ -68,6 +70,7 @@ public final class AutomationDtos {
       List<Integer> daysOfWeek,
       String timezone,
       List<String> destinations,
+      List<UUID> socialAccountIds,
       Boolean autoPublish,
       String scriptApproval,
       String videoApproval,
@@ -83,6 +86,7 @@ public final class AutomationDtos {
           daysOfWeek,
           timezone,
           destinations,
+          socialAccountIds,
           autoPublish,
           scriptApproval,
           videoApproval,

@@ -22,7 +22,7 @@ import org.springframework.stereotype.Repository;
 public class JdbcPublishingJobRepository implements PublishingJobRepository {
 
   private static final String COLUMNS =
-      "id, workspace_id, video_project_id, social_account_id, platform, scheduled_at, status,"
+      "id, user_id, video_project_id, social_account_id, platform, scheduled_at, status,"
           + " approval_status, external_post_id, retry_count, last_error, caption, title, privacy,"
           + " idempotency_key, published_at, created_by, created_at, updated_at";
 
@@ -35,14 +35,14 @@ public class JdbcPublishingJobRepository implements PublishingJobRepository {
   @Override
   public void insert(PublishingJob job) {
     jdbc.sql(
-            "INSERT INTO publishing_jobs (id, workspace_id, video_project_id, social_account_id,"
+            "INSERT INTO publishing_jobs (id, user_id, video_project_id, social_account_id,"
                 + " platform, scheduled_at, status, approval_status, external_post_id, retry_count,"
                 + " last_error, caption, title, privacy, idempotency_key, published_at, created_by,"
                 + " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?::timestamptz, ?, ?, ?, ?, ?,"
                 + " ?, ?, ?, ?, ?::timestamptz, ?, ?::timestamptz, ?::timestamptz)")
         .params(
             job.id(),
-            job.workspaceId(),
+            job.userId(),
             job.videoProjectId(),
             job.socialAccountId(),
             job.platform().name(),
@@ -124,11 +124,10 @@ public class JdbcPublishingJobRepository implements PublishingJobRepository {
   }
 
   @Override
-  public PageResult<PublishingJob> listByWorkspace(
-      UUID workspaceId, String status, int page, int size) {
-    StringBuilder where = new StringBuilder(" WHERE workspace_id = ?");
+  public PageResult<PublishingJob> listByUser(UUID userId, String status, int page, int size) {
+    StringBuilder where = new StringBuilder(" WHERE user_id = ?");
     List<Object> filters = new ArrayList<>();
-    filters.add(workspaceId);
+    filters.add(userId);
     if (status != null) {
       where.append(" AND status = ?");
       filters.add(status);
@@ -179,11 +178,20 @@ public class JdbcPublishingJobRepository implements PublishingJobRepository {
   }
 
   @Override
-  public List<PublishingJob> listByStatus(PublishingStatus status) {
-    return jdbc.sql(
-            "SELECT " + COLUMNS + " FROM publishing_jobs WHERE status = ? ORDER BY updated_at")
+  public int countByUserAndStatus(UUID userId, PublishingStatus status) {
+    Integer count =
+        jdbc.sql("SELECT COUNT(*) FROM publishing_jobs WHERE user_id = ? AND status = ?")
+            .params(userId, status.name())
+            .query(Integer.class)
+            .single();
+    return count == null ? 0 : count;
+  }
+
+  @Override
+  public List<UUID> distinctUserIdsByStatus(PublishingStatus status) {
+    return jdbc.sql("SELECT DISTINCT user_id FROM publishing_jobs WHERE status = ?")
         .param(status.name())
-        .query(this::map)
+        .query(UUID.class)
         .list();
   }
 
@@ -201,7 +209,7 @@ public class JdbcPublishingJobRepository implements PublishingJobRepository {
   private PublishingJob map(ResultSet rs, int rowNum) throws SQLException {
     return new PublishingJob(
         rs.getObject("id", UUID.class),
-        rs.getObject("workspace_id", UUID.class),
+        rs.getObject("user_id", UUID.class),
         rs.getObject("video_project_id", UUID.class),
         rs.getObject("social_account_id", UUID.class),
         SocialPlatform.valueOf(rs.getString("platform")),

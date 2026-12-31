@@ -1,7 +1,5 @@
 package com.yippilo.studio.domain.content;
 
-import java.util.Locale;
-
 /** Output aspect ratios supported by the renderer (FR-VID-013). */
 public enum AspectRatio {
   PORTRAIT("9:16"),
@@ -37,9 +35,5 @@ public enum AspectRatio {
       throw new IllegalArgumentException("aspectRatio is required");
     }
     return value;
-  }
-
-  public String lower() {
-    return value.toLowerCase(Locale.ROOT);
   }
 }

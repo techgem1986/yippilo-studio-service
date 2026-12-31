@@ -71,6 +71,7 @@ class SocialDomainTest {
         new SocialAccount(
             UUID.randomUUID(),
             UUID.randomUUID(),
+            null,
             SocialPlatform.YOUTUBE,
             "channel-1",
             "My Channel",
@@ -91,7 +92,8 @@ class SocialDomainTest {
     assertThat(
             new SocialAccount(
                     account.id(),
-                    account.workspaceId(),
+                    account.userId(),
+                    null,
                     account.platform(),
                     "c",
                     "n",

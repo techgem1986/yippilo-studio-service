@@ -1,10 +1,8 @@
 package com.yippilo.studio.application.settings;
 
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.settings.port.SettingsRepository;
 import com.yippilo.studio.application.shared.ApplicationException;
-import com.yippilo.studio.application.workspace.WorkspaceService;
-import com.yippilo.studio.domain.identity.UserRole;
-import com.yippilo.studio.domain.workspace.WorkspaceView;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -27,7 +25,7 @@ public final class SystemSettingsService {
   private static final String AI_BILLING_MODE_KEY = "billing.aiBillingMode";
 
   private final SettingsRepository repository;
-  private final WorkspaceService workspaceService;
+  private final AdminGuard adminGuard;
   private final String encryptionKeyVersion;
   private final int renderWorkerConcurrency;
   private final String storageBucket;
@@ -36,14 +34,14 @@ public final class SystemSettingsService {
 
   public SystemSettingsService(
       SettingsRepository repository,
-      WorkspaceService workspaceService,
+      AdminGuard adminGuard,
       String encryptionKeyVersion,
       int renderWorkerConcurrency,
       String storageBucket,
       String apiMode,
       String defaultAiBillingMode) {
     this.repository = repository;
-    this.workspaceService = workspaceService;
+    this.adminGuard = adminGuard;
     this.encryptionKeyVersion = encryptionKeyVersion;
     this.renderWorkerConcurrency = renderWorkerConcurrency;
     this.storageBucket = storageBucket;
@@ -51,19 +49,14 @@ public final class SystemSettingsService {
     this.defaultAiBillingMode = defaultAiBillingMode;
   }
 
-  public SettingsView get(UUID actorUserId, UUID workspaceId) {
-    workspaceService.get(workspaceId, actorUserId);
+  public SettingsView get(UUID actorUserId, UUID userId) {
+    adminGuard.requireAdmin(actorUserId);
     return view();
   }
 
-  /** Updates the AI billing mode (workspace administrators only). */
-  public SettingsView updateAiBillingMode(
-      UUID actorUserId, UUID workspaceId, String aiBillingMode) {
-    WorkspaceView view = workspaceService.get(workspaceId, actorUserId);
-    if (view.role() != UserRole.ADMIN) {
-      throw ApplicationException.forbidden(
-          "ADMIN_ROLE_REQUIRED", "Workspace administrator role is required.");
-    }
+  /** Updates the AI billing mode (user administrators only). */
+  public SettingsView updateAiBillingMode(UUID actorUserId, UUID userId, String aiBillingMode) {
+    adminGuard.requireAdmin(actorUserId);
     String normalized = aiBillingMode == null ? "" : aiBillingMode.trim().toUpperCase(Locale.ROOT);
     if (!normalized.equals("HYBRID") && !normalized.equals("BYOK_ONLY")) {
       throw ApplicationException.validation(

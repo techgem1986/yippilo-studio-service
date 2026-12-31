@@ -85,7 +85,22 @@ public class FfmpegMediaRenderer implements MediaRenderer {
         probed.durationSeconds(),
         probed.width(),
         probed.height(),
-        probed.hasAudio());
+        probed.hasAudio(),
+        probed.hasAudio() ? measureOutputLoudness(request.outputFile()) : null);
+  }
+
+  /** Integrated loudness of the rendered output in LUFS, or null when it cannot be measured. */
+  private BigDecimal measureOutputLoudness(Path outputFile) {
+    try {
+      List<String> command = new ArrayList<>();
+      command.add(settings.ffmpegPath());
+      command.addAll(FfmpegCommandBuilder.outputLoudnessArguments(outputFile));
+      FfmpegCommandBuilder.LoudnessMeasurement measurement =
+          parseLoudness(runProcess(command, "output loudness measurement").output());
+      return measurement == null ? null : measurement.inputIntegrated();
+    } catch (RenderException exception) {
+      return null;
+    }
   }
 
   /**
