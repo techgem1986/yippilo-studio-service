@@ -193,7 +193,7 @@ public final class TextOverlayRenderer {
       // Shrink the font until every word fits, so captions stay complete and readable on a phone.
       for (int step = 100; step >= MIN_FONT_STEP; step -= FONT_STEP) {
         fontSize = Math.max(ABSOLUTE_MIN_FONT_SIZE, (int) Math.round(baseFontSize * step / 100.0));
-        font = CaptionFonts.awtFont(text, spec.family(), spec.bold(), spec.italic(), fontSize);
+        font = CaptionFonts.awtFont(text, spec.typeface(), spec.bold(), spec.italic(), fontSize);
         scratchGraphics.setFont(font);
         metrics = scratchGraphics.getFontMetrics();
         lines = wrap(text, metrics, maxTextWidth);

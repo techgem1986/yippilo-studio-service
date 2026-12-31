@@ -6,7 +6,7 @@ import java.util.Locale;
 import java.util.Optional;
 
 /**
- * Render definitions for the nine caption styles the guided journey offers ({@link
+ * Render definitions for the caption styles the guided journey offers ({@link
  * JourneyCatalog#captionStyles()}). The journey stores a caption style id on the series; the
  * automation copies it onto the video project and the renderer resolves it into one of these specs,
  * so the burned-in captions of the finished video really look like the style the creator picked.
@@ -22,14 +22,55 @@ public final class CaptionStyleCatalog {
   }
 
   /**
+   * Typeface a caption style is burned in. Every entry maps to a bundled font file in {@code
+   * fonts/} (see {@code CaptionFonts}), so the finished video uses the same face the journey's
+   * style card previews.
+   *
+   * @param familyName family name the ASS {@code Fontname} and Java2D look the face up by (the name
+   *     inside the font file, which is what libass and AWT match on)
+   * @param serif serif faces fall back to Noto Serif, sans faces to Noto Sans, when their file is
+   *     not packaged and for scripts the face does not cover
+   */
+  public enum Typeface {
+    SANS("Noto Sans", false),
+    SERIF("Noto Serif", true),
+    POPPINS_BLACK("Poppins Black", false),
+    MONTSERRAT_BLACK("Montserrat Black", false),
+    DM_SANS_BLACK("DM Sans Black", false),
+    OSWALD_BOLD("Oswald", false),
+    CORMORANT_GARAMOND_SEMIBOLD("Cormorant Garamond SemiBold", true),
+    PRESS_START_2P("Press Start 2P", false),
+    LUCKIEST_GUY("Luckiest Guy", false),
+    INTER("Inter", false),
+    INTER_EXTRABOLD("Inter ExtraBold", false),
+    GELASIO("Gelasio", true);
+
+    private final String familyName;
+    private final boolean serif;
+
+    Typeface(String familyName, boolean serif) {
+      this.familyName = familyName;
+      this.serif = serif;
+    }
+
+    public String familyName() {
+      return familyName;
+    }
+
+    public boolean serif() {
+      return serif;
+    }
+  }
+
+  /**
    * Visual definition of one caption style.
    *
+   * @param typeface bundled face the captions are drawn in (the look the style card previews)
    * @param wordByWord caption cues are single words shown one after another (otherwise phrase
    *     blocks)
    * @param uppercase render the caption text in capitals
    * @param bold bold font weight
    * @param italic italic font slant
-   * @param family font family class
    * @param textColor RGB fill colour
    * @param strokeColor optional RGB outline colour
    * @param strokeRatio outline thickness relative to the font size
@@ -44,11 +85,11 @@ public final class CaptionStyleCatalog {
   public record CaptionStyleSpec(
       String id,
       String name,
+      Typeface typeface,
       boolean wordByWord,
       boolean uppercase,
       boolean bold,
       boolean italic,
-      Family family,
       int textColor,
       Integer strokeColor,
       double strokeRatio,
@@ -58,7 +99,13 @@ public final class CaptionStyleCatalog {
       Integer accentColor,
       Integer pillColor,
       Integer pillTextColor,
-      double sizeFactor) {}
+      double sizeFactor) {
+
+    /** Generic class of the typeface: the script fallbacks and the logical AWT fonts use it. */
+    public Family family() {
+      return typeface.serif() ? Family.SERIF : Family.SANS;
+    }
+  }
 
   private static final int WHITE = 0xFFFFFF;
   private static final int BLACK = 0x000000;
@@ -68,11 +115,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "",
           "",
+          Typeface.SANS,
           false,
           false,
           true,
           false,
-          Family.SANS,
           WHITE,
           null,
           0.0,
@@ -89,11 +136,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "",
           "",
+          Typeface.SANS,
           true,
           true,
           true,
           false,
-          Family.SANS,
           WHITE,
           null,
           0.0,
@@ -109,11 +156,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "bold-stroke",
           "Bold Stroke",
+          Typeface.POPPINS_BLACK,
           true,
           true,
           true,
           false,
-          Family.SANS,
           WHITE,
           BLACK,
           0.09,
@@ -129,11 +176,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "red-highlight",
           "Red Highlight",
+          Typeface.POPPINS_BLACK,
           true,
           true,
           true,
           false,
-          Family.SANS,
           WHITE,
           null,
           0.0,
@@ -149,11 +196,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "sleek",
           "Sleek",
+          Typeface.MONTSERRAT_BLACK,
           false,
           true,
           true,
           false,
-          Family.SANS,
           WHITE,
           null,
           0.0,
@@ -169,11 +216,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "karaoke",
           "Karaoke",
+          Typeface.DM_SANS_BLACK,
           true,
           true,
           true,
           false,
-          Family.SANS,
           WHITE,
           null,
           0.0,
@@ -189,11 +236,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "majestic",
           "Majestic",
+          Typeface.OSWALD_BOLD,
           true,
           true,
           true,
-          true,
-          Family.SERIF,
+          false,
           WHITE,
           null,
           0.0,
@@ -209,11 +256,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "beast",
           "Beast",
+          Typeface.LUCKIEST_GUY,
           false,
           true,
           true,
-          true,
-          Family.SANS,
+          false,
           WHITE,
           null,
           0.0,
@@ -229,11 +276,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "classic",
           "Classic",
+          Typeface.GELASIO,
           false,
           false,
           false,
           false,
-          Family.SERIF,
           WHITE,
           null,
           0.0,
@@ -249,11 +296,11 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "minimal",
           "Minimal",
+          Typeface.INTER,
           false,
           false,
           false,
           false,
-          Family.SANS,
           WHITE,
           null,
           0.0,
@@ -269,11 +316,74 @@ public final class CaptionStyleCatalog {
       new CaptionStyleSpec(
           "shadow-pop",
           "Shadow Pop",
+          Typeface.INTER_EXTRABOLD,
           true,
           true,
           true,
           false,
-          Family.SANS,
+          WHITE,
+          null,
+          0.0,
+          true,
+          false,
+          false,
+          null,
+          null,
+          null,
+          1.0);
+
+  /** Elegant serif look (FacelessReels "Elegant"): soft serif with a deep drop shadow. */
+  public static final CaptionStyleSpec ELEGANT =
+      new CaptionStyleSpec(
+          "elegant",
+          "Elegant",
+          Typeface.CORMORANT_GARAMOND_SEMIBOLD,
+          true,
+          false,
+          false,
+          false,
+          WHITE,
+          null,
+          0.0,
+          true,
+          false,
+          false,
+          null,
+          null,
+          null,
+          1.0);
+
+  /** Blocky retro game look (FacelessReels "Pixel"): chunky outlined pixel type. */
+  public static final CaptionStyleSpec PIXEL =
+      new CaptionStyleSpec(
+          "pixel",
+          "Pixel",
+          Typeface.PRESS_START_2P,
+          true,
+          true,
+          true,
+          false,
+          WHITE,
+          BLACK,
+          0.12,
+          true,
+          false,
+          false,
+          null,
+          null,
+          null,
+          0.78);
+
+  /** Lowercase modern look (FacelessReels "Clarity"): tight, heavy sans with soft shadows. */
+  public static final CaptionStyleSpec CLARITY =
+      new CaptionStyleSpec(
+          "clarity",
+          "Clarity",
+          Typeface.INTER_EXTRABOLD,
+          true,
+          false,
+          true,
+          false,
           WHITE,
           null,
           0.0,
@@ -295,7 +405,10 @@ public final class CaptionStyleCatalog {
           BEAST,
           CLASSIC,
           MINIMAL,
-          SHADOW_POP);
+          SHADOW_POP,
+          ELEGANT,
+          PIXEL,
+          CLARITY);
 
   private CaptionStyleCatalog() {}
 

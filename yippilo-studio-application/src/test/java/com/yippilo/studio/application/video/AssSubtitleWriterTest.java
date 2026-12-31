@@ -40,7 +40,10 @@ class AssSubtitleWriterTest {
         .contains("PlayResX: 1080")
         .contains("PlayResY: 1920")
         .contains("[V4+ Styles]")
-        .contains("Style: Caption,Noto Sans,")
+        // The style is burned in the face its card previews, not the generic Noto fallback.
+        .contains("Style: Caption,Poppins Black,")
+        // Red Highlight is a single-weight Black face: no synthetic bold on top of it.
+        .contains(",&H80000000,0,0,0,0,100,100,0,0,")
         // red-highlight style colour E11D48 -> BGR &H00481DE1
         .contains("&H00481DE1")
         .contains("[Events]")
@@ -156,7 +159,19 @@ class AssSubtitleWriterTest {
       assertThat(CaptionFonts.materialize(dir)).isEqualTo(dir);
       assertThat(java.nio.file.Files.list(dir).map(p -> p.getFileName().toString()).toList())
           .contains(
-              "NotoSans-Regular.ttf", "NotoSansDevanagari-Regular.ttf", "NotoSansJP-Regular.ttf");
+              "NotoSans-Regular.ttf",
+              "NotoSansDevanagari-Regular.ttf",
+              "NotoSansJP-Regular.ttf",
+              "Poppins-Black.ttf",
+              "Montserrat-Black.ttf",
+              "DMSans-Black.ttf",
+              "Oswald-Bold.ttf",
+              "CormorantGaramond-SemiBold.ttf",
+              "PressStart2P-Regular.ttf",
+              "LuckiestGuy-Regular.ttf",
+              "Inter-Regular.ttf",
+              "Inter-ExtraBold.ttf",
+              "Gelasio-Regular.ttf");
     } finally {
       try (java.util.stream.Stream<java.nio.file.Path> paths = java.nio.file.Files.walk(dir)) {
         paths

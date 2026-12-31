@@ -85,7 +85,37 @@ public final class JourneyCatalog {
               "Children stories",
               "Heartwarming animal stories with a lesson, perfect for kids.",
               "Playful",
-              "Parents and young children"));
+              "Parents and young children"),
+          new Niche(
+              "school-gossip",
+              "School gossip",
+              "Viral school gossip stories and hallway drama, told like you heard it first.",
+              "Conversational",
+              "Teens and young adults"),
+          new Niche(
+              "act-of-kindness",
+              "Act of kindness",
+              "Heartwarming stories of everyday kindness that restore your faith in people.",
+              "Warm",
+              "General audience"),
+          new Niche(
+              "biblical-stories",
+              "Biblical stories",
+              "Dramatic retellings of the most famous stories from the Bible.",
+              "Documentary",
+              "Faith and history fans"),
+          new Niche(
+              "anime-stories",
+              "Anime stories",
+              "Anime-style stories with dramatic twists and larger-than-life characters.",
+              "Playful",
+              "Anime fans"),
+          new Niche(
+              "heists",
+              "Heists",
+              "Real and legendary heist stories — the plan, the crew and the getaway.",
+              "Calm",
+              "Crime and thriller fans"));
 
   private static final List<Language> LANGUAGES =
       List.of(
@@ -204,7 +234,10 @@ public final class JourneyCatalog {
           new CaptionStyle("beast", "Beast", false),
           new CaptionStyle("classic", "Classic", false),
           new CaptionStyle("minimal", "Minimal", false),
-          new CaptionStyle("shadow-pop", "Shadow Pop", true));
+          new CaptionStyle("shadow-pop", "Shadow Pop", true),
+          new CaptionStyle("elegant", "Elegant", true),
+          new CaptionStyle("pixel", "Pixel", true),
+          new CaptionStyle("clarity", "Clarity", true));
 
   private static final List<VisualEffect> VISUAL_EFFECTS =
       List.of(

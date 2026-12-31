@@ -11,10 +11,10 @@ import java.util.Locale;
  * Writes an ASS (Advanced SubStation Alpha) subtitle file for libass (FR-VID-007).
  *
  * <p>One file carries every caption cue of the whole timeline instead of hundreds of PNG overlays:
- * libass shapes the text with the bundled Noto fonts and draws the active word in the highlight
- * colour. A cue is emitted as one Dialogue event per active word, so the spoken word is highlighted
- * inside its phrase. Text is escaped strictly (braces would open override blocks, backslashes start
- * escapes and newlines break the event).
+ * libass shapes the text with the style's bundled caption face and draws the active word in the
+ * highlight colour. A cue is emitted as one Dialogue event per active word, so the spoken word is
+ * highlighted inside its phrase. Text is escaped strictly (braces would open override blocks,
+ * backslashes start escapes and newlines break the event).
  */
 public final class AssSubtitleWriter {
 
@@ -95,7 +95,7 @@ public final class AssSubtitleWriter {
           .append(',')
           .append(assTime(titleEndSeconds))
           .append(",Title,,0,0,0,,{\\fn")
-          .append(CaptionFonts.familyFor(title, style.family()))
+          .append(CaptionFonts.familyFor(title, style.typeface()))
           .append('}')
           .append(escape(title))
           .append('\n');
@@ -104,6 +104,15 @@ public final class AssSubtitleWriter {
       appendCue(out, cue, style);
     }
     return out.toString();
+  }
+
+  /**
+   * The ASS {@code Bold} flag. Only a typeface with a bold companion file (Noto Sans) may be
+   * emboldened by libass; the single-weight display faces already carry their weight, so asking for
+   * more would smear them.
+   */
+  private static String assBold(boolean bold, CaptionStyleSpec style) {
+    return bold && CaptionFonts.hasBoldFace(style.typeface()) ? "-1" : "0";
   }
 
   private static void appendCaptionStyle(
@@ -122,7 +131,7 @@ public final class AssSubtitleWriter {
     }
     int shadow = style.shadow() ? Math.max(2, Math.round(fontSize * 0.06f)) : 0;
     out.append("Style: Caption,")
-        .append(CaptionFonts.familyFor("", style.family()))
+        .append(CaptionFonts.familyFor("", style.typeface()))
         .append(',')
         .append(fontSize)
         .append(',')
@@ -132,7 +141,7 @@ public final class AssSubtitleWriter {
         .append(',')
         .append(outlineColour)
         .append(",&H80000000,")
-        .append(style.bold() ? "-1" : "0")
+        .append(assBold(style.bold(), style))
         .append(',')
         .append(style.italic() ? "-1" : "0")
         .append(",0,0,100,100,0,0,")
@@ -155,14 +164,16 @@ public final class AssSubtitleWriter {
     int titleSize = (int) Math.max(24, Math.round(height / 8.0));
     int marginLr = Math.max(12, width / 10);
     out.append("Style: Title,")
-        .append(CaptionFonts.familyFor(title, style.family()))
+        .append(CaptionFonts.familyFor(title, style.typeface()))
         .append(',')
         .append(titleSize)
         .append(',')
         .append(colour(style.textColor()))
         .append(',')
         .append(colour(highlightColor(style)))
-        .append(",&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,")
+        .append(",&H00000000,&H80000000,")
+        .append(assBold(true, style))
+        .append(",0,0,0,100,100,0,0,1,")
         .append(Math.max(2, Math.round(titleSize * 0.06f)))
         .append(',')
         .append(Math.max(2, Math.round(titleSize * 0.04f)))
@@ -180,7 +191,7 @@ public final class AssSubtitleWriter {
       return;
     }
     String text = escape(cue.text());
-    String fontTag = "{\\fn" + CaptionFonts.familyFor(cue.text(), style.family()) + "}";
+    String fontTag = "{\\fn" + CaptionFonts.familyFor(cue.text(), style.typeface()) + "}";
     List<String> words = inlineWords(cue, text);
     if (words.size() <= 1) {
       dialogue(out, cue.startSeconds(), cue.endSeconds(), fontTag + text);

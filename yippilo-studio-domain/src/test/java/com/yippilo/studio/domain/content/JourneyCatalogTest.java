@@ -10,7 +10,7 @@ class JourneyCatalogTest {
 
   @Test
   void exposesEveryJourneyPresetList() {
-    assertThat(JourneyCatalog.niches()).hasSize(8);
+    assertThat(JourneyCatalog.niches()).hasSize(13);
     assertThat(JourneyCatalog.languages()).hasSize(7);
     assertThat(JourneyCatalog.voices()).hasSize(12);
     assertThat(JourneyCatalog.musicPresets()).hasSize(8);
@@ -31,7 +31,26 @@ class JourneyCatalogTest {
             "Polaroid",
             "Realism",
             "Fantastic");
-    assertThat(JourneyCatalog.captionStyles()).hasSize(9);
+    assertThat(JourneyCatalog.captionStyles()).hasSize(12);
+    assertThat(
+            JourneyCatalog.captionStyles().stream().map(JourneyCatalog.CaptionStyle::name).toList())
+        .containsExactly(
+            "Bold Stroke",
+            "Red Highlight",
+            "Sleek",
+            "Karaoke",
+            "Majestic",
+            "Beast",
+            "Classic",
+            "Minimal",
+            "Shadow Pop",
+            "Elegant",
+            "Pixel",
+            "Clarity");
+    assertThat(JourneyCatalog.niche("school-gossip"))
+        .get()
+        .extracting(JourneyCatalog.Niche::name)
+        .isEqualTo("School gossip");
     assertThat(JourneyCatalog.visualEffects()).hasSize(2);
     assertThat(JourneyCatalog.durations()).hasSize(4);
 

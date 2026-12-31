@@ -3,6 +3,8 @@ package com.yippilo.studio.domain.video;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.yippilo.studio.domain.content.JourneyCatalog;
+import com.yippilo.studio.domain.video.CaptionStyleCatalog.Family;
+import com.yippilo.studio.domain.video.CaptionStyleCatalog.Typeface;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -25,6 +27,32 @@ class CaptionStyleCatalogTest {
           CaptionStyleCatalog.find(style.id()).orElseThrow();
       assertThat(spec.wordByWord()).as(style.id()).isEqualTo(style.wordByWord());
     }
+  }
+
+  @Test
+  void burnsEveryStyleInTheFaceItsCardPreviews() {
+    assertThat(CaptionStyleCatalog.BOLD_STROKE.typeface().familyName()).isEqualTo("Poppins Black");
+    assertThat(CaptionStyleCatalog.RED_HIGHLIGHT.typeface().familyName())
+        .isEqualTo("Poppins Black");
+    assertThat(CaptionStyleCatalog.SLEEK.typeface().familyName()).isEqualTo("Montserrat Black");
+    assertThat(CaptionStyleCatalog.KARAOKE.typeface().familyName()).isEqualTo("DM Sans Black");
+    assertThat(CaptionStyleCatalog.MAJESTIC.typeface().familyName()).isEqualTo("Oswald");
+    assertThat(CaptionStyleCatalog.BEAST.typeface().familyName()).isEqualTo("Luckiest Guy");
+    assertThat(CaptionStyleCatalog.CLASSIC.typeface().familyName()).isEqualTo("Gelasio");
+    assertThat(CaptionStyleCatalog.MINIMAL.typeface().familyName()).isEqualTo("Inter");
+    assertThat(CaptionStyleCatalog.SHADOW_POP.typeface().familyName()).isEqualTo("Inter ExtraBold");
+    assertThat(CaptionStyleCatalog.ELEGANT.typeface().familyName())
+        .isEqualTo("Cormorant Garamond SemiBold");
+    assertThat(CaptionStyleCatalog.PIXEL.typeface().familyName()).isEqualTo("Press Start 2P");
+    assertThat(CaptionStyleCatalog.CLARITY.typeface().familyName()).isEqualTo("Inter ExtraBold");
+
+    // The unnamed fallback look keeps Noto Sans, and `family` follows the typeface's class.
+    assertThat(CaptionStyleCatalog.DEFAULT_BLOCK.typeface()).isEqualTo(Typeface.SANS);
+    assertThat(CaptionStyleCatalog.DEFAULT_BLOCK.family()).isEqualTo(Family.SANS);
+    assertThat(CaptionStyleCatalog.ELEGANT.family()).isEqualTo(Family.SERIF);
+    // The display faces are upright: only the style flags may slant or embolden a caption.
+    assertThat(CaptionStyleCatalog.MAJESTIC.italic()).isFalse();
+    assertThat(CaptionStyleCatalog.BEAST.italic()).isFalse();
   }
 
   @Test
