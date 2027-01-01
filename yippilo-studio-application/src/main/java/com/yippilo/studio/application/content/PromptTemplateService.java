@@ -164,6 +164,43 @@ public final class PromptTemplateService {
               idGenerator.nextId(), template.id(), 1, builtin.content(), null, now);
       return templateRepository.insertWithFirstVersionIfAbsent(template, version);
     });
+    upgradeUnmodifiedBuiltin(userId, builtin, now);
+  }
+
+  /**
+   * Moves a seeded built-in template to its current wording, but only when the active version is
+   * still verbatim (whitespace-normalised) one of the built-in contents that shipped before it — a
+   * creator's own edit is never overwritten, and a template that already carries the current
+   * wording is left alone (REQ-VQ-11, T006).
+   */
+  private void upgradeUnmodifiedBuiltin(UUID userId, BuiltinPrompts.Builtin builtin, Instant now) {
+    List<String> previous = BuiltinPrompts.previousContents(builtin.templateKey());
+    if (previous.isEmpty()) {
+      return;
+    }
+    PromptTemplate template =
+        templateRepository.findByUserAndKey(userId, builtin.templateKey()).orElse(null);
+    if (template == null) {
+      return;
+    }
+    String active =
+        templateRepository
+            .findVersion(template.id(), template.activeVersion())
+            .map(PromptTemplateVersion::content)
+            .orElse("");
+    String normalisedActive = BuiltinPrompts.normalise(active);
+    String normalisedCurrent = BuiltinPrompts.normalise(builtin.content());
+    if (normalisedActive.equals(normalisedCurrent)) {
+      return;
+    }
+    boolean unmodifiedSeeded =
+        previous.stream().map(BuiltinPrompts::normalise).anyMatch(normalisedActive::equals);
+    if (!unmodifiedSeeded) {
+      return;
+    }
+    transactions.inTransaction(() ->
+        persistVersion(
+            null, userId, builtin.templateKey(), builtin.kind(), builtin.content(), now));
   }
 
   private View toView(PromptTemplate template) {

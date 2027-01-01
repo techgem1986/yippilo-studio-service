@@ -46,7 +46,9 @@ public final class SeriesService {
       String mode,
       Boolean brandingEnabled,
       String brandName,
-      UUID brandLogoAssetId) {}
+      UUID brandLogoAssetId,
+      /** Open with the two-second welcome frame instead of story-first; null means story-first. */
+      Boolean brandIntroEnabled) {}
 
   /** Partial update command; null members keep the current value. */
   public record UpdateSeriesCommand(
@@ -67,7 +69,9 @@ public final class SeriesService {
       Map<String, Object> budget,
       Boolean brandingEnabled,
       String brandName,
-      UUID brandLogoAssetId) {}
+      UUID brandLogoAssetId,
+      /** Open with the two-second welcome frame instead of story-first; null keeps the current. */
+      Boolean brandIntroEnabled) {}
 
   private final ContentSeriesRepository seriesRepository;
   private final NicheRepository nicheRepository;
@@ -198,7 +202,11 @@ public final class SeriesService {
               now,
               mode,
               Branding.of(
-                  command.brandingEnabled(), command.brandName(), command.brandLogoAssetId()));
+                  command.brandingEnabled(),
+                  command.brandName(),
+                  command.brandLogoAssetId(),
+                  command.brandIntroEnabled()),
+              false);
     } catch (IllegalArgumentException exception) {
       throw ContentErrors.invalid("INVALID_SERIES", exception);
     }
@@ -262,7 +270,10 @@ public final class SeriesService {
                 existing
                     .branding()
                     .with(
-                        command.brandingEnabled(), command.brandName(), command.brandLogoAssetId()),
+                        command.brandingEnabled(),
+                        command.brandName(),
+                        command.brandLogoAssetId(),
+                        command.brandIntroEnabled()),
                 now);
       } catch (IllegalArgumentException exception) {
         throw ContentErrors.invalid("INVALID_SERIES", exception);

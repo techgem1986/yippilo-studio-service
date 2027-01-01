@@ -13,7 +13,13 @@ public enum TaskType {
   VIDEO_GENERATION(Capability.VIDEO),
   VOICE_GENERATION(Capability.SPEECH),
   SPEECH_TO_TEXT(Capability.TRANSCRIBE),
-  MUSIC_GENERATION(Capability.MUSIC);
+  MUSIC_GENERATION(Capability.MUSIC),
+  /**
+   * Reads a generated picture — OCR for stray lettering and a subject/action verdict (P2.3). Routed
+   * like any other task, so an operator points it at a vision model and an unmapped task is an
+   * explicit "unavailable" rather than a silent pass.
+   */
+  VISUAL_CHECK(Capability.VISION);
 
   private final Capability requiredCapability;
 

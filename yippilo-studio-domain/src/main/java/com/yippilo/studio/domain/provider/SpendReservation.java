@@ -81,4 +81,10 @@ public record SpendReservation(
         createdAt,
         now);
   }
+
+  public SpendReservation uncertain(Instant now) {
+    return new SpendReservation(
+        id, userId, credentialId, providerId, modelId, seriesId, task, idempotencyKey, currency,
+        reservedAmount, settledAmount, ReservationState.UNCERTAIN, createdAt, now);
+  }
 }

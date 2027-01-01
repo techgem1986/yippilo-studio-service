@@ -17,6 +17,7 @@ import com.yippilo.studio.application.social.port.SocialPublishingProvider.Publi
 import com.yippilo.studio.application.social.port.SocialPublishingProvider.PublishingProviderException;
 import com.yippilo.studio.application.social.port.SocialPublishingProvider.SocialAccountCredentials;
 import com.yippilo.studio.application.social.port.SocialPublishingProvider.UploadSession;
+import com.yippilo.studio.application.video.RenderQualityGate;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.application.video.port.VideoRenderRepository;
 import com.yippilo.studio.domain.shared.PageResult;
@@ -68,6 +69,9 @@ public final class PublishingJobService {
   private final EngagementRepository engagementRepository;
   private final SocialAccountService accountService;
   private final MediaDeliveryService mediaDeliveryService;
+  private final RenderQualityGate qualityGate;
+  private final com.yippilo.studio.application.video.port.QualityOverrideRepository
+      qualityOverrides;
   private final List<SocialPublishingProvider> publishingProviders;
   private final AuditPort auditPort;
   private final TransactionRunner transactions;
@@ -83,6 +87,8 @@ public final class PublishingJobService {
       EngagementRepository engagementRepository,
       SocialAccountService accountService,
       MediaDeliveryService mediaDeliveryService,
+      RenderQualityGate qualityGate,
+      com.yippilo.studio.application.video.port.QualityOverrideRepository qualityOverrides,
       List<SocialPublishingProvider> publishingProviders,
       AuditPort auditPort,
       TransactionRunner transactions,
@@ -96,6 +102,8 @@ public final class PublishingJobService {
     this.engagementRepository = engagementRepository;
     this.accountService = accountService;
     this.mediaDeliveryService = mediaDeliveryService;
+    this.qualityGate = qualityGate == null ? RenderQualityGate.reportOnly() : qualityGate;
+    this.qualityOverrides = qualityOverrides;
     this.publishingProviders = publishingProviders;
     this.auditPort = auditPort;
     this.transactions = transactions;
@@ -639,6 +647,52 @@ public final class PublishingJobService {
     if (render.outputObjectKey() == null || render.outputObjectKey().isBlank()) {
       throw ApplicationException.conflict(
           "VIDEO_NOT_RENDERED", "The latest successful render has no output object to publish.");
+    }
+    // A successful render is not proof of quality approval: the quality report stored on exactly
+    // this render is what authorizes (or holds) the upload, at job creation and again immediately
+    // before the upload (REQ-VQ-09).
+    RenderQualityGate.Decision gate = qualityGate.check(render);
+    if (gate.holding()) {
+      auditPort.record(
+          new AuditEntry(
+              project.userId(),
+              null,
+              gate.allowed()
+                  ? "PUBLISHING_QUALITY_GATE_OBSERVED"
+                  : "PUBLISHING_QUALITY_GATE_BLOCKED",
+              "video_render",
+              render.id().toString(),
+              Map.of(
+                  "code", gate.code(),
+                  "detail", gate.detail(),
+                  "mode", qualityGate.mode().name())));
+    }
+    if (!gate.allowed()) {
+      // An audited, owner-authorized override of exactly this render authorizes the upload — the
+      // codes it overrode stay on the record, so a held video is never reported as having passed
+      // (P3.3, REQ-VQ-09).
+      com.yippilo.studio.domain.video.QualityOverride override =
+          qualityOverrides == null
+              ? null
+              : qualityOverrides.findByRenderId(render.id()).orElse(null);
+      if (override != null) {
+        auditPort.record(
+            new AuditEntry(
+                project.userId(),
+                override.createdBy(),
+                "PUBLISHING_QUALITY_GATE_OVERRIDDEN",
+                "video_render",
+                render.id().toString(),
+                Map.of(
+                    "code", gate.code(),
+                    "mode", qualityGate.mode().name(),
+                    "blockingCodes", override.blockingCodes(),
+                    "reason", override.reason())));
+        return render;
+      }
+      throw ApplicationException.conflict(
+          gate.code(),
+          gate.detail() + " Review the video and re-render before it is published again.");
     }
     return render;
   }

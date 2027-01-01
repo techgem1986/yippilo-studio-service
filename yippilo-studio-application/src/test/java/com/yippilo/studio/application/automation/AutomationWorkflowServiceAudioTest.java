@@ -29,9 +29,15 @@ import com.yippilo.studio.domain.automation.AutomationRun;
 import com.yippilo.studio.domain.automation.AutomationStage;
 import com.yippilo.studio.domain.automation.RunOutcome;
 import com.yippilo.studio.domain.content.AspectRatio;
+import com.yippilo.studio.domain.content.ApprovalMode;
+import com.yippilo.studio.domain.content.Branding;
+import com.yippilo.studio.domain.content.ContentSeries;
 import com.yippilo.studio.domain.content.Script;
 import com.yippilo.studio.domain.content.ScriptScene;
 import com.yippilo.studio.domain.content.ScriptStatus;
+import com.yippilo.studio.domain.content.SeriesBudget;
+import com.yippilo.studio.domain.content.SeriesMode;
+import com.yippilo.studio.domain.content.SeriesSchedule;
 import com.yippilo.studio.domain.content.Topic;
 import com.yippilo.studio.domain.content.TopicStatus;
 import com.yippilo.studio.domain.jobs.BackgroundJob;
@@ -80,6 +86,7 @@ class AutomationWorkflowServiceAudioTest {
   private ScriptService scriptService;
   private VideoProjectService videoProjectService;
   private MediaGenerationService mediaGenerationService;
+  private ContentSeriesRepository seriesRepository;
   private AutomationWorkflowService service;
 
   @BeforeEach
@@ -91,6 +98,7 @@ class AutomationWorkflowServiceAudioTest {
     scriptService = mock(ScriptService.class);
     videoProjectService = mock(VideoProjectService.class);
     mediaGenerationService = mock(MediaGenerationService.class);
+    seriesRepository = mock(ContentSeriesRepository.class);
     service =
         new AutomationWorkflowService(
             configRepository,
@@ -98,7 +106,7 @@ class AutomationWorkflowServiceAudioTest {
             admissionService,
             topicService,
             scriptService,
-            mock(ContentSeriesRepository.class),
+            seriesRepository,
             videoProjectService,
             mock(VideoRenderService.class),
             mediaGenerationService,
@@ -260,6 +268,39 @@ class AutomationWorkflowServiceAudioTest {
         .contains("Background music skipped: TASK_NOT_ROUTED");
     verify(videoProjectService, never())
         .updateSettings(eq(ACTOR_ID), eq(USER_ID), eq(PROJECT_ID), any());
+  }
+
+  @Test
+  void newSeriesWithoutPresetDoesNotGeneratePaidMusic() {
+    when(seriesRepository.findById(SERIES_ID)).thenReturn(Optional.of(series(false, List.of())));
+    when(mediaGenerationService.generateNarration(eq(ACTOR_ID), eq(USER_ID), any()))
+        .thenReturn(succeededJob("VOICE_GENERATION", NARRATION_ASSET_ID));
+
+    service.executeRun(RUN_ID);
+
+    verify(mediaGenerationService, never()).generateMusic(any(), any(), any());
+    verify(mediaGenerationService, never()).generateStudioMusic(any(), any(), any());
+  }
+
+  @Test
+  void unavailablePresetDoesNotFallBackToPaidMusicForNewSeries() {
+    when(seriesRepository.findById(SERIES_ID))
+        .thenReturn(Optional.of(series(false, List.of("creepy-melody"))));
+    when(mediaGenerationService.generateStudioMusic(eq(ACTOR_ID), eq(USER_ID), any()))
+        .thenThrow(ApplicationException.validation("MUSIC_UNAVAILABLE", "Unavailable"));
+
+    AutomationRun finished = service.executeRun(RUN_ID);
+
+    verify(mediaGenerationService, never()).generateMusic(any(), any(), any());
+    assertThat(finished.note()).contains("Background music skipped: MUSIC_UNAVAILABLE");
+  }
+
+  private static ContentSeries series(boolean legacyFallback, List<String> presets) {
+    return new ContentSeries(
+        SERIES_ID, USER_ID, "Series", null, "Niche", "English", "Calm", "Everyone", 30,
+        AspectRatio.PORTRAIT, "Cinematic", "", presets, "", List.of(), true,
+        ApprovalMode.FULLY_AUTOMATED, SeriesSchedule.defaultSchedule(),
+        SeriesBudget.defaultBudget(), NOW, NOW, SeriesMode.SERIES, Branding.NONE, legacyFallback);
   }
 
   private static BackgroundJob succeededJob(String type, UUID entityId) {

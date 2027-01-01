@@ -1,6 +1,7 @@
 package com.yippilo.studio.api.security;
 
 import jakarta.servlet.DispatcherType;
+import com.yippilo.studio.application.identity.port.UserRepository;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -27,7 +28,8 @@ public class SecurityConfiguration {
 
   @Bean
   public SecurityFilterChain apiSecurityFilterChain(
-      HttpSecurity http, SecurityContextRepository securityContextRepository) throws Exception {
+      HttpSecurity http, SecurityContextRepository securityContextRepository,
+      FirebaseProperties firebaseProperties, UserRepository users) throws Exception {
     CsrfTokenRequestAttributeHandler csrfRequestHandler = new CsrfTokenRequestAttributeHandler();
 
     http.csrf(csrf ->
@@ -46,6 +48,9 @@ public class SecurityConfiguration {
                         "Permissions-Policy", "camera=(), microphone=(), geolocation=()"))
                 .addHeaderWriter(apiContentSecurityPolicy()))
         .securityContext(context -> context.securityContextRepository(securityContextRepository))
+        .addFilterBefore(
+            new FirebaseSessionFilter(firebaseProperties, users),
+            org.springframework.security.web.access.intercept.AuthorizationFilter.class)
         .authorizeHttpRequests(authorize ->
             authorize
                 .dispatcherTypeMatchers(DispatcherType.ERROR)
@@ -69,11 +74,17 @@ public class SecurityConfiguration {
                 .requestMatchers(
                     HttpMethod.POST,
                     "/api/v1/auth/login",
-                    "/api/v1/auth/logout",
                     "/api/v1/auth/register",
                     "/api/v1/auth/verify-email",
                     "/api/v1/auth/password-reset/request",
                     "/api/v1/auth/password-reset/confirm")
+                .access((authentication, context) ->
+                    new org.springframework.security.authorization.AuthorizationDecision(
+                        !firebaseProperties.enabled()))
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/api/v1/auth/logout",
+                    "/api/v1/auth/firebase-login")
                 .permitAll()
                 .anyRequest()
                 .authenticated())

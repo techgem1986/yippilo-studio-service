@@ -37,6 +37,7 @@ import com.yippilo.studio.application.social.port.SocialOAuthAppRepository;
 import com.yippilo.studio.application.social.port.SocialOAuthCredentialSource;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider;
 import com.yippilo.studio.application.social.port.SocialPublishingProvider;
+import com.yippilo.studio.application.video.RenderQualityGate;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.application.video.port.VideoRenderRepository;
 import java.time.Clock;
@@ -245,6 +246,8 @@ public class SocialConfiguration {
       EngagementRepository engagementRepository,
       SocialAccountService accountService,
       MediaDeliveryService mediaDeliveryService,
+      RenderQualityGate qualityGate,
+      com.yippilo.studio.application.video.port.QualityOverrideRepository qualityOverrides,
       List<SocialPublishingProvider> publishingProviders,
       AuditPort auditPort,
       TransactionRunner transactions,
@@ -259,6 +262,8 @@ public class SocialConfiguration {
         engagementRepository,
         accountService,
         mediaDeliveryService,
+        qualityGate,
+        qualityOverrides,
         publishingProviders,
         auditPort,
         transactions,

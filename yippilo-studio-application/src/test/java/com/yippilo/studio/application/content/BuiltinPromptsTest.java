@@ -27,6 +27,18 @@ class BuiltinPromptsTest {
     assertThat(BuiltinPrompts.topic().content()).contains("TITLE | ANGLE | SCORE");
     assertThat(BuiltinPrompts.script().content()).contains("[HOOK]").contains("[SHOT 1]");
     assertThat(BuiltinPrompts.script().content()).contains("SAY:").contains("SHOW:");
+    // The script template asks for the negative action and forbids requesting lettering.
+    assertThat(BuiltinPrompts.script().content())
+        .contains("NOT:")
+        .contains("never ask a SHOW line for lettering");
+    assertThat(BuiltinPrompts.previousContents(BuiltinPrompts.SCRIPT_KEY))
+        .hasSize(1)
+        .allSatisfy(previous ->
+            assertThat(previous)
+                .as("the archived built-in is the wording that shipped before NOT:")
+                .doesNotContain("NOT:")
+                .contains("SHOW:"));
+    assertThat(BuiltinPrompts.previousContents("no_such_key")).isEmpty();
     assertThat(BuiltinPrompts.rewrite().content()).contains("Rewrite the script below");
     assertThat(BuiltinPrompts.hook().content()).contains("alternative opening hook");
     assertThat(BuiltinPrompts.hook().content()).contains("twelve words or fewer");

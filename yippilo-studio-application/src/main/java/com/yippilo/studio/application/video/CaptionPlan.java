@@ -13,7 +13,10 @@ import java.util.List;
  * fits is decided by the renderer ({@link FitCheck}) — the cue is measured with the real caption
  * font and frame width, so a cue that would need more than the allowed lines is split into two cues
  * instead of being ellipsized. Cue windows are spread across the scene duration in proportion to
- * the text each cue carries, or taken from measured word timings when available.
+ * the text each cue carries, or taken from measured word timings when available. A word-timed cue
+ * ends on the start of the next cue's first word and the last cue of a scene ends a bounded {@link
+ * #READING_HOLD_SECONDS reading time} after its last word — never at the scene end, which the
+ * renderer stretches by the cross-fade overlap.
  */
 public final class CaptionPlan {
 
@@ -50,6 +53,15 @@ public final class CaptionPlan {
   private static final int MAX_CUE_WORDS = 5;
   private static final int SHORT_CUE_WORDS = 1;
   private static final String CLAUSE_BREAKS = ",;:—–";
+
+  /**
+   * Longest time a caption stays on screen after its last spoken word: a caption is read while it
+   * is spoken and for a moment after, never over the transition tail of the next picture. Without
+   * this bound a word-timed cue stretched to the scene end, and because the renderer extends a
+   * scene's duration by its transition overlap, the last cue of one scene overlapped the first cue
+   * of the next one (REQ-VQ-05, REQ-VQ-06).
+   */
+  public static final BigDecimal READING_HOLD_SECONDS = new BigDecimal("1.000");
 
   /** Character/word budget used when no renderer measurement was supplied. */
   public static final FitCheck DEFAULT_FIT =
@@ -120,6 +132,7 @@ public final class CaptionPlan {
       return null;
     }
     double sceneEnd = sceneDurationSeconds.doubleValue();
+    double hold = READING_HOLD_SECONDS.doubleValue();
     List<Cue> cues = new ArrayList<>(texts.size());
     int cursor = 0;
     for (int index = 0; index < texts.size(); index++) {
@@ -127,11 +140,14 @@ public final class CaptionPlan {
       int length = words(text);
       double startValue =
           Math.min(Math.max(wordStartSeconds.get(cursor).doubleValue(), 0), sceneEnd);
-      double nextStart =
+      // A cue ends on the next cue's first spoken word; the last cue is held for a bounded reading
+      // time after its own last word instead of running to the scene end, which the renderer
+      // stretches by the cross-fade overlap and which the next scene's first cue starts inside.
+      double ceiling =
           cursor + length < wordStartSeconds.size()
               ? wordStartSeconds.get(cursor + length).doubleValue()
-              : sceneEnd;
-      double finishValue = Math.min(Math.max(nextStart, startValue + 0.05), sceneEnd);
+              : wordStartSeconds.get(cursor + length - 1).doubleValue() + hold;
+      double finishValue = Math.min(Math.max(ceiling, startValue + 0.05), sceneEnd);
       cues.add(
           new Cue(
               text,
@@ -197,6 +213,7 @@ public final class CaptionPlan {
       totalChars += Math.max(1, word.length());
     }
     boolean timed = wordStartSeconds != null && wordStartSeconds.size() >= words.size();
+    double hold = READING_HOLD_SECONDS.doubleValue();
     List<Cue> cues = new ArrayList<>(words.size());
     double cursor = 0;
     for (int index = 0; index < words.size(); index++) {
@@ -204,8 +221,12 @@ public final class CaptionPlan {
       double endValue;
       if (timed) {
         startValue = Math.max(0, Math.min(wordStartSeconds.get(index).doubleValue(), sceneEnd));
+        // The spoken word owns the frame until the next word; the last word is held for the
+        // bounded reading time rather than until the (transition-extended) scene end.
         double next =
-            index + 1 < words.size() ? wordStartSeconds.get(index + 1).doubleValue() : sceneEnd;
+            index + 1 < words.size()
+                ? wordStartSeconds.get(index + 1).doubleValue()
+                : startValue + hold;
         endValue = Math.min(Math.max(next, startValue + 0.05), sceneEnd);
       } else {
         double span = sceneEnd * Math.max(1, words.get(index).length()) / totalChars;

@@ -151,6 +151,36 @@ public final class NarrationTimeline {
   }
 
   /**
+   * Output-time position where each scene becomes fully visible, using exactly the arithmetic the
+   * FFmpeg command builder uses for its {@code xfade} offsets and overlaps: scene {@code i} starts
+   * at the sum of the earlier durations minus the overlaps the earlier transitions consume. Cut
+   * transitions consume nothing; a cross-fade of {@code td} seconds makes the next scene visible
+   * {@code td} seconds before the previous one has finished.
+   *
+   * <p>Captions, cuts and narration have to be placed on this one clock: a scene's captions may not
+   * run past the moment the next scene becomes visible (REQ-VQ-06).
+   */
+  public static List<BigDecimal> sceneStarts(
+      List<BigDecimal> durations, List<TransitionKind> transitions) {
+    if (durations == null || durations.isEmpty()) {
+      return List.of();
+    }
+    List<BigDecimal> rounded = rounded(durations);
+    List<BigDecimal> starts = new ArrayList<>(rounded.size());
+    BigDecimal running = BigDecimal.ZERO;
+    for (int index = 0; index < rounded.size(); index++) {
+      starts.add(running.setScale(3, RoundingMode.HALF_UP));
+      if (index + 1 < rounded.size()) {
+        running =
+            running
+                .add(rounded.get(index))
+                .subtract(transitionDuration(index, rounded, transitions));
+      }
+    }
+    return starts;
+  }
+
+  /**
    * Scene durations that place the fully-visible cuts at {@code cuts} and keep the total length at
    * the last cut even when cross-fade transitions overlap.
    */

@@ -4,6 +4,7 @@ import com.yippilo.studio.application.jobs.JobService;
 import com.yippilo.studio.application.media.ForcedAligner;
 import com.yippilo.studio.application.media.MediaObjectKeys;
 import com.yippilo.studio.application.media.NarrationTimings;
+import com.yippilo.studio.application.media.SceneTextQaService;
 import com.yippilo.studio.application.media.port.MediaAssetRepository;
 import com.yippilo.studio.application.media.port.ObjectStorageException;
 import com.yippilo.studio.application.media.port.ObjectStoragePort;
@@ -19,6 +20,7 @@ import com.yippilo.studio.application.video.port.VideoRenderRepository;
 import com.yippilo.studio.application.video.port.VideoSceneRepository;
 import com.yippilo.studio.domain.content.AspectRatio;
 import com.yippilo.studio.domain.content.Branding;
+import com.yippilo.studio.domain.media.AssetSource;
 import com.yippilo.studio.domain.media.MediaAsset;
 import com.yippilo.studio.domain.media.MediaAssetVersion;
 import com.yippilo.studio.domain.media.MediaKind;
@@ -95,6 +97,9 @@ public final class VideoRenderExecutor {
   private final Clock clock;
   private final Path workDirRoot;
 
+  /** Optional OCR of generated stills (P2.3); null when the operator has not enabled it. */
+  private final SceneTextQaService sceneTextQa;
+
   public VideoRenderExecutor(
       VideoProjectRepository projectRepository,
       VideoSceneRepository sceneRepository,
@@ -108,6 +113,36 @@ public final class VideoRenderExecutor {
       TransactionRunner transactions,
       Clock clock,
       Path workDirRoot) {
+    this(
+        projectRepository,
+        sceneRepository,
+        renderRepository,
+        assetRepository,
+        storage,
+        mediaRenderer,
+        textOverlayRenderer,
+        jobService,
+        auditPort,
+        transactions,
+        clock,
+        workDirRoot,
+        null);
+  }
+
+  public VideoRenderExecutor(
+      VideoProjectRepository projectRepository,
+      VideoSceneRepository sceneRepository,
+      VideoRenderRepository renderRepository,
+      MediaAssetRepository assetRepository,
+      ObjectStoragePort storage,
+      MediaRenderer mediaRenderer,
+      TextOverlayRenderer textOverlayRenderer,
+      JobService jobService,
+      AuditPort auditPort,
+      TransactionRunner transactions,
+      Clock clock,
+      Path workDirRoot,
+      SceneTextQaService sceneTextQa) {
     this.projectRepository = projectRepository;
     this.sceneRepository = sceneRepository;
     this.renderRepository = renderRepository;
@@ -120,6 +155,7 @@ public final class VideoRenderExecutor {
     this.transactions = transactions;
     this.clock = clock;
     this.workDirRoot = workDirRoot.toAbsolutePath().normalize();
+    this.sceneTextQa = sceneTextQa;
   }
 
   /** Runs one render attempt; never throws, all failures are persisted on render/job/project. */
@@ -288,11 +324,14 @@ public final class VideoRenderExecutor {
     int height = render.resolution().height(render.aspectRatio());
     Path musicFile = stageTrack(snapshot.music(), workDir, "music");
     Path narrationFile = stageTrack(snapshot.narration(), workDir, "narration");
-    // Branded renders open with a welcome frame (logo + brand name) and close with a
-    // "Like & Follow" frame; the narration starts after the welcome frame, so every caption and
-    // cut is shifted by its length.
+    // A branded render keeps the brand as a top-right watermark and closes with a "Like & Follow"
+    // frame. It opens with the two-second welcome frame only when the series asked for it: the
+    // default for new series is story-first, so the first story beat is visible from the first
+    // frame (REQ-VQ-07). Narration delay, caption anchors and the title window are all derived from
+    // the intro length, so switching the policy moves the whole timeline with it.
     Branding branding = project.branding();
-    BigDecimal introSeconds = branding.enabled() ? BRAND_INTRO_SECONDS : BigDecimal.ZERO;
+    BigDecimal introSeconds =
+        branding.opensWithWelcomeFrame() ? BRAND_INTRO_SECONDS : BigDecimal.ZERO;
     BigDecimal outroSeconds = branding.enabled() ? BRAND_OUTRO_SECONDS : BigDecimal.ZERO;
     List<BigDecimal> plannedDurations = new ArrayList<>();
     List<TransitionKind> transitions = new ArrayList<>();
@@ -307,13 +346,21 @@ public final class VideoRenderExecutor {
     NarrationTiming timing =
         NarrationTiming.plan(
             snapshot.scenes().stream().map(s -> s.scene().narration()).toList(), wordTimings);
-    List<BigDecimal> durations =
+    AlignedNarration aligned =
         alignToNarration(plannedDurations, transitions, narrationFile, timing.cutSeconds());
+    List<BigDecimal> durations = aligned.durations();
+    String timingIssue = mergeIssue(timing.issue(), aligned.issue());
+    // One clock for everything the renderer lays out: the same overlap arithmetic the FFmpeg
+    // command builder uses for its xfade offsets decides where each scene starts and where the
+    // next one becomes visible. A scene's captions may not run past that moment (REQ-VQ-06).
+    List<BigDecimal> sceneStarts = NarrationTimeline.sceneStarts(durations, transitions);
+    int sceneCount = snapshot.scenes().size();
     CaptionStyleCatalog.CaptionStyleSpec captionStyle =
         CaptionStyleCatalog.resolve(project.captionStyle(), project.subtitleStyle());
     List<MediaRenderer.SceneInput> sceneInputs = new ArrayList<>();
     List<AssSubtitleWriter.TimedCue> timedCues = new ArrayList<>();
-    if (branding.enabled()) {
+    List<RenderQualityCheck.ImageText> imageTextResults = new ArrayList<>();
+    if (branding.opensWithWelcomeFrame()) {
       Path introFile = workDir.resolve("brand-intro.png");
       writeFile(
           introFile,
@@ -329,7 +376,6 @@ public final class VideoRenderExecutor {
               List.of(),
               true));
     }
-    BigDecimal accumulatedStart = introSeconds;
     for (int index = 0; index < snapshot.scenes().size(); index++) {
       SceneSnapshot sceneSnapshot = snapshot.scenes().get(index);
       int sceneNumber = index + 1;
@@ -342,39 +388,51 @@ public final class VideoRenderExecutor {
                   + "."
                   + MediaObjectKeys.extensionForContentType(version.contentType()));
       copyObject(version.objectKey(), inputFile);
-      BigDecimal duration = durations.get(index);
-      // With cross-fades the scene's visible start is its cut point, not the sum of durations.
-      // Word timings are relative to the narration, which starts after the welcome frame, so the
-      // frame's length is added to every video-time position.
-      BigDecimal sceneStart;
-      BigDecimal narrationStart;
-      if (timing.aligned() && index > 0) {
-        narrationStart = timing.cutSeconds().get(index - 1);
-        sceneStart = introSeconds.add(narrationStart);
-      } else if (timing.aligned()) {
-        narrationStart = BigDecimal.ZERO;
-        sceneStart = introSeconds;
-      } else {
-        narrationStart = accumulatedStart;
-        sceneStart = accumulatedStart;
+      // Lettering check (P2.3, REQ-VQ-03): only stills this pipeline generated are ever read, and
+      // only when the operator turned the visual check on. Uploaded media is never sent out.
+      if (sceneTextQa != null && shouldCheckLettering(sceneSnapshot)) {
+        imageTextResults.add(
+            checkLettering(userId, project, sceneSnapshot, inputFile, sceneNumber));
       }
+      BigDecimal duration = durations.get(index);
+      // Word timings are relative to the narration, which starts after the welcome frame, so the
+      // frame's length is added to every video-time position. A scene's caption window ends where
+      // the next scene becomes visible; with a cross-fade that is before this scene's own clip
+      // ends, and the next scene's first cue starts inside that overlap.
+      BigDecimal sceneStart = introSeconds.add(sceneStarts.get(index));
+      BigDecimal narrationStart =
+          timing.aligned()
+              ? index == 0 ? BigDecimal.ZERO : timing.cutSeconds().get(index - 1)
+              : sceneStarts.get(index);
+      BigDecimal captionAnchor = timing.aligned() ? introSeconds.add(narrationStart) : sceneStart;
+      BigDecimal visibleEnd =
+          introSeconds.add(
+              index + 1 < sceneCount
+                  ? sceneStarts.get(index + 1)
+                  : sceneStarts.get(index).add(duration));
+      BigDecimal captionDuration = visibleEnd.subtract(captionAnchor).max(BigDecimal.ZERO);
       List<BigDecimal> wordStartSeconds = timing.sceneWordStartSeconds(index, narrationStart);
       for (CaptionPlan.Cue cue :
-          captionPlan(scene, duration, width, height, captionStyle, wordStartSeconds)) {
+          captionPlan(scene, captionDuration, width, height, captionStyle, wordStartSeconds)) {
+        BigDecimal cueStart = captionAnchor.add(cue.startSeconds());
+        BigDecimal cueEnd = captionAnchor.add(cue.endSeconds()).min(visibleEnd);
+        if (cueEnd.compareTo(cueStart) <= 0) {
+          continue;
+        }
         timedCues.add(
             new AssSubtitleWriter.TimedCue(
                 cue.text(),
-                sceneStart.add(cue.startSeconds()),
-                sceneStart.add(cue.endSeconds()),
+                cueStart,
+                cueEnd,
                 cue.words().stream()
                     .map(word ->
                         new AssSubtitleWriter.TimedWord(
                             word.text(),
-                            sceneStart.add(word.startSeconds()),
-                            sceneStart.add(word.endSeconds())))
+                            captionAnchor.add(word.startSeconds()).min(cueEnd),
+                            captionAnchor.add(word.endSeconds()).min(cueEnd)))
                     .toList()));
       }
-      boolean lastScene = index == snapshot.scenes().size() - 1;
+      boolean lastScene = index == sceneCount - 1;
       sceneInputs.add(
           new MediaRenderer.SceneInput(
               inputFile,
@@ -385,7 +443,6 @@ public final class VideoRenderExecutor {
               lastScene && branding.enabled() ? TransitionKind.CUT : scene.transition(),
               List.of(),
               coverCrop(sceneSnapshot, project.aspectRatio())));
-      accumulatedStart = sceneStart.add(duration);
     }
     if (branding.enabled()) {
       Path outroFile = workDir.resolve("brand-outro.png");
@@ -402,6 +459,14 @@ public final class VideoRenderExecutor {
     }
     Path subtitleFile = workDir.resolve("captions.ass");
     Path fontsDir = CaptionFonts.materialize(workDir.resolve("fonts"));
+    // The subtitle writer snaps every window to the centisecond grid ASS can store and trims a cue
+    // that would still overlap its neighbour. Whatever it had to repair is reported rather than
+    // hidden: a non-empty repair list means the timing handed to it was wrong (REQ-VQ-05).
+    List<String> captionRepairs =
+        AssSubtitleWriter.problems(timedCues).stream()
+            .map(AssSubtitleWriter.CueProblem::code)
+            .distinct()
+            .toList();
     writeFile(
         subtitleFile,
         AssSubtitleWriter.write(
@@ -420,18 +485,44 @@ public final class VideoRenderExecutor {
                 .map(sceneSnapshot -> {
                   Map<String, Object> metadata = sceneSnapshot.version().metadata();
                   Object luma = metadata.get("meanLuma");
+                  int sceneNumber = sceneSnapshot.scene().sceneNumber();
                   return new RenderQualityCheck.Scene(
-                      sceneSnapshot.scene().sceneNumber(),
+                      sceneNumber,
                       sceneSnapshot.scene().durationSeconds(),
                       sceneSnapshot.scene().narration(),
                       sceneSnapshot.scene().subtitle(),
                       sceneSnapshot.asset().width(),
                       sceneSnapshot.asset().height(),
-                      luma instanceof Number number ? number.doubleValue() : null);
+                      luma instanceof Number number ? number.doubleValue() : null,
+                      // The duration the picture really has on screen and which asset it is: pacing
+                      // and repeated stills are judged on what was rendered, not on the authored
+                      // numbers (REQ-VQ-08).
+                      durations.get(sceneNumber - 1),
+                      sceneSnapshot.scene().assetId() == null
+                          ? null
+                          : sceneSnapshot.scene().assetId().toString());
                 })
                 .toList(),
             narrationFile != null,
-            !timing.aligned());
+            !timing.aligned(),
+            null,
+            timingIssue);
+    // Checked on the cue windows the renderer produced, before the writer repairs them: an overlap
+    // here is a timeline bug and blocks the publish, not something the writer may quietly fix.
+    qualityReport =
+        RenderQualityCheck.withCaptionWindows(
+            qualityReport,
+            timedCues.stream()
+                .map(cue ->
+                    new RenderQualityCheck.CueWindow(
+                        cue.startSeconds(), cue.endSeconds(), cue.text()))
+                .toList());
+    qualityReport = RenderQualityCheck.withCaptionRepairs(qualityReport, captionRepairs);
+    if (!imageTextResults.isEmpty()) {
+      qualityReport = RenderQualityCheck.withImageTextFindings(qualityReport, imageTextResults);
+    }
+    BigDecimal expectedDuration =
+        introSeconds.add(NarrationTimeline.totalDuration(durations, transitions)).add(outroSeconds);
     renderAudioAndOutput(
         jobId,
         render,
@@ -447,7 +538,55 @@ public final class VideoRenderExecutor {
         narrationFile,
         subtitleFile,
         fontsDir,
-        qualityReport);
+        qualityReport,
+        expectedDuration);
+  }
+
+  /**
+   * True when the lettering check applies to this scene: a still the pipeline generated itself. A
+   * creator's own upload is never sent to a third-party detector (REQ-VQ-03 privacy boundary).
+   */
+  private static boolean shouldCheckLettering(SceneSnapshot snapshot) {
+    return snapshot.asset().source() == AssetSource.AI
+        && snapshot.asset().kind() == MediaKind.IMAGE
+        && snapshot.version().contentType() != null
+        && snapshot.version().contentType().startsWith("image/");
+  }
+
+  /**
+   * Reads one generated still through the routed vision model. A check that could not run comes
+   * back as an unknown finding; nothing here throws, so an unavailable detector never fails a
+   * render.
+   */
+  private RenderQualityCheck.ImageText checkLettering(
+      UUID userId, VideoProject project, SceneSnapshot snapshot, Path file, int sceneNumber) {
+    String assetId = snapshot.asset().id().toString();
+    byte[] bytes;
+    try {
+      bytes = Files.readAllBytes(file);
+    } catch (IOException exception) {
+      return RenderQualityCheck.ImageText.unavailable(
+          sceneNumber, assetId, "the picture could not be read");
+    }
+    SceneTextQaService.Result result =
+        sceneTextQa.check(
+            userId,
+            project.seriesId(),
+            bytes,
+            snapshot.version().contentType(),
+            SceneTextQaService.idempotencyKey(
+                snapshot.asset().id(),
+                snapshot.version().version(),
+                RenderQualityCheck.CHECK_VERSION),
+            "visual-check-" + assetId);
+    if (result.unavailable()) {
+      return RenderQualityCheck.ImageText.unavailable(sceneNumber, assetId, result.detail());
+    }
+    if (result.textFound()) {
+      return RenderQualityCheck.ImageText.lettering(
+          sceneNumber, assetId, result.text(), result.confidence());
+    }
+    return RenderQualityCheck.ImageText.clean(sceneNumber, assetId);
   }
 
   /**
@@ -504,35 +643,106 @@ public final class VideoRenderExecutor {
    * starts on its first spoken word and every caption cue starts on its first spoken word; without
    * stored timings ({@link #aligned()} false) the render falls back to estimated timing and is
    * marked "timing estimated".
+   *
+   * <p>The stored timings are only trusted when they belong to the narrated text: the same number
+   * of words, in narration order, with the same words. A transcription of a different text, a stale
+   * timing list or a single-scene project (which used to be rejected outright) is reported through
+   * {@link #issue()} instead of being treated as verified timing (REQ-VQ-05, REQ-VQ-06).
    */
   record NarrationTiming(
       List<Integer> sceneWordOffsets,
       List<BigDecimal> cutSeconds,
       List<WordTiming> words,
-      boolean aligned) {
+      boolean aligned,
+      String issue) {
 
     static NarrationTiming plan(List<String> sceneNarrations, List<WordTiming> words) {
+      List<List<String>> sceneWords = new ArrayList<>();
+      int totalWords = 0;
+      for (String narration : sceneNarrations == null ? List.<String>of() : sceneNarrations) {
+        List<String> tokens = ForcedAligner.words(narration);
+        sceneWords.add(tokens);
+        totalWords += tokens.size();
+      }
+      if (sceneWords.isEmpty()) {
+        return unaligned("the timeline has no scenes to align");
+      }
+      if (words == null || words.isEmpty()) {
+        return unaligned("no narration word timings are stored for the narration track");
+      }
+      if (totalWords == 0) {
+        return unaligned("the scenes carry no narration text to align to");
+      }
+      if (words.size() != totalWords) {
+        return unaligned(
+            "the narration has "
+                + totalWords
+                + " word(s) but the stored word timings have "
+                + words.size());
+      }
+      int previousStartMs = -1;
+      for (WordTiming word : words) {
+        if (word.startMs() < 0) {
+          return unaligned("a stored word timing starts before the narration does");
+        }
+        if (word.startMs() < previousStartMs) {
+          return unaligned("the stored word timings are not in narration order");
+        }
+        previousStartMs = word.startMs();
+      }
+      int mismatches = 0;
+      int cursor = 0;
+      for (List<String> tokens : sceneWords) {
+        for (String token : tokens) {
+          if (!sameWord(token, words.get(cursor).word())) {
+            mismatches++;
+          }
+          cursor++;
+        }
+      }
+      if (mismatches > totalWords / 10) {
+        return unaligned(
+            mismatches
+                + " of "
+                + totalWords
+                + " stored word timings do not match the narration text");
+      }
       List<Integer> offsets = new ArrayList<>();
       List<BigDecimal> cuts = new ArrayList<>();
-      int sceneCount = sceneNarrations.size();
-      int totalWords = 0;
-      for (String narration : sceneNarrations) {
-        totalWords += ForcedAligner.words(narration).size();
-      }
-      if (words.isEmpty() || sceneCount <= 1 || words.size() != totalWords) {
-        return new NarrationTiming(List.of(), List.of(), List.of(), false);
-      }
-      int cursor = 0;
-      for (int index = 0; index < sceneCount; index++) {
-        offsets.add(cursor);
+      int offset = 0;
+      for (int index = 0; index < sceneWords.size(); index++) {
+        offsets.add(offset);
         if (index > 0) {
           cuts.add(
-              BigDecimal.valueOf(words.get(cursor).startMs())
+              BigDecimal.valueOf(words.get(offset).startMs())
                   .divide(BigDecimal.valueOf(1000), 3, RoundingMode.HALF_UP));
         }
-        cursor += ForcedAligner.words(sceneNarrations.get(index)).size();
+        offset += sceneWords.get(index).size();
       }
-      return new NarrationTiming(offsets, cuts, words, true);
+      return new NarrationTiming(offsets, cuts, words, true, null);
+    }
+
+    private static NarrationTiming unaligned(String issue) {
+      return new NarrationTiming(List.of(), List.of(), List.of(), false, issue);
+    }
+
+    /** Punctuation- and case-insensitive word identity for the timing/text binding check. */
+    private static boolean sameWord(String narrationWord, String timedWord) {
+      return key(narrationWord).equals(key(timedWord));
+    }
+
+    private static String key(String word) {
+      if (word == null) {
+        return "";
+      }
+      StringBuilder key = new StringBuilder(word.length());
+      for (int index = 0; index < word.length(); index++) {
+        char ch = word.charAt(index);
+        if (Character.isLetterOrDigit(ch)) {
+          key.append(ch);
+        }
+      }
+      return key.toString().toLowerCase(java.util.Locale.ROOT);
     }
 
     /** Start seconds of every word in a scene, relative to the scene's own start. */
@@ -560,24 +770,47 @@ public final class VideoRenderExecutor {
   /**
    * Aligns scene durations with the voiceover: measured cut points (the first word of each shot)
    * when word timings exist, otherwise the planned boundaries scaled to the voice and snapped to
-   * speech pauses. Falls back to the authored durations when the narration cannot be probed.
+   * speech pauses. Falls back to the authored durations when the narration cannot be probed and
+   * records why: an audio probe failure is not verified timing (REQ-VQ-05).
    */
-  private List<BigDecimal> alignToNarration(
+  private AlignedNarration alignToNarration(
       List<BigDecimal> plannedDurations,
       List<TransitionKind> transitions,
       Path narrationFile,
       List<BigDecimal> cutSeconds) {
     if (narrationFile == null) {
-      return plannedDurations;
+      return new AlignedNarration(plannedDurations, null);
     }
     try {
       BigDecimal narrationSeconds = mediaRenderer.audioDurationSeconds(narrationFile);
       List<MediaRenderer.SpeechPause> pauses = mediaRenderer.speechPauses(narrationFile);
-      return NarrationTimeline.align(
-          plannedDurations, transitions, narrationSeconds, pauses, cutSeconds);
+      return new AlignedNarration(
+          NarrationTimeline.align(
+              plannedDurations, transitions, narrationSeconds, pauses, cutSeconds),
+          null);
     } catch (RuntimeException failure) {
-      return plannedDurations;
+      return new AlignedNarration(
+          plannedDurations,
+          "the narration track could not be measured ("
+              + safeMessage(failure.getMessage())
+              + "), so the authored scene timing was used");
     }
+  }
+
+  /** Scene durations plus why they are only an estimate, when they are. */
+  private record AlignedNarration(List<BigDecimal> durations, String issue) {}
+
+  /** Joins the two independent reasons timing may only be an estimate into one bounded note. */
+  private static String mergeIssue(String first, String second) {
+    boolean hasFirst = first != null && !first.isBlank();
+    boolean hasSecond = second != null && !second.isBlank();
+    if (hasFirst && hasSecond) {
+      return first.strip() + "; " + second.strip();
+    }
+    if (hasFirst) {
+      return first.strip();
+    }
+    return hasSecond ? second.strip() : null;
   }
 
   /**
@@ -616,7 +849,8 @@ public final class VideoRenderExecutor {
       Path narrationFile,
       Path subtitleFile,
       Path fontsDir,
-      RenderQualityCheck.Report qualityReport) {
+      RenderQualityCheck.Report qualityReport,
+      BigDecimal expectedDurationSeconds) {
     boolean timingEstimated =
         qualityReport.findings().stream()
             .anyMatch(f -> f.code().equals("CAPTION_TIMING_ESTIMATED"));
@@ -631,7 +865,7 @@ public final class VideoRenderExecutor {
               width, height, project.branding().enabled() ? project.branding().name() : null));
     }
     BigDecimal narrationDelay =
-        project.branding().enabled() ? BRAND_INTRO_SECONDS : BigDecimal.ZERO;
+        project.branding().opensWithWelcomeFrame() ? BRAND_INTRO_SECONDS : BigDecimal.ZERO;
     jobService.progress(jobId, 35, "Rendering with FFmpeg");
     Path outputFile = workDir.resolve("output.mp4");
     Path thumbnailFile = workDir.resolve("thumbnail.jpg");
@@ -653,12 +887,20 @@ public final class VideoRenderExecutor {
                 fontsDir,
                 narrationDelay));
     jobService.progress(jobId, 80, "Storing render output");
-    RenderQualityCheck.Report deliveredReport =
-        RenderQualityCheck.withMeasuredLoudness(qualityReport, result.integratedLoudness());
     String outputKey =
         "users/" + userId + "/videos/" + projectId + "/renders/" + renderId + "/output.mp4";
     String thumbnailKey =
         "users/" + userId + "/videos/" + projectId + "/renders/" + renderId + "/thumbnail.jpg";
+    // The report is bound to exactly this output and re-checked against the delivered file: a
+    // report written for a different render, or for a video that came out a different length than
+    // the timeline, cannot authorize publishing it (REQ-VQ-09).
+    RenderQualityCheck.Report deliveredReport =
+        RenderQualityCheck.withRenderOutput(
+            RenderQualityCheck.withMeasuredLoudness(qualityReport, result.integratedLoudness()),
+            renderId.toString(),
+            outputKey,
+            result.durationSeconds(),
+            expectedDurationSeconds);
     ObjectStoragePort.StoredObject stored = putFile(outputKey, result.outputFile(), "video/mp4");
     ObjectStoragePort.StoredObject storedThumbnail =
         putFile(thumbnailKey, result.thumbnailFile(), "image/jpeg");
@@ -697,7 +939,12 @@ public final class VideoRenderExecutor {
                   "sizeBytes", stored.sizeBytes(),
                   "thumbnailBytes", storedThumbnail.sizeBytes(),
                   "durationSeconds", result.durationSeconds().toPlainString(),
-                  "timingSource", timingEstimated ? "ESTIMATED" : "WORD_TIMINGS")));
+                  "timingSource", timingEstimated ? "ESTIMATED" : "WORD_TIMINGS",
+                  "qualityStatus", deliveredReport.status().name(),
+                  "qualityBlocking",
+                      deliveredReport.blocking().stream()
+                          .map(RenderQualityCheck.Finding::code)
+                          .collect(java.util.stream.Collectors.joining(",")))));
     });
     jobService.complete(
         jobId,

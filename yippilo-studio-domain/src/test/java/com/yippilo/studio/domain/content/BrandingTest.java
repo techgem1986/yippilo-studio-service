@@ -45,4 +45,52 @@ class BrandingTest {
     assertThat(branding.with(null, null, null)).isEqualTo(branding);
     assertThat(branding.with(false, null, null)).isEqualTo(Branding.NONE);
   }
+
+  // --- opening policy (P1.2, REQ-VQ-07) -------------------------------------------------------
+
+  @Test
+  void aNewBrandingRendersStoryFirstUnlessTheWelcomeFrameIsAskedFor() {
+    Branding created = Branding.of(true, "Midnight Mysteries", null, null);
+
+    assertThat(created.introEnabled()).isFalse();
+    assertThat(created.opensWithWelcomeFrame()).isFalse();
+    // The brand still travels with the video: the watermark and the end card stay.
+    assertThat(created.enabled()).isTrue();
+
+    Branding withIntro = Branding.of(true, "Midnight Mysteries", null, true);
+    assertThat(withIntro.introEnabled()).isTrue();
+    assertThat(withIntro.opensWithWelcomeFrame()).isTrue();
+  }
+
+  @Test
+  void brandingOffCarriesNoOpeningPolicy() {
+    Branding off = new Branding(false, "Ignored", UUID.randomUUID(), true);
+
+    assertThat(off).isEqualTo(Branding.NONE);
+    assertThat(off.introEnabled()).isFalse();
+    assertThat(off.opensWithWelcomeFrame()).isFalse();
+  }
+
+  @Test
+  void aPartialUpdateKeepsTheOpeningPolicyItDoesNotMention() {
+    Branding withIntro = Branding.of(true, "Brand", null, true);
+
+    Branding renamed = withIntro.with(null, "New name", null, null);
+    assertThat(renamed.opensWithWelcomeFrame()).isTrue();
+    assertThat(renamed.name()).isEqualTo("New name");
+
+    Branding storyFirst = withIntro.with(null, null, null, false);
+    assertThat(storyFirst.opensWithWelcomeFrame()).isFalse();
+    assertThat(storyFirst.name()).isEqualTo("Brand");
+  }
+
+  @Test
+  void theLegacyShapeStillOpensWithTheWelcomeFrame() {
+    // Rows stored before the policy existed kept their welcome frame; the three-argument shape is
+    // what that old data maps to.
+    Branding legacy = new Branding(true, "Brand", null);
+
+    assertThat(legacy.introEnabled()).isTrue();
+    assertThat(legacy.opensWithWelcomeFrame()).isTrue();
+  }
 }

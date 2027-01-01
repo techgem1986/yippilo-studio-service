@@ -45,10 +45,7 @@ public class AutomationSchedulerLoop implements SmartLifecycle {
                   AutomationSchedulerService.TickResult result = schedulerService.tick();
                   if (result.claimed() > 0) {
                     log.info(
-                        "Automation tick: {} claimed, {} succeeded, {} failed",
-                        result.claimed(),
-                        result.succeeded(),
-                        result.failed());
+                        "Automation tick: {} runs queued", result.claimed());
                   }
                 } catch (RuntimeException exception) {
                   log.warn("Automation scheduler tick failed: {}", exception.getMessage());

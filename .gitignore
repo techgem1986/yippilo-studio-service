@@ -6,6 +6,7 @@ target/
 .env
 .env.*
 !.env.example
+*firebase-adminsdk*.json
 
 # Local mail capture / render scratch directories
 capture/

@@ -83,7 +83,8 @@ class ProviderAdmissionServiceTest {
             new ProviderLimits(1000, 500, Duration.ZERO),
             () -> new UUID(0, counter.incrementAndGet()),
             Clock.fixed(NOW, ZoneOffset.UTC),
-            inline);
+            inline,
+            mock(com.yippilo.studio.application.shared.port.AuditPort.class));
   }
 
   private ProviderCredential credential(BillingMode mode) {
@@ -203,7 +204,7 @@ class ProviderAdmissionServiceTest {
   }
 
   @Test
-  void idempotencyKeyReturnsExistingReservationInsteadOfDoubleCharging() {
+  void existingReservationCannotStartASecondProviderCall() {
     when(credentialRepository.findByIdForUpdate(CREDENTIAL_ID))
         .thenReturn(Optional.of(credential(BillingMode.BYOK)));
     SpendReservation existing =
@@ -223,11 +224,28 @@ class ProviderAdmissionServiceTest {
             NOW,
             NOW);
     when(spendRepository.findByIdempotencyKey("idem-1")).thenReturn(Optional.of(existing));
-    ProviderAdmissionService.AdmissionResult result =
-        service.admit(request(BillingMode.BYOK, 10, 10, new BigDecimal("0.010000"), true));
-    assertThat(result.reservationId()).isEqualTo(existing.id());
-    assertThat(result.state()).isEqualTo(ReservationState.RESERVED);
+    assertThatThrownBy(() ->
+            service.admit(request(BillingMode.BYOK, 10, 10, new BigDecimal("0.010000"), true)))
+        .isInstanceOfSatisfying(
+            ApplicationException.class,
+            error -> assertThat(error.code()).isEqualTo("IDEMPOTENCY_KEY_IN_PROGRESS"));
     verify(spendRepository, never()).insert(any());
+  }
+
+  @Test
+  void uncertainProviderOutcomeKeepsItsReservationWithoutClaimingACharge() {
+    UUID reservationId = UUID.randomUUID();
+    SpendReservation reserved =
+        new SpendReservation(
+            reservationId, USER_ID, CREDENTIAL_ID, PROVIDER_ID, MODEL_ID, null,
+            TaskType.TOPIC_IDEATION, "idem-1", "USD", new BigDecimal("0.010000"), null,
+            ReservationState.RESERVED, NOW, NOW);
+    when(spendRepository.findByIdForUpdate(reservationId)).thenReturn(Optional.of(reserved));
+
+    service.markUncertain(reservationId);
+
+    verify(spendRepository).update(reserved.uncertain(NOW));
+    verify(usageRepository, never()).insert(any());
   }
 
   @Test

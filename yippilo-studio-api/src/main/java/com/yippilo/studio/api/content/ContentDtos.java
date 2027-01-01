@@ -56,7 +56,8 @@ public final class ContentDtos {
       @Pattern(regexp = "SERIES|ONE_TIME") String mode,
       Boolean brandingEnabled,
       @Size(max = 80) String brandName,
-      UUID brandLogoAssetId) {}
+      UUID brandLogoAssetId,
+      Boolean brandIntroEnabled) {}
 
   public record UpdateSeriesRequest(
       @Size(min = 1, max = 160) String name,
@@ -76,7 +77,8 @@ public final class ContentDtos {
       Map<String, Object> budget,
       Boolean brandingEnabled,
       @Size(max = 80) String brandName,
-      UUID brandLogoAssetId) {}
+      UUID brandLogoAssetId,
+      Boolean brandIntroEnabled) {}
 
   public record SeriesResponse(
       UUID id,
@@ -102,6 +104,7 @@ public final class ContentDtos {
       boolean brandingEnabled,
       String brandName,
       UUID brandLogoAssetId,
+      boolean brandIntroEnabled,
       Instant createdAt) {
 
     public static SeriesResponse from(ContentSeries series) {
@@ -129,6 +132,7 @@ public final class ContentDtos {
           series.branding().enabled(),
           series.branding().name(),
           series.branding().logoAssetId(),
+          series.branding().opensWithWelcomeFrame(),
           series.createdAt());
     }
   }
@@ -182,7 +186,8 @@ public final class ContentDtos {
         body.mode(),
         body.brandingEnabled(),
         body.brandName(),
-        body.brandLogoAssetId());
+        body.brandLogoAssetId(),
+        body.brandIntroEnabled());
   }
 
   public static SeriesService.UpdateSeriesCommand toCommand(UpdateSeriesRequest body) {
@@ -204,7 +209,8 @@ public final class ContentDtos {
         body.budget(),
         body.brandingEnabled(),
         body.brandName(),
-        body.brandLogoAssetId());
+        body.brandLogoAssetId(),
+        body.brandIntroEnabled());
   }
 
   public record SceneResponse(
@@ -254,6 +260,7 @@ public final class ContentDtos {
       int estimatedDurationSeconds,
       List<SceneResponse> scenes,
       List<ScriptVersionResponse> versions,
+      List<String> notices,
       Instant createdAt,
       Instant updatedAt) {
 
@@ -272,6 +279,7 @@ public final class ContentDtos {
           script.estimatedDurationSeconds(),
           detail.scenes().stream().map(SceneResponse::from).toList(),
           detail.versions().stream().map(ScriptVersionResponse::from).toList(),
+          detail.notices(),
           script.createdAt(),
           script.updatedAt());
     }

@@ -32,7 +32,40 @@ public record ContentSeries(
     Instant createdAt,
     Instant updatedAt,
     SeriesMode mode,
-    Branding branding) {
+    Branding branding,
+    boolean generateMusicWhenNoPreset) {
+
+  /** Existing callers retain the legacy generated-music fallback. */
+  public ContentSeries(
+      UUID id,
+      UUID userId,
+      String name,
+      UUID nicheId,
+      String nicheName,
+      String language,
+      String tone,
+      String audience,
+      int targetDurationSeconds,
+      AspectRatio aspectRatio,
+      String visualStyle,
+      String narrationVoice,
+      List<String> backgroundMusic,
+      String captionStyle,
+      List<String> visualEffects,
+      boolean automationEnabled,
+      ApprovalMode approvalMode,
+      SeriesSchedule schedule,
+      SeriesBudget budget,
+      Instant createdAt,
+      Instant updatedAt,
+      SeriesMode mode,
+      Branding branding) {
+    this(
+        id, userId, name, nicheId, nicheName, language, tone, audience, targetDurationSeconds,
+        aspectRatio, visualStyle, narrationVoice, backgroundMusic, captionStyle, visualEffects,
+        automationEnabled, approvalMode, schedule, budget, createdAt, updatedAt, mode, branding,
+        true);
+  }
 
   /** Convenience constructor for callers that predate branding (branding off). */
   public ContentSeries(
@@ -183,7 +216,8 @@ public record ContentSeries(
         createdAt,
         updatedAt,
         mode,
-        branding);
+        branding,
+        generateMusicWhenNoPreset);
   }
 
   /** Applies a partial update; null fields keep their current value. */
@@ -228,7 +262,8 @@ public record ContentSeries(
         createdAt,
         now,
         mode,
-        newBranding == null ? branding : newBranding);
+        newBranding == null ? branding : newBranding,
+        generateMusicWhenNoPreset);
   }
 
   private static String requireText(String value, String field, int max) {

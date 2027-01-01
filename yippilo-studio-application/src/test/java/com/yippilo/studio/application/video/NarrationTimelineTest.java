@@ -164,4 +164,30 @@ class NarrationTimelineTest {
 
     assertThat(aligned).containsExactly(seconds("5.500"));
   }
+
+  /**
+   * The caption clock has to match the FFmpeg xfade arithmetic: a 0.5 s cross-fade makes the next
+   * scene visible 0.5 s before the previous clip ends, so scene two becomes visible at 4.0 - 0.5 =
+   * 3.5 s, not at 4.0 s (REQ-VQ-06).
+   */
+  @Test
+  void sceneStartsFollowTheSameCrossFadeArithmeticAsTheFfmpegXfadeOffsets() {
+    List<BigDecimal> durations = List.of(seconds("4"), seconds("4"), seconds("4"));
+
+    List<BigDecimal> faded =
+        NarrationTimeline.sceneStarts(durations, List.of(TransitionKind.FADE, TransitionKind.FADE));
+    assertThat(faded).containsExactly(seconds("0.000"), seconds("3.500"), seconds("7.000"));
+    // The last scene is fully visible at 7.0 s and the whole timeline is 11 s: 4 + 4 + 4 - 2 * 0.5.
+    assertThat(
+            NarrationTimeline.totalDuration(
+                durations, List.of(TransitionKind.FADE, TransitionKind.FADE)))
+        .isEqualByComparingTo("11");
+
+    List<BigDecimal> cut =
+        NarrationTimeline.sceneStarts(durations, List.of(TransitionKind.CUT, TransitionKind.CUT));
+    assertThat(cut).containsExactly(seconds("0.000"), seconds("4.000"), seconds("8.000"));
+    assertThat(NarrationTimeline.sceneStarts(List.of(seconds("5")), List.of(TransitionKind.CUT)))
+        .containsExactly(seconds("0.000"));
+    assertThat(NarrationTimeline.sceneStarts(List.of(), List.of())).isEmpty();
+  }
 }

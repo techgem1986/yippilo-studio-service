@@ -13,5 +13,6 @@
 **/.env
 **/.env.*
 !**/.env.example
+**/*firebase-adminsdk*.json
 docs
 README.md

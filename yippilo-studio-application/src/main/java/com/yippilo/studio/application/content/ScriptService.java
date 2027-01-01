@@ -36,9 +36,19 @@ import java.util.UUID;
  */
 public final class ScriptService {
 
-  /** Script plus its derived scene breakdown and immutable version history. */
+  /** Script plus its derived scene breakdown, immutable version history and audit notices. */
   public record ScriptDetail(
-      Script script, List<ScriptScene> scenes, List<ScriptVersion> versions) {}
+      Script script, List<ScriptScene> scenes, List<ScriptVersion> versions, List<String> notices) {
+
+    public ScriptDetail {
+      notices = notices == null ? List.of() : List.copyOf(notices);
+    }
+
+    /** Script detail without audit notices (tests and internal callers that do not need them). */
+    public ScriptDetail(Script script, List<ScriptScene> scenes, List<ScriptVersion> versions) {
+      this(script, scenes, versions, List.of());
+    }
+  }
 
   private static final int MAX_BODY_LENGTH = 50000;
   private static final int MAX_HOOK_LENGTH = 500;
@@ -550,7 +560,14 @@ public final class ScriptService {
             : series.aspectRatio();
     List<ScriptScene> scenes =
         ScriptTextAnalyzer.deriveScenes(script.id(), script.body(), style, ratio);
-    return new ScriptDetail(script, scenes, versions);
+    // Deterministic script audit (P2.1): a shot with no spoken line or no visual description, a
+    // visual that asks for lettering the no-text rule forbids, a picture showing what the same shot
+    // says is absent, or two shots repeating one picture — all reported before any paid image call.
+    List<String> notices =
+        ScriptTextAnalyzer.audit(script.body()).stream()
+            .map(ScriptTextAnalyzer.ScriptIssue::message)
+            .toList();
+    return new ScriptDetail(script, scenes, versions, notices);
   }
 
   private Script requireScript(UUID userId, UUID scriptId) {

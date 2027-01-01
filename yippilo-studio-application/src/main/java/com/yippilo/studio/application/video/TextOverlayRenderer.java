@@ -50,6 +50,19 @@ public final class TextOverlayRenderer {
   private static final Color BRAND_BACKGROUND_BOTTOM = new Color(0x08, 0x08, 0x0D);
   private static final Color BRAND_ACCENT = new Color(0x7C, 0x5C, 0xFF);
 
+  /**
+   * Welcome-frame sizing. The welcome frame is a title card: the brand name takes at most {@value
+   * #INTRO_NAME_WIDTH_RATIO} of the frame width and a font size of at most {@code height / }{@value
+   * #INTRO_NAME_MAX_SIZE_DIVISOR}, and the logo at most {@value #INTRO_LOGO_WIDTH_RATIO} of the
+   * width and {@value #INTRO_LOGO_HEIGHT_RATIO} of the height, so neither fills the frame the way
+   * the first cut did.
+   */
+  private static final double INTRO_NAME_WIDTH_RATIO = 0.55;
+
+  private static final int INTRO_NAME_MAX_SIZE_DIVISOR = 12;
+  private static final double INTRO_LOGO_WIDTH_RATIO = 0.28;
+  private static final double INTRO_LOGO_HEIGHT_RATIO = 0.14;
+
   /** Chosen font size and wrapped lines for a caption text inside the caption band. */
   private record CaptionLayout(Font font, FontMetrics metrics, int fontSize, List<String> lines) {}
 
@@ -305,7 +318,8 @@ public final class TextOverlayRenderer {
   /**
    * Renders the branded welcome frame: an opaque full-frame image with the brand logo (when one was
    * uploaded) above the brand name, both centred. The logo is scaled to fit without being cropped
-   * and never covers the name.
+   * and never covers the name. Both stay well inside the frame — see {@link
+   * #INTRO_NAME_WIDTH_RATIO} and the logo ratios.
    */
   public byte[] brandIntroPng(int width, int height, String brandName, byte[] logoImageBytes) {
     String label = requireBrandName(brandName);
@@ -314,8 +328,15 @@ public final class TextOverlayRenderer {
     try {
       int centerX = width / 2;
       int accentHeight = Math.max(4, height / 220);
-      int nameSize = fitFontSize(graphics, label, Font.BOLD, (int) (width * 0.86), height / 7);
-      graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, nameSize));
+      int nameSize =
+          fitFontSize(
+              graphics,
+              label,
+              Font.BOLD,
+              (int) (width * INTRO_NAME_WIDTH_RATIO),
+              height / INTRO_NAME_MAX_SIZE_DIVISOR);
+      Font nameFont = new Font(Font.SANS_SERIF, Font.BOLD, nameSize);
+      graphics.setFont(nameFont);
       FontMetrics nameMetrics = graphics.getFontMetrics();
       int nameHeight = nameMetrics.getHeight();
 
@@ -325,7 +346,9 @@ public final class TextOverlayRenderer {
       int gap = Math.max(24, height / 26);
       if (logo != null) {
         double scale =
-            Math.min((width * 0.5) / logo.getWidth(), (height * 0.26) / logo.getHeight());
+            Math.min(
+                (width * INTRO_LOGO_WIDTH_RATIO) / logo.getWidth(),
+                (height * INTRO_LOGO_HEIGHT_RATIO) / logo.getHeight());
         logoWidth = Math.max(1, (int) Math.round(logo.getWidth() * scale));
         logoHeight = Math.max(1, (int) Math.round(logo.getHeight() * scale));
       }
@@ -337,7 +360,8 @@ public final class TextOverlayRenderer {
         cursor += logoHeight + gap;
       }
       graphics.setColor(Color.WHITE);
-      drawCentered(graphics, label, nameMetrics, centerX, cursor + nameMetrics.getAscent());
+      drawCentered(
+          graphics, label, nameFont, nameMetrics, centerX, cursor + nameMetrics.getAscent());
       cursor += nameHeight + gap / 2;
       graphics.setColor(BRAND_ACCENT);
       graphics.fillRoundRect(
@@ -355,7 +379,9 @@ public final class TextOverlayRenderer {
 
   /**
    * Renders the branded closing frame: "Like &amp; Follow" above the brand name, centred on an
-   * opaque full-frame image.
+   * opaque full-frame image. Both lines are sized to the frame: the call to action is measured and
+   * drawn with its own font, so it never inherits the brand name's much larger one and runs off the
+   * sides of the frame.
    */
   public byte[] brandOutroPng(int width, int height, String brandName) {
     String label = requireBrandName(brandName);
@@ -365,21 +391,25 @@ public final class TextOverlayRenderer {
     try {
       int centerX = width / 2;
       int accentHeight = Math.max(4, height / 220);
-      int ctaSize = Math.max(18, (int) Math.round(height * 0.038));
-      graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, ctaSize));
-      FontMetrics ctaMetrics = graphics.getFontMetrics();
-      int nameSize = fitFontSize(graphics, label, Font.BOLD, (int) (width * 0.86), height / 6);
-      graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, nameSize));
-      FontMetrics nameMetrics = graphics.getFontMetrics();
+      int maxTextWidth = (int) (width * 0.86);
+      int maxCtaSize = Math.max(18, (int) Math.round(height * 0.038));
+      int ctaSize = fitFontSize(graphics, callToAction, Font.BOLD, maxTextWidth, maxCtaSize);
+      Font ctaFont = new Font(Font.SANS_SERIF, Font.BOLD, ctaSize);
+      FontMetrics ctaMetrics = graphics.getFontMetrics(ctaFont);
+      int nameSize = fitFontSize(graphics, label, Font.BOLD, maxTextWidth, height / 6);
+      Font nameFont = new Font(Font.SANS_SERIF, Font.BOLD, nameSize);
+      FontMetrics nameMetrics = graphics.getFontMetrics(nameFont);
       int gap = Math.max(18, height / 32);
       int block = ctaMetrics.getHeight() + gap + nameMetrics.getHeight() + gap / 2 + accentHeight;
       int cursor = Math.max(0, (height - block) / 2);
 
       graphics.setColor(BRAND_ACCENT);
-      drawCentered(graphics, callToAction, ctaMetrics, centerX, cursor + ctaMetrics.getAscent());
+      drawCentered(
+          graphics, callToAction, ctaFont, ctaMetrics, centerX, cursor + ctaMetrics.getAscent());
       cursor += ctaMetrics.getHeight() + gap;
       graphics.setColor(Color.WHITE);
-      drawCentered(graphics, label, nameMetrics, centerX, cursor + nameMetrics.getAscent());
+      drawCentered(
+          graphics, label, nameFont, nameMetrics, centerX, cursor + nameMetrics.getAscent());
       cursor += nameMetrics.getHeight() + gap / 2;
       graphics.setColor(BRAND_ACCENT);
       graphics.fillRoundRect(
@@ -416,8 +446,15 @@ public final class TextOverlayRenderer {
     return image;
   }
 
+  /**
+   * Draws {@code text} horizontally centred on {@code centerX} at {@code baseline}. The font that
+   * belongs to {@code metrics} is set here on purpose: {@code Graphics2D.drawString} paints with
+   * whatever font is current, so measuring with one font and drawing with another is how the
+   * closing frame's call to action once overran the frame.
+   */
   private static void drawCentered(
-      Graphics2D graphics, String text, FontMetrics metrics, int centerX, int baseline) {
+      Graphics2D graphics, String text, Font font, FontMetrics metrics, int centerX, int baseline) {
+    graphics.setFont(font);
     graphics.drawString(text, centerX - metrics.stringWidth(text) / 2, baseline);
   }
 

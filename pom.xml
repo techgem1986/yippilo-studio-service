@@ -38,6 +38,7 @@
     <archunit.version>1.5.1</archunit.version>
     <wiremock.version>3.13.3</wiremock.version>
     <aws.sdk.version>2.61.7</aws.sdk.version>
+    <firebase-admin.version>9.3.0</firebase-admin.version>
 
     <!-- Plugin versions (the Spring Boot parent manages the remainder). -->
     <spotless.version>3.12.0</spotless.version>
@@ -94,6 +95,11 @@
         <groupId>com.tngtech.archunit</groupId>
         <artifactId>archunit-junit5</artifactId>
         <version>${archunit.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.google.firebase</groupId>
+        <artifactId>firebase-admin</artifactId>
+        <version>${firebase-admin.version}</version>
       </dependency>
       <dependency>
         <groupId>org.wiremock</groupId>

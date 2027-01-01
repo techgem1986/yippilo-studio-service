@@ -11,6 +11,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Optional;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -44,6 +45,15 @@ public class JdbcSpendReservationRepository implements SpendReservationRepositor
         .param(id)
         .query(this::map)
         .optional();
+  }
+
+  @Override
+  public List<SpendReservation> listUncertainByUser(UUID userId) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM spend_reservations"
+            + " WHERE user_id = ? AND state = 'UNCERTAIN' ORDER BY created_at DESC LIMIT 100")
+        .param(userId)
+        .query(this::map)
+        .list();
   }
 
   @Override
@@ -90,7 +100,8 @@ public class JdbcSpendReservationRepository implements SpendReservationRepositor
             "SELECT "
                 + SPEND_EXPRESSION
                 + " FROM spend_reservations WHERE credential_id = ?"
-                + " AND state IN ('RESERVED', 'DEBITED') AND created_at >= ?::timestamptz")
+                + " AND (state IN ('RESERVED', 'UNCERTAIN')"
+                + " OR (state = 'DEBITED' AND created_at >= ?::timestamptz))")
         .params(credentialId, JsonCodec.toDb(since))
         .query(BigDecimal.class)
         .single();
@@ -102,7 +113,8 @@ public class JdbcSpendReservationRepository implements SpendReservationRepositor
             "SELECT "
                 + SPEND_EXPRESSION
                 + " FROM spend_reservations WHERE user_id = ?"
-                + " AND state IN ('RESERVED', 'DEBITED') AND created_at >= ?::timestamptz")
+                + " AND (state IN ('RESERVED', 'UNCERTAIN')"
+                + " OR (state = 'DEBITED' AND created_at >= ?::timestamptz))")
         .params(userId, JsonCodec.toDb(since))
         .query(BigDecimal.class)
         .single();
@@ -114,7 +126,8 @@ public class JdbcSpendReservationRepository implements SpendReservationRepositor
             "SELECT "
                 + SPEND_EXPRESSION
                 + " FROM spend_reservations WHERE series_id = ?"
-                + " AND state IN ('RESERVED', 'DEBITED') AND created_at >= ?::timestamptz")
+                + " AND (state IN ('RESERVED', 'UNCERTAIN')"
+                + " OR (state = 'DEBITED' AND created_at >= ?::timestamptz))")
         .params(seriesId, JsonCodec.toDb(since))
         .query(BigDecimal.class)
         .single();

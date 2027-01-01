@@ -7,6 +7,7 @@ import com.yippilo.studio.api.web.UserContextResolver;
 import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.identity.AccountDeletionService;
 import com.yippilo.studio.application.identity.IdentityService;
+import com.yippilo.studio.application.shared.ApplicationException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -69,6 +70,11 @@ public class UserController {
       Authentication authentication,
       HttpServletRequest request) {
     UserContext context = contextResolver.resolve(authentication, request);
+    if (identityService.hasFirebaseIdentity(context.userId())) {
+      throw ApplicationException.conflict(
+          "FIREBASE_DELETION_UNAVAILABLE",
+          "Firebase account deletion is not yet available. Contact your studio administrator.");
+    }
     accountDeletionService.deleteAccount(context.userId(), body.password(), body.confirm());
     return ResponseEntity.noContent().build();
   }

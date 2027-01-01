@@ -9,7 +9,13 @@ import com.yippilo.studio.domain.automation.AutomationRun;
 import java.util.List;
 import java.util.UUID;
 
-/** Automation run history queries and manual triggers (FR-AUTO-001, FR-AUTO-011). */
+/**
+ * Automation run history queries and manual triggers (FR-AUTO-001, FR-AUTO-011). A manual trigger
+ * records and enqueues the run atomically, so the HTTP request returns
+ * the RUNNING run at once and the studio polls {@link #get} for its stage and outcome — a run
+ * generates images, narration and a render over minutes, far longer than a proxy waits before it
+ * answers 504.
+ */
 public final class AutomationRunService {
 
   private static final int MAX_LISTED = 100;
@@ -33,9 +39,20 @@ public final class AutomationRunService {
     return runRepository.listByUser(userId, seriesId, MAX_LISTED);
   }
 
+  /** One run of the user — the live status of a run started by {@link #runNow}. */
+  public AutomationRun get(UUID actorUserId, UUID userId, UUID runId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
+    return runRepository
+        .findById(runId)
+        .filter(run -> run.userId().equals(userId))
+        .orElseThrow(() ->
+            ApplicationException.notFound("AUTOMATION_RUN_NOT_FOUND", "Automation run not found."));
+  }
+
   /**
    * Triggers one run now for a configuration whose automation is enabled and not paused. The same
-   * approval, budget and authorization boundaries apply as for a scheduled run.
+   * approval, budget and authorization boundaries apply as for a scheduled run. The run executes in
+   * the background: the returned run is RUNNING and reports its own progress and outcome.
    */
   public AutomationRun runNow(UUID actorUserId, UUID userId, UUID configId) {
     OwnerGuard.requireOwner(userId, actorUserId);
@@ -54,6 +71,6 @@ public final class AutomationRunService {
       throw ApplicationException.conflict(
           "AUTOMATION_PAUSED", "Resume the automation before running it.");
     }
-    return schedulerService.runNow(config, "MANUAL");
+    return schedulerService.requestRun(config, "MANUAL");
   }
 }

@@ -125,6 +125,101 @@ class AssSubtitleWriterTest {
   }
 
   @Test
+  void snapsCuesToCentisecondsAndNeverLetsTwoCuesOverlapAfterRounding() {
+    // Both cues are ordered before rounding (1.004, then 1.006), but their centisecond values
+    // collapse onto the same window, which used to draw both captions at once (REQ-VQ-05).
+    List<AssSubtitleWriter.TimedCue> cues =
+        List.of(
+            new AssSubtitleWriter.TimedCue(
+                "The dragon tried", new BigDecimal("1.004"), new BigDecimal("1.006"), List.of()),
+            new AssSubtitleWriter.TimedCue(
+                "to breathe fire", new BigDecimal("1.001"), new BigDecimal("2.000"), List.of()));
+
+    List<AssSubtitleWriter.CueProblem> problems = AssSubtitleWriter.problems(cues);
+    assertThat(problems).extracting(AssSubtitleWriter.CueProblem::code).contains("CAPTION_OVERLAP");
+
+    List<AssSubtitleWriter.TimedCue> written = AssSubtitleWriter.exclusive(cues);
+    assertThat(written).hasSize(2);
+    assertThat(written.get(0).startSeconds()).isEqualByComparingTo("1.00");
+    assertThat(written.get(0).endSeconds()).isEqualByComparingTo("1.01");
+    assertThat(written.get(1).startSeconds()).isEqualByComparingTo("1.01");
+    assertThat(written.get(1).endSeconds()).isEqualByComparingTo("2.00");
+
+    String ass = AssSubtitleWriter.write(cues, STYLE, 1080, 1920, null, null);
+    assertThat(ass).contains("0:00:01.00,0:00:01.01").contains("0:00:01.01,0:00:02.00");
+  }
+
+  @Test
+  void dropsAnEmptyCueAndReportsTheShrinkingWindow() {
+    List<AssSubtitleWriter.TimedCue> cues =
+        List.of(
+            new AssSubtitleWriter.TimedCue(
+                "One", new BigDecimal("0.000"), new BigDecimal("0.004"), List.of()),
+            new AssSubtitleWriter.TimedCue(
+                "Two", new BigDecimal("0.004"), new BigDecimal("1.000"), List.of()));
+
+    assertThat(AssSubtitleWriter.problems(cues))
+        .extracting(AssSubtitleWriter.CueProblem::code)
+        .contains("CAPTION_EMPTY");
+    List<AssSubtitleWriter.TimedCue> written = AssSubtitleWriter.exclusive(cues);
+    assertThat(written).extracting(AssSubtitleWriter.TimedCue::text).containsExactly("Two");
+    // No zero-length dialogue event is written: libass would flash it for a single frame.
+    String ass = AssSubtitleWriter.write(cues, STYLE, 1080, 1920, null, null);
+    assertThat(ass).doesNotContain(",One,");
+  }
+
+  @Test
+  void reportsBackwardsOutOfRangeAndMisplacedWordTimings() {
+    List<AssSubtitleWriter.TimedCue> cues =
+        List.of(
+            new AssSubtitleWriter.TimedCue(
+                "Later",
+                new BigDecimal("3.000"),
+                new BigDecimal("4.000"),
+                List.of(word("Later", "3.800", "5.100"))),
+            new AssSubtitleWriter.TimedCue(
+                "Earlier", new BigDecimal("-0.500"), new BigDecimal("1.000"), List.of()),
+            new AssSubtitleWriter.TimedCue(
+                "Nowhere", new BigDecimal("2.000"), new BigDecimal("2.000"), List.of()));
+
+    assertThat(AssSubtitleWriter.problems(cues))
+        .extracting(AssSubtitleWriter.CueProblem::code)
+        .containsExactlyInAnyOrder(
+            "CAPTION_WORD_TIMING",
+            "CAPTION_TIME_OUT_OF_RANGE",
+            "CAPTION_NONMONOTONIC",
+            "CAPTION_OVERLAP",
+            "CAPTION_EMPTY");
+  }
+
+  @Test
+  void keepsMultilingualCaptionTextIntactWhenTheWindowsAreSnapped() {
+    List<AssSubtitleWriter.TimedCue> cues =
+        List.of(
+            new AssSubtitleWriter.TimedCue(
+                "यह कहानी शुरू होती है",
+                new BigDecimal("0.004"),
+                new BigDecimal("1.996"),
+                List.of(
+                    word("यह", "0.004", "0.500"),
+                    word("कहानी", "0.500", "1.200"),
+                    word("शुरू", "1.200", "1.600"),
+                    word("होती", "1.600", "1.800"),
+                    word("है", "1.800", "1.996"))));
+
+    String ass = AssSubtitleWriter.write(cues, STYLE, 1080, 1920, null, null);
+
+    assertThat(ass)
+        .contains("Noto Sans Devanagari")
+        .contains("यह")
+        .contains("कहानी")
+        .contains("होती");
+    // Five words, five exclusive events that tile 0.00-2.00 with no overlap.
+    assertThat(ass.split("Dialogue: 0,", -1).length - 1).isEqualTo(5);
+    assertThat(ass).contains("0:00:00.00,0:00:00.50").contains("0:00:01.80,0:00:02.00");
+  }
+
+  @Test
   void choosesTheBundledNotoFamilyForTheScriptOfTheCaption() {
     // Devanagari (Hindi) and Japanese (kana/kanji) captions use the matching bundled family.
     String devanagari =

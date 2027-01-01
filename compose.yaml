@@ -113,6 +113,11 @@ services:
       YIPPILO_SOCIAL_META_INSTAGRAM_INSIGHTS: ${YIPPILO_SOCIAL_META_INSTAGRAM_INSIGHTS:-false}
       # Browser-reachable API origin (provider redirect URI) and SPA origin (post-callback landing).
       YIPPILO_OAUTH_CALLBACK_BASE_URL: ${YIPPILO_OAUTH_CALLBACK_BASE_URL:-http://localhost:8080}
+      # Firebase Authentication (FR-AUTH-008).
+      FIREBASE_ENABLED: ${FIREBASE_ENABLED:-false}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      FIREBASE_SERVICE_ACCOUNT_PATH: ${FIREBASE_SERVICE_ACCOUNT_PATH:-}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${FIREBASE_SERVICE_ACCOUNT_JSON:-}
       YIPPILO_FRONTEND_BASE_URL: ${YIPPILO_FRONTEND_BASE_URL:-http://localhost:3000}
       # Public origin for HOSTED_RELAY media links (Instagram/Facebook download the video
       # themselves). Empty = reuse YIPPILO_OAUTH_CALLBACK_BASE_URL.
@@ -134,6 +139,7 @@ services:
       SERVER_PORT: 8080
     volumes:
       - yippilo-mail:/var/lib/yippilo/mail
+      - ${FIREBASE_SERVICE_ACCOUNT_FILE:-/dev/null}:/run/secrets/firebase-admin.json:ro
     ports:
       - "${API_PORT:-8080}:8080"
     depends_on:
@@ -167,6 +173,8 @@ services:
       # Each FFmpeg render peaks around 1.1 GB (caption cues, blurred backdrop, zoompan). Keep one
       # render at a time by default so two renders cannot exhaust the container's memory.
       RENDER_MAX_CONCURRENT: ${RENDER_MAX_CONCURRENT:-1}
+    volumes:
+      - ${FIREBASE_SERVICE_ACCOUNT_FILE:-/dev/null}:/run/secrets/firebase-admin.json:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -192,6 +200,13 @@ services:
     build:
       context: ..
       dockerfile: yippilo-studio-service/docker/frontend.Dockerfile
+      args:
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+        VITE_FIREBASE_STORAGE_BUCKET: ${VITE_FIREBASE_STORAGE_BUCKET:-}
+        VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID:-}
     container_name: yippilo-web
     ports:
       - "${FRONTEND_PORT:-3000}:80"

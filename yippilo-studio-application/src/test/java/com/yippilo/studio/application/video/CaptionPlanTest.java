@@ -76,7 +76,9 @@ class CaptionPlanTest {
     assertThat(cues.get(0).endSeconds()).isEqualByComparingTo("0.500");
     assertThat(cues.get(4).text()).isEqualTo("twice.");
     assertThat(cues.get(4).startSeconds()).isEqualByComparingTo("2.600");
-    assertThat(cues.get(4).endSeconds()).isEqualByComparingTo("4.000");
+    // The last word is held for the bounded reading time after it is spoken, not until the
+    // (transition-extended) scene end: 2.600 + 1.000 = 3.600, inside the 4.000 s scene.
+    assertThat(cues.get(4).endSeconds()).isEqualByComparingTo("3.600");
   }
 
   @Test
@@ -122,6 +124,57 @@ class CaptionPlanTest {
     if (cues.size() > 1) {
       assertThat(cues.get(0).endSeconds()).isGreaterThan(cues.get(0).startSeconds());
     }
+  }
+
+  @Test
+  void endsTheLastWordTimedCueAfterABoundedReadingHoldInsteadOfAtTheSceneEnd() {
+    // A three-scene timeline with cross-fades stretches each scene's duration by the fade overlap,
+    // so a cue that ran to the scene end was still on screen when the next scene's first cue
+    // started — the duplicated captions the Dragon review reported (REQ-VQ-05, REQ-VQ-06).
+    List<BigDecimal> wordStarts =
+        List.of(
+            new BigDecimal("0.300"),
+            new BigDecimal("0.700"),
+            new BigDecimal("1.100"),
+            new BigDecimal("2.000"),
+            new BigDecimal("3.100"));
+    List<CaptionPlan.Cue> cues =
+        CaptionPlan.cues(
+            "The dragon tried to breathe.",
+            new BigDecimal("8.000"),
+            CaptionPlan.DEFAULT_FIT,
+            wordStarts);
+
+    assertThat(cues).isNotEmpty();
+    assertThat(cues.get(cues.size() - 1).endSeconds())
+        .isEqualByComparingTo("4.100")
+        .isLessThan(new BigDecimal("8.000"));
+    // No cue of this scene may reach the next scene's first cue at 8.0 s.
+    assertThat(cues)
+        .allSatisfy(cue -> assertThat(cue.endSeconds()).isLessThan(new BigDecimal("8.000")));
+  }
+
+  @Test
+  void keepsEveryWordOfALongPauseAndStillBoundsTheTail() {
+    List<BigDecimal> wordStarts =
+        List.of(
+            new BigDecimal("0.200"),
+            new BigDecimal("0.300"),
+            new BigDecimal("0.400"),
+            new BigDecimal("4.200"),
+            new BigDecimal("4.600"));
+    List<CaptionPlan.Cue> cues =
+        CaptionPlan.cues(
+            "Nothing came out at all.",
+            new BigDecimal("9.000"),
+            CaptionPlan.DEFAULT_FIT,
+            wordStarts);
+
+    assertThat(String.join(" ", cues.stream().map(CaptionPlan.Cue::text).toList()))
+        .isEqualTo("Nothing came out at all.");
+    // The 4 s pause before "at" is preserved inside the cue, and the last cue still ends one
+    // bounded reading hold after the final word at 4.6 s.
+    assertThat(cues.get(cues.size() - 1).endSeconds()).isEqualByComparingTo("5.600");
   }
 
   @Test

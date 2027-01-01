@@ -32,4 +32,7 @@ public interface AutomationConfigRepository {
    * expectedNextRun}, so two scheduler instances cannot claim the same slot.
    */
   boolean claimSlot(UUID configId, Instant expectedNextRun, Instant newNextRun, Instant now);
+
+  /** Records a run without overwriting concurrent schedule or pause changes. */
+  void recordLastRun(UUID configId, Instant now);
 }

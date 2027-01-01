@@ -39,6 +39,12 @@ public final class ScriptTextAnalyzer {
   private static final Pattern SHOW_LINE =
       Pattern.compile("^SHOW\\s*:\\s*(.*)$", Pattern.CASE_INSENSITIVE);
 
+  /**
+   * Negative action of a shot: what the picture must not show (a dragon that cannot breathe fire).
+   */
+  private static final Pattern NOT_LINE =
+      Pattern.compile("^(?:NOT|AVOID)\\s*:\\s*(.*)$", Pattern.CASE_INSENSITIVE);
+
   private static final double WORDS_PER_SECOND = 2.5;
   private static final int MAX_SCENE_SECONDS = 30;
 
@@ -46,6 +52,22 @@ public final class ScriptTextAnalyzer {
   static final int MAX_SHOT_WORDS = 12;
 
   private static final int MAX_VISUAL_PROMPT_CHARS = 400;
+
+  /**
+   * Longest art-style phrase written into an image prompt (keeps room for the subject and rules).
+   */
+  private static final int MAX_STYLE_CHARS = 40;
+
+  /** Characters the subject/bible part of a prompt always keeps, whatever the style length is. */
+  private static final int MIN_VARIABLE_CHARS = 120;
+
+  /** Longest negative-action clause written into a prompt ("must not show: …"). */
+  private static final int MAX_AVOID_CHARS = 90;
+
+  /** Camera framings for the second and later pictures of one shot that split across scenes. */
+  private static final String[] BEAT_FRAMINGS = {
+    "medium shot", "closer shot", "detail shot", "wide shot"
+  };
 
   /**
    * Prompt suffix every image prompt carries: a single full-bleed frame, with no lettering of any
@@ -66,8 +88,23 @@ public final class ScriptTextAnalyzer {
 
   private record Block(BlockKind kind, String text) {}
 
-  /** One parsed shot: what is said over it and what the picture shows. */
-  public record Shot(String narration, String show) {}
+  /**
+   * One parsed shot: what is said over it, what the picture shows and — when the script names it —
+   * what the picture must not show. The negative action is kept apart from the visual description
+   * so a scene that forbids something (a dragon that cannot breathe fire) is expressed as a rule
+   * the image model is told to obey instead of being smuggled into the positive prompt (REQ-VQ-02).
+   */
+  public record Shot(String narration, String show, String avoid) {
+
+    public Shot {
+      avoid = avoid == null || avoid.isBlank() ? "" : avoid.strip();
+    }
+
+    /** Shot without a negative action (legacy scripts and derived shots). */
+    public Shot(String narration, String show) {
+      this(narration, show, "");
+    }
+  }
 
   private ScriptTextAnalyzer() {}
 
@@ -142,11 +179,15 @@ public final class ScriptTextAnalyzer {
     for (int index = 0; index < shots.size(); index++) {
       Shot shot = shots.get(index);
       String narration = spokenNarration(shot.narration(), index, shots.size(), hook, cta);
-      String prompt = visualPrompt(shot, style, bible);
       // One picture is never held longer than ~5 seconds: a shot whose spoken line is too long (the
       // hook folded into the first shot, the call to action folded into the last one, or a long SAY
       // line) becomes several scenes, each with its own picture and its own slice of the narration.
-      for (String chunk : chunkNarration(narration)) {
+      // The extra pictures keep the shot's subject (so the character stays the same) but get their
+      // own beat framing instead of repeating one identical image prompt (REQ-VQ-02, REQ-VQ-08).
+      List<String> chunks = chunkNarration(narration);
+      for (int chunkIndex = 0; chunkIndex < chunks.size(); chunkIndex++) {
+        String chunk = chunks.get(chunkIndex);
+        String prompt = visualPrompt(shot, style, bible, chunkIndex, chunks.size());
         int sceneNumber = scenes.size() + 1;
         int duration =
             Math.max(1, Math.min(MAX_SCENE_SECONDS, estimatedDurationSeconds(wordCount(chunk))));
@@ -188,13 +229,15 @@ public final class ScriptTextAnalyzer {
   }
 
   /**
-   * Splits a {@code [SHOT n]} block into its {@code SAY:} and {@code SHOW:} lines. A block written
-   * as plain narration (no markers) is used verbatim as the spoken line, with its first sentence as
-   * the picture description.
+   * Splits a {@code [SHOT n]} block into its {@code SAY:}, {@code SHOW:} and optional {@code NOT:}
+   * (negative action: what the picture must not show) lines. A block written as plain narration (no
+   * markers) is used verbatim as the spoken line, with its first sentence as the picture
+   * description.
    */
   private static Shot shotFrom(String blockText) {
     StringBuilder say = new StringBuilder();
     StringBuilder show = new StringBuilder();
+    StringBuilder avoid = new StringBuilder();
     StringBuilder current = say;
     boolean sawMarker = false;
     for (String rawLine : blockText.split("\\R")) {
@@ -204,6 +247,7 @@ public final class ScriptTextAnalyzer {
       }
       Matcher sayMatch = SAY_LINE.matcher(line);
       Matcher showMatch = SHOW_LINE.matcher(line);
+      Matcher avoidMatch = NOT_LINE.matcher(line);
       if (sayMatch.matches()) {
         sawMarker = true;
         current = say;
@@ -212,6 +256,10 @@ public final class ScriptTextAnalyzer {
         sawMarker = true;
         current = show;
         appendLine(show, showMatch.group(1));
+      } else if (avoidMatch.matches()) {
+        sawMarker = true;
+        current = avoid;
+        appendLine(avoid, avoidMatch.group(1));
       } else {
         appendLine(current, line);
       }
@@ -225,7 +273,7 @@ public final class ScriptTextAnalyzer {
     if (description.isEmpty()) {
       description = firstSentence(narration);
     }
-    return new Shot(narration, description);
+    return new Shot(narration, description, avoid.toString().strip());
   }
 
   private static void appendLine(StringBuilder target, String text) {
@@ -432,24 +480,255 @@ public final class ScriptTextAnalyzer {
     return narration.strip().replaceAll("\\s+", " ");
   }
 
+  /** One deterministic problem found in a script body before any picture is generated. */
+  public record ScriptIssue(String code, int shotNumber, String detail) {
+
+    /** Creator-facing line for the script screen / run notes. */
+    public String message() {
+      return shotNumber > 0
+          ? "Shot " + shotNumber + ": " + detail + " (" + code + ")"
+          : detail + " (" + code + ")";
+    }
+  }
+
+  /**
+   * Audits a script body for the defects that make the pictures disagree with the words, before a
+   * single paid image call is made (REQ-VQ-02, REQ-VQ-03): a shot with no visual description, a
+   * shot with no spoken line, a visual that asks for on-screen lettering (which the prompt's
+   * no-text rule then fights), a visual that shows what the same shot's narration says is absent,
+   * and two neighbouring shots asking for the identical picture.
+   *
+   * <p>The audit is deterministic and only reports what it can prove from the text; it is not a
+   * semantic validator and never claims to be.
+   */
+  public static List<ScriptIssue> audit(String body) {
+    List<ScriptIssue> issues = new ArrayList<>();
+    int shotNumber = 0;
+    String previousShow = null;
+    for (Block block : parseBlocks(body)) {
+      if (block.kind() != BlockKind.SHOT) {
+        continue;
+      }
+      shotNumber++;
+      String text = block.text();
+      boolean hasSay = containsLine(text, SAY_LINE);
+      boolean hasShow = containsLine(text, SHOW_LINE);
+      Shot shot = shotFrom(text);
+      if (!hasSay || shot.narration().isBlank()) {
+        issues.add(
+            new ScriptIssue(
+                "SHOT_MISSING_NARRATION",
+                shotNumber,
+                "the shot has no SAY line, so it has no voice"));
+      }
+      if (!hasShow || shot.show().isBlank()) {
+        issues.add(
+            new ScriptIssue(
+                "SHOT_MISSING_VISUAL",
+                shotNumber,
+                "the shot has no SHOW line, so the picture is guessed from the narration"));
+      }
+      if (asksForLettering(shot.show())) {
+        issues.add(
+            new ScriptIssue(
+                "SHOT_REQUESTS_ON_SCREEN_TEXT",
+                shotNumber,
+                "the SHOW line asks for lettering in the picture, which the no-text rule forbids"));
+      }
+      if (contradictsNarration(shot)) {
+        issues.add(
+            new ScriptIssue(
+                "SHOT_CONTRADICTION",
+                shotNumber,
+                "the picture shows something the same shot's narration says is absent"));
+      }
+      if (previousShow != null && previousShow.equalsIgnoreCase(shot.show().strip())) {
+        issues.add(
+            new ScriptIssue(
+                "SCRIPT_REPEATED_VISUAL",
+                shotNumber,
+                "the SHOT repeats the previous shot's picture description"));
+      }
+      previousShow = shot.show().strip();
+    }
+    return issues;
+  }
+
+  private static boolean containsLine(String blockText, Pattern pattern) {
+    for (String rawLine : blockText.split("\\R")) {
+      if (pattern.matcher(rawLine.strip()).matches()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Visual wording that asks an image model to draw words (the opposite of the no-text rule). */
+  private static final List<String> LETTERING_WORDS =
+      List.of(
+          "text",
+          "lettering",
+          "letters",
+          "caption",
+          "captions",
+          "subtitle",
+          "subtitles",
+          "logo",
+          "watermark",
+          "headline",
+          "title card",
+          "wordmark",
+          "sign reading",
+          "written on");
+
+  private static boolean asksForLettering(String show) {
+    if (show == null || show.isBlank()) {
+      return false;
+    }
+    String lower = show.toLowerCase(Locale.ROOT);
+    for (String word : LETTERING_WORDS) {
+      int at = lower.indexOf(word);
+      while (at >= 0) {
+        boolean wordStart = at == 0 || !Character.isLetter(lower.charAt(at - 1));
+        int end = at + word.length();
+        boolean wordEnd = end >= lower.length() || !Character.isLetter(lower.charAt(end));
+        // "no text" / "without text" is the rule being restated, not a request for lettering.
+        String before = lower.substring(Math.max(0, at - 12), at);
+        boolean negated =
+            before.contains("no ") || before.contains("not ") || before.contains("without ");
+        if (wordStart && wordEnd && !negated) {
+          return true;
+        }
+        at = lower.indexOf(word, at + 1);
+      }
+    }
+    return false;
+  }
+
+  /** Words that carry no meaning for the negation/visual overlap test. */
+  private static final java.util.Set<String> STOP_WORDS =
+      java.util.Set.of(
+          "the", "and", "of", "to", "in", "on", "at", "is", "are", "was", "were", "it", "he", "she",
+          "they", "his", "her", "their", "too", "any", "one", "its", "this", "that", "with", "from",
+          "for", "had", "has", "have", "did", "does", "matter", "longer", "how", "but", "all");
+
+  private static boolean contradictsNarration(Shot shot) {
+    java.util.Set<String> negated = negatedNouns(shot.narration());
+    if (negated.isEmpty()) {
+      return false;
+    }
+    for (String token : tokens(shot.show())) {
+      if (negated.contains(token)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Content words the sentence says are absent ("no fire", "nothing came out", "without wings").
+   */
+  private static java.util.Set<String> negatedNouns(String sentence) {
+    java.util.Set<String> nouns = new java.util.HashSet<>();
+    List<String> words = tokens(sentence);
+    for (int index = 0; index < words.size(); index++) {
+      String word = words.get(index);
+      boolean negates =
+          word.equals("no")
+              || word.equals("not")
+              || word.equals("never")
+              || word.equals("without")
+              || word.equals("cannot")
+              || word.equals("nothing");
+      if (!negates) {
+        continue;
+      }
+      for (int offset = 1; offset <= 3 && index + offset < words.size(); offset++) {
+        String candidate = words.get(index + offset);
+        if (candidate.length() > 2 && !STOP_WORDS.contains(candidate)) {
+          nouns.add(candidate);
+        }
+      }
+    }
+    return nouns;
+  }
+
+  private static List<String> tokens(String text) {
+    if (text == null || text.isBlank()) {
+      return List.of();
+    }
+    List<String> tokens = new ArrayList<>();
+    for (String word :
+        text.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9\\s]", " ").split("\\s+")) {
+      if (!word.isBlank()) {
+        tokens.add(word);
+      }
+    }
+    return tokens;
+  }
+
   /**
    * Builds the image prompt from what the shot must SHOW (subject, action, camera), the series art
    * style and the script's story bible. The prompt carries the no-text/full-bleed rule and never
    * prints an aspect ratio: an aspect ratio token leaks literal text into generated pictures.
+   *
+   * <p>The prompt is budgeted so the constraints always survive: the style and the
+   * no-text/full-bleed rule are fixed, and only the subject and the story bible are shortened — at
+   * a word boundary — to fit the remaining characters. The old code cut the finished string at 400
+   * characters, which regularly removed the very no-text rule it had just appended and let an image
+   * model letter the picture (REQ-VQ-03). The subject (what the picture must show) is kept ahead of
+   * the bible (who is in it) when the two cannot both fit.
+   *
+   * <p>A shot that is spoken over several pictures gets one picture per narration chunk. Its first
+   * picture carries the shot's own camera description; the later ones keep the same subject and add
+   * a beat framing, so a split shot does not ask for the same still several times (REQ-VQ-08).
    */
-  private static String visualPrompt(Shot shot, String style, String storyBible) {
+  private static String visualPrompt(
+      Shot shot, String style, String storyBible, int beatIndex, int beatCount) {
     String subject = shot.show() == null || shot.show().isBlank() ? "Scene visual" : shot.show();
-    StringBuilder prompt = new StringBuilder(subject.strip());
-    prompt.append(" — ").append(style.toLowerCase(Locale.ROOT)).append(" still");
-    if (storyBible != null && !storyBible.isBlank()) {
-      String bible = storyBible.strip().replaceAll("\\s+", " ");
-      prompt.append(", ").append(bible);
+    String normalizedSubject = subject.strip().replaceAll("\\s+", " ");
+    String beat =
+        beatCount > 1 && beatIndex > 0
+            ? BEAT_FRAMINGS[(beatIndex - 1) % BEAT_FRAMINGS.length] + " of the same subject, "
+            : "";
+    String stylePhrase = truncated(style.strip(), MAX_STYLE_CHARS).toLowerCase(Locale.ROOT);
+    String fixed = " — " + stylePhrase + " still, " + NO_TEXT_RULE;
+    String bible = storyBible == null ? "" : storyBible.strip().replaceAll("\\s+", " ");
+    // A negative action rides with the fixed rules, not the subject: "must not show: X" is a
+    // constraint that has to survive the truncation exactly like the no-text rule does.
+    String avoid =
+        shot.avoid() == null || shot.avoid().isBlank()
+            ? ""
+            : truncated(
+                ", must not show: " + shot.avoid().strip().replaceAll("\\s+", " "),
+                MAX_AVOID_CHARS);
+    int budget =
+        Math.max(MIN_VARIABLE_CHARS, MAX_VISUAL_PROMPT_CHARS - fixed.length() - avoid.length());
+    int subjectBudget = Math.max(MIN_VARIABLE_CHARS / 2, (int) Math.round(budget * 0.6));
+    String subjectPart = cutAtWord(beat + normalizedSubject, subjectBudget);
+    int bibleBudget = budget - subjectPart.length() - (bible.isEmpty() ? 0 : 2);
+    String biblePart = bibleBudget > MIN_VARIABLE_CHARS / 4 ? cutAtWord(bible, bibleBudget) : "";
+    StringBuilder prompt = new StringBuilder(subjectPart);
+    if (!biblePart.isEmpty()) {
+      prompt.append(", ").append(biblePart);
     }
-    prompt.append(", ").append(NO_TEXT_RULE);
-    if (prompt.length() > MAX_VISUAL_PROMPT_CHARS) {
-      return prompt.substring(0, MAX_VISUAL_PROMPT_CHARS).strip();
-    }
+    prompt.append(avoid);
+    prompt.append(fixed);
     return prompt.toString();
+  }
+
+  /** Cuts a text to a character budget at the last word boundary that fits. */
+  private static String cutAtWord(String text, int budget) {
+    if (text.length() <= budget) {
+      return text.strip();
+    }
+    int cut = text.lastIndexOf(' ', Math.max(1, budget));
+    String head = cut > 0 ? text.substring(0, cut) : text.substring(0, Math.max(1, budget));
+    return head.strip();
+  }
+
+  private static String truncated(String text, int max) {
+    return text.length() <= max ? text : text.substring(0, max).strip();
   }
 
   private static String firstSentence(String text) {

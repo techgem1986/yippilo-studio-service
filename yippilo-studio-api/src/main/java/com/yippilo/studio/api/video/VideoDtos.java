@@ -4,6 +4,7 @@ import com.yippilo.studio.application.video.VideoProjectService.ProjectDetail;
 import com.yippilo.studio.domain.video.VideoProject;
 import com.yippilo.studio.domain.video.VideoRender;
 import com.yippilo.studio.domain.video.VideoScene;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -122,6 +123,7 @@ public final class VideoDtos {
       boolean brandingEnabled,
       String brandName,
       UUID brandLogoAssetId,
+      boolean brandIntroEnabled,
       Instant createdAt,
       Instant updatedAt) {
 
@@ -148,6 +150,7 @@ public final class VideoDtos {
           project.branding().enabled(),
           project.branding().name(),
           project.branding().logoAssetId(),
+          project.branding().opensWithWelcomeFrame(),
           project.createdAt(),
           project.updatedAt());
     }
@@ -169,7 +172,34 @@ public final class VideoDtos {
       Boolean clearNarrationTrack,
       Boolean brandingEnabled,
       @Size(max = 80) String brandName,
-      UUID brandLogoAssetId) {}
+      UUID brandLogoAssetId,
+      Boolean brandIntroEnabled) {}
+
+  /** Body of an audited quality-gate override: a bounded, mandatory reason (P3.3). */
+  public record QualityOverrideRequest(@NotBlank @Size(max = 500) String reason) {}
+
+  /** The recorded override: which render it covers, what it overrode and who chose to publish. */
+  public record QualityOverrideResponse(
+      UUID id,
+      UUID renderId,
+      String reportCheckVersion,
+      String blockingCodes,
+      String reason,
+      UUID createdBy,
+      Instant createdAt) {
+
+    public static QualityOverrideResponse from(
+        com.yippilo.studio.domain.video.QualityOverride override) {
+      return new QualityOverrideResponse(
+          override.id(),
+          override.renderId(),
+          override.reportCheckVersion(),
+          override.blockingCodes(),
+          override.reason(),
+          override.createdBy(),
+          override.createdAt());
+    }
+  }
 
   public record ManifestSceneRequest(
       UUID id,

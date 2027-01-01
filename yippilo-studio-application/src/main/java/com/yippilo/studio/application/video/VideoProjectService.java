@@ -12,6 +12,7 @@ import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
+import com.yippilo.studio.application.video.port.QualityOverrideRepository;
 import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.application.video.port.VideoRenderRepository;
 import com.yippilo.studio.application.video.port.VideoSceneRepository;
@@ -23,6 +24,8 @@ import com.yippilo.studio.domain.media.MediaAsset;
 import com.yippilo.studio.domain.media.MediaKind;
 import com.yippilo.studio.domain.video.CaptionStyleCatalog;
 import com.yippilo.studio.domain.video.MotionEffect;
+import com.yippilo.studio.domain.video.QualityOverride;
+import com.yippilo.studio.domain.video.RenderStatus;
 import com.yippilo.studio.domain.video.SubtitleStyle;
 import com.yippilo.studio.domain.video.TransitionKind;
 import com.yippilo.studio.domain.video.VideoProductionStatus;
@@ -73,7 +76,9 @@ public final class VideoProjectService {
       boolean clearNarrationTrack,
       Boolean brandingEnabled,
       String brandName,
-      UUID brandLogoAssetId) {}
+      UUID brandLogoAssetId,
+      /** Open with the two-second welcome frame instead of story-first; null keeps the current. */
+      Boolean brandIntroEnabled) {}
 
   /** One scene entry of a full manifest replacement. */
   public record ManifestSceneCommand(
@@ -117,6 +122,8 @@ public final class VideoProjectService {
   private final TransactionRunner transactions;
   private final IdGenerator idGenerator;
   private final Clock clock;
+  private final QualityOverrideRepository qualityOverrides;
+  private final RenderQualityGate qualityGate;
 
   public VideoProjectService(
       VideoProjectRepository projectRepository,
@@ -129,7 +136,9 @@ public final class VideoProjectService {
       AuditPort auditPort,
       TransactionRunner transactions,
       IdGenerator idGenerator,
-      Clock clock) {
+      Clock clock,
+      QualityOverrideRepository qualityOverrides,
+      RenderQualityGate qualityGate) {
     this.projectRepository = projectRepository;
     this.sceneRepository = sceneRepository;
     this.renderRepository = renderRepository;
@@ -141,6 +150,68 @@ public final class VideoProjectService {
     this.transactions = transactions;
     this.idGenerator = idGenerator;
     this.clock = clock;
+    this.qualityOverrides = qualityOverrides;
+    this.qualityGate = qualityGate == null ? RenderQualityGate.reportOnly() : qualityGate;
+  }
+
+  /**
+   * Records an audited, owner-authorized override of the publication quality gate for one finished
+   * render (P3.3, REQ-VQ-09). It is bound to that render attempt and stores the codes it overrode,
+   * so the record shows a named human chose to publish a held video — it never pretends the checks
+   * passed. Only a render the gate actually holds can be overridden, and a render can carry one
+   * override.
+   */
+  public QualityOverride overrideQualityGate(
+      UUID actorUserId, UUID userId, UUID projectId, UUID renderId, String reason) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    VideoProject project = VideoAccess.requireProject(projectRepository, userId, projectId);
+    VideoRender render = VideoAccess.requireRender(renderRepository, projectId, renderId);
+    if (render.status() != RenderStatus.SUCCEEDED) {
+      throw ApplicationException.conflict(
+          "QUALITY_OVERRIDE_NOT_APPLICABLE",
+          "Only a finished render can be overridden (this one is " + render.status() + ").");
+    }
+    RenderQualityGate.Decision decision = qualityGate.check(render);
+    if (!decision.holding()) {
+      throw ApplicationException.conflict(
+          "QUALITY_OVERRIDE_NOT_NEEDED", "The quality gate did not hold this render.");
+    }
+    if (qualityOverrides.findByRenderId(renderId).isPresent()) {
+      throw ApplicationException.conflict(
+          "QUALITY_OVERRIDE_EXISTS", "This render has already been overridden.");
+    }
+    QualityOverride override;
+    try {
+      override =
+          new QualityOverride(
+              idGenerator.nextId(),
+              userId,
+              project.id(),
+              renderId,
+              String.valueOf(render.qualityReport().getOrDefault("checkVersion", "")),
+              RenderQualityGate.holdingCodes(render.qualityReport()),
+              reason,
+              actorUserId,
+              clock.instant());
+    } catch (IllegalArgumentException exception) {
+      throw ApplicationException.validation("INVALID_QUALITY_OVERRIDE", exception.getMessage());
+    }
+    transactions.inTransaction(() -> {
+      qualityOverrides.insert(override);
+      auditPort.record(
+          new AuditEntry(
+              userId,
+              actorUserId,
+              "QUALITY_GATE_OVERRIDDEN",
+              "video_render",
+              renderId.toString(),
+              Map.of(
+                  "projectId", projectId.toString(),
+                  "blockingCodes", override.blockingCodes(),
+                  "reason", override.reason())));
+      return override;
+    });
+    return override;
   }
 
   public List<ProjectDetail> list(UUID actorUserId, UUID userId) {
@@ -196,7 +267,9 @@ public final class VideoProjectService {
               scene.subtitle(),
               imageWidth,
               imageHeight,
-              meanLuma));
+              meanLuma,
+              null,
+              scene.assetId() == null ? null : scene.assetId().toString()));
     }
     boolean narrationPresent = project.narrationTrackId() != null;
     boolean timingEstimated = true;
@@ -413,7 +486,11 @@ public final class VideoProjectService {
         Branding branding =
             project
                 .branding()
-                .with(command.brandingEnabled(), command.brandName(), command.brandLogoAssetId());
+                .with(
+                    command.brandingEnabled(),
+                    command.brandName(),
+                    command.brandLogoAssetId(),
+                    command.brandIntroEnabled());
         updated =
             new VideoProject(
                 project.id(),

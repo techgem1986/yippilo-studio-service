@@ -4,6 +4,7 @@ import com.yippilo.studio.domain.provider.SpendReservation;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.List;
 import java.util.UUID;
 
 public interface SpendReservationRepository {
@@ -11,6 +12,8 @@ public interface SpendReservationRepository {
   Optional<SpendReservation> findByIdempotencyKey(String idempotencyKey);
 
   Optional<SpendReservation> findByIdForUpdate(UUID id);
+
+  List<SpendReservation> listUncertainByUser(UUID userId);
 
   void insert(SpendReservation reservation);
 

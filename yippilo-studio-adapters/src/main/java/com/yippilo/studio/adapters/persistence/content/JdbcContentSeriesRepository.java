@@ -26,7 +26,8 @@ public class JdbcContentSeriesRepository implements ContentSeriesRepository {
           + " s.visual_style, s.narration_voice, s.background_music, s.caption_style,"
           + " s.visual_effects, s.automation_enabled, s.approval_mode,"
           + " s.schedule, s.budget, s.created_at, s.updated_at,"
-          + " s.branding_enabled, s.brand_name, s.brand_logo_asset_id"
+          + " s.branding_enabled, s.brand_name, s.brand_logo_asset_id, s.brand_intro_enabled,"
+          + " s.generate_music_when_no_preset"
           + " FROM content_series s LEFT JOIN niches n ON n.id = s.niche_id";
 
   private final JdbcClient jdbc;
@@ -44,10 +45,11 @@ public class JdbcContentSeriesRepository implements ContentSeriesRepository {
                 + " narration_voice, background_music, caption_style, visual_effects,"
                 + " automation_enabled, approval_mode, schedule, budget,"
                 + " created_at, updated_at, mode,"
-                + " branding_enabled, brand_name, brand_logo_asset_id)"
+                + " branding_enabled, brand_name, brand_logo_asset_id, brand_intro_enabled,"
+                + " generate_music_when_no_preset)"
                 + " VALUES (?, ?, ?, ?::uuid, ?, ?, ?, ?, ?, ?, ?,"
                 + " ?::jsonb, ?, ?::jsonb, ?, ?, ?::jsonb, ?::jsonb, ?::timestamptz,"
-                + " ?::timestamptz, ?, ?, ?, ?::uuid)")
+                + " ?::timestamptz, ?, ?, ?, ?::uuid, ?, ?)")
         .params(
             series.id(),
             series.userId(),
@@ -72,7 +74,9 @@ public class JdbcContentSeriesRepository implements ContentSeriesRepository {
             series.mode().name(),
             series.branding().enabled(),
             series.branding().name(),
-            series.branding().logoAssetId())
+            series.branding().logoAssetId(),
+            series.branding().opensWithWelcomeFrame(),
+            series.generateMusicWhenNoPreset())
         .update();
   }
 
@@ -84,7 +88,8 @@ public class JdbcContentSeriesRepository implements ContentSeriesRepository {
                 + " narration_voice = ?, background_music = ?::jsonb, caption_style = ?,"
                 + " visual_effects = ?::jsonb, automation_enabled = ?, approval_mode = ?,"
                 + " schedule = ?::jsonb, budget = ?::jsonb, updated_at = ?::timestamptz,"
-                + " branding_enabled = ?, brand_name = ?, brand_logo_asset_id = ?::uuid"
+                + " branding_enabled = ?, brand_name = ?, brand_logo_asset_id = ?::uuid,"
+                + " brand_intro_enabled = ?"
                 + " WHERE id = ?")
         .params(
             series.name(),
@@ -106,6 +111,7 @@ public class JdbcContentSeriesRepository implements ContentSeriesRepository {
             series.branding().enabled(),
             series.branding().name(),
             series.branding().logoAssetId(),
+            series.branding().opensWithWelcomeFrame(),
             series.id())
         .update();
   }
@@ -194,6 +200,8 @@ public class JdbcContentSeriesRepository implements ContentSeriesRepository {
         new Branding(
             rs.getBoolean("branding_enabled"),
             rs.getString("brand_name"),
-            rs.getObject("brand_logo_asset_id", UUID.class)));
+            rs.getObject("brand_logo_asset_id", UUID.class),
+            rs.getBoolean("brand_intro_enabled")),
+        rs.getBoolean("generate_music_when_no_preset"));
   }
 }

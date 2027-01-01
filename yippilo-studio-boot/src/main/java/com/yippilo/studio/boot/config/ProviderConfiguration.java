@@ -179,7 +179,8 @@ public class ProviderConfiguration {
       ProviderLimits providerLimits,
       IdGenerator idGenerator,
       Clock clock,
-      TransactionRunner transactions) {
+      TransactionRunner transactions,
+      AuditPort auditPort) {
     return new ProviderAdmissionService(
         credentialRepository,
         spendRepository,
@@ -190,7 +191,8 @@ public class ProviderConfiguration {
         providerLimits,
         idGenerator,
         clock,
-        transactions);
+        transactions,
+        auditPort);
   }
 
   @Bean

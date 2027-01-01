@@ -54,6 +54,12 @@ import java.util.UUID;
  */
 public final class MediaGenerationService {
 
+  /**
+   * Application error code {@code ProviderErrors} raises when a provider's prompt safety filter
+   * rejected the request (Cloudflare Workers AI error 8007).
+   */
+  private static final String CONTENT_FILTERED = "PROVIDER_CONTENT_FILTERED";
+
   /** Command for image generation (FR-MEDIA-002). */
   public record GenerateImageCommand(
       UUID seriesId,
@@ -202,8 +208,12 @@ public final class MediaGenerationService {
     SceneContext context =
         resolveSceneContext(userId, command.seriesId(), command.scriptId(), command.sceneId());
     resolveVisualPrompt(command.prompt(), context);
-    int width = command.width() == null ? 1024 : command.width();
-    int height = command.height() == null ? 1024 : command.height();
+    // Same aspect-aware default as the synchronous path: substituting 1024x1024 here made the
+    // worker ask a portrait video's picture generator for a square frame, which then had to be
+    // letterboxed over a blurred copy of itself (REQ-VQ-04).
+    int[] defaults = defaultImageSize(context);
+    int width = command.width() == null ? defaults[0] : command.width();
+    int height = command.height() == null ? defaults[1] : command.height();
     if (width < 64 || width > 4096 || height < 64 || height > 4096) {
       throw ApplicationException.validation(
           "INVALID_IMAGE_SIZE", "width and height must be between 64 and 4096.");
@@ -517,22 +527,27 @@ public final class MediaGenerationService {
         int[] defaultSize = defaultImageSize(context);
         int width = message.width() == null ? defaultSize[0] : message.width();
         int height = message.height() == null ? defaultSize[1] : message.height();
+        ImageAttempt attempt =
+            generateImageSafely(
+                actor,
+                userId,
+                composed,
+                width,
+                height,
+                providerKey(job, message.idempotencyKey()),
+                providerKey(job, message.idempotencyKey(), "safe"),
+                seriesId(context),
+                message.requestId());
         MediaInvocationOutcome<ImageGenerationProvider.ImageGenerationResult> outcome =
-            invocationService.generateImage(
-                new ProviderInvocationService.GenerateImageCommand(
-                    userId,
-                    actor,
-                    composed,
-                    width,
-                    height,
-                    providerKey(job, message.idempotencyKey()),
-                    seriesId(context),
-                    message.requestId()));
+            attempt.outcome();
         ImageGenerationProvider.ImageGenerationResult result = outcome.result();
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("task", TaskType.IMAGE_GENERATION.name());
         metadata.put("prompt", prompt);
-        metadata.put("composedPrompt", composed);
+        metadata.put("composedPrompt", attempt.prompt());
+        if (attempt.softened()) {
+          metadata.put("promptSoftened", true);
+        }
         if (style != null) {
           metadata.put("style", style);
         }
@@ -547,7 +562,7 @@ public final class MediaGenerationService {
             new GeneratedAsset(
                 MediaKind.IMAGE,
                 labelFor("Image", prompt),
-                composed,
+                attempt.prompt(),
                 imageBytes,
                 defaultIfBlank(result.mimeType(), "image/png"),
                 MediaObjectKeys.extensionForContentType(result.mimeType()),
@@ -840,22 +855,27 @@ public final class MediaGenerationService {
         entityHint(context),
         command.idempotencyKey(),
         job -> {
+          ImageAttempt attempt =
+              generateImageSafely(
+                  actorUserId,
+                  userId,
+                  composed,
+                  width,
+                  height,
+                  providerKey(job, command.idempotencyKey()),
+                  providerKey(job, command.idempotencyKey(), "safe"),
+                  seriesId(context),
+                  command.requestId());
           MediaInvocationOutcome<ImageGenerationProvider.ImageGenerationResult> outcome =
-              invocationService.generateImage(
-                  new ProviderInvocationService.GenerateImageCommand(
-                      userId,
-                      actorUserId,
-                      composed,
-                      width,
-                      height,
-                      providerKey(job, command.idempotencyKey()),
-                      seriesId(context),
-                      command.requestId()));
+              attempt.outcome();
           ImageGenerationProvider.ImageGenerationResult result = outcome.result();
           Map<String, Object> metadata = new LinkedHashMap<>();
           metadata.put("task", TaskType.IMAGE_GENERATION.name());
           metadata.put("prompt", prompt);
-          metadata.put("composedPrompt", composed);
+          metadata.put("composedPrompt", attempt.prompt());
+          if (attempt.softened()) {
+            metadata.put("promptSoftened", true);
+          }
           if (style != null) {
             metadata.put("style", style);
           }
@@ -868,7 +888,7 @@ public final class MediaGenerationService {
               new GeneratedAsset(
                   MediaKind.IMAGE,
                   labelFor("Image", prompt),
-                  composed,
+                  attempt.prompt(),
                   imageBytes,
                   defaultIfBlank(result.mimeType(), "image/png"),
                   MediaObjectKeys.extensionForContentType(result.mimeType()),
@@ -1367,22 +1387,27 @@ public final class MediaGenerationService {
     }
     int width = firstNonNull(metaInt(metadata, "width"), asset.width(), 1024);
     int height = firstNonNull(metaInt(metadata, "height"), asset.height(), 1024);
+    ImageAttempt attempt =
+        generateImageSafely(
+            actorUserId,
+            userId,
+            prompt,
+            width,
+            height,
+            providerKey(job, command.idempotencyKey()),
+            providerKey(job, command.idempotencyKey(), "safe"),
+            asset.seriesId(),
+            command.requestId());
     MediaInvocationOutcome<ImageGenerationProvider.ImageGenerationResult> outcome =
-        invocationService.generateImage(
-            new ProviderInvocationService.GenerateImageCommand(
-                userId,
-                actorUserId,
-                prompt,
-                width,
-                height,
-                providerKey(job, command.idempotencyKey()),
-                asset.seriesId(),
-                command.requestId()));
+        attempt.outcome();
     ImageGenerationProvider.ImageGenerationResult result = outcome.result();
     Map<String, Object> newMetadata = new LinkedHashMap<>();
     newMetadata.put("task", TaskType.IMAGE_GENERATION.name());
     newMetadata.put("prompt", firstNonBlank(metaString(metadata, "prompt"), prompt));
-    newMetadata.put("composedPrompt", prompt);
+    newMetadata.put("composedPrompt", attempt.prompt());
+    if (attempt.softened()) {
+      newMetadata.put("promptSoftened", true);
+    }
     newMetadata.put("width", width);
     newMetadata.put("height", height);
     if (metaString(metadata, "style") != null) {
@@ -1391,10 +1416,11 @@ public final class MediaGenerationService {
     newMetadata.put("regeneratedFromVersion", asset.currentVersion());
     putOutcomeMetadata(newMetadata, outcome);
     byte[] imageBytes = adjustBrightness(result.imageBytes(), newMetadata);
+    String usedPrompt = attempt.prompt();
     return new GeneratedAsset(
         MediaKind.IMAGE,
         asset.label(),
-        prompt,
+        usedPrompt,
         imageBytes,
         defaultIfBlank(result.mimeType(), asset.contentType()),
         MediaObjectKeys.extensionForContentType(result.mimeType()),
@@ -1408,7 +1434,7 @@ public final class MediaGenerationService {
         outcome.currency(),
         "AI-generated image; provider terms apply",
         null,
-        provenance("Regenerated image", outcome, "prompt: " + abridge(prompt, 400)),
+        provenance("Regenerated image", outcome, "prompt: " + abridge(usedPrompt, 400)),
         newMetadata,
         asset.seriesId(),
         asset.scriptId(),
@@ -1676,6 +1702,71 @@ public final class MediaGenerationService {
       jobService.fail(claim.job().id(), "UNEXPECTED_ERROR");
       throw exception;
     }
+  }
+
+  /**
+   * Result of an image attempt: what came back and the prompt that actually produced it.
+   * Package-private, with {@link #generateImageSafely}, so the safety-filter retry is testable
+   * without the job pipeline.
+   */
+  record ImageAttempt(
+      MediaInvocationOutcome<ImageGenerationProvider.ImageGenerationResult> outcome,
+      String prompt,
+      boolean softened) {}
+
+  /**
+   * One image generation, retried once with its flagged wording neutralised when the provider's
+   * prompt safety filter rejected it (Cloudflare Workers AI error 8007, "Input prompt contains NSFW
+   * content" — surfaced by {@code ProviderErrors} as {@value #CONTENT_FILTERED}). That filter is
+   * lexical, so a softened prompt usually passes and one over-eager word does not fail a whole
+   * automation run. A prompt the rewriter cannot improve is not retried: the rejection is surfaced
+   * so the creator can reword the scene prompt. The retry uses its own idempotency key, because the
+   * admission gate treats the released reservation of the rejected attempt as spent.
+   */
+  ImageAttempt generateImageSafely(
+      UUID actorUserId,
+      UUID userId,
+      String prompt,
+      int width,
+      int height,
+      String providerKey,
+      String retryProviderKey,
+      UUID seriesId,
+      String requestId) {
+    try {
+      return new ImageAttempt(
+          requestImage(
+              actorUserId, userId, prompt, width, height, providerKey, seriesId, requestId),
+          prompt,
+          false);
+    } catch (ApplicationException exception) {
+      if (!CONTENT_FILTERED.equals(exception.code())) {
+        throw exception;
+      }
+      String softened = VisualPromptSanitizer.soften(prompt);
+      if (softened.equals(prompt)) {
+        throw exception;
+      }
+      return new ImageAttempt(
+          requestImage(
+              actorUserId, userId, softened, width, height, retryProviderKey, seriesId, requestId),
+          softened,
+          true);
+    }
+  }
+
+  private MediaInvocationOutcome<ImageGenerationProvider.ImageGenerationResult> requestImage(
+      UUID actorUserId,
+      UUID userId,
+      String prompt,
+      int width,
+      int height,
+      String idempotencyKey,
+      UUID seriesId,
+      String requestId) {
+    return invocationService.generateImage(
+        new ProviderInvocationService.GenerateImageCommand(
+            userId, actorUserId, prompt, width, height, idempotencyKey, seriesId, requestId));
   }
 
   private JobOutcome storeGeneratedAsset(UUID actorUserId, UUID userId, GeneratedAsset generated) {

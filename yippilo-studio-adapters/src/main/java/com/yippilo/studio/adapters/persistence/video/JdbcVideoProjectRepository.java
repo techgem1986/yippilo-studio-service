@@ -24,7 +24,7 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
       "id, user_id, series_id, script_id, title, production_status, aspect_ratio, resolution,"
           + " fps, manifest_revision, music_track_id, narration_track_id, subtitle_style,"
           + " caption_style, brand_watermark, created_by, created_at, updated_at,"
-          + " branding_enabled, brand_name, brand_logo_asset_id";
+          + " branding_enabled, brand_name, brand_logo_asset_id, brand_intro_enabled";
 
   private final JdbcClient jdbc;
 
@@ -39,9 +39,9 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
                 + " production_status, aspect_ratio, resolution, fps, manifest_revision,"
                 + " music_track_id, narration_track_id, subtitle_style, caption_style,"
                 + " brand_watermark, created_by, created_at, updated_at,"
-                + " branding_enabled, brand_name, brand_logo_asset_id)"
+                + " branding_enabled, brand_name, brand_logo_asset_id, brand_intro_enabled)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz,"
-                + " ?::timestamptz, ?, ?, ?::uuid)")
+                + " ?::timestamptz, ?, ?, ?::uuid, ?)")
         .params(
             project.id(),
             project.userId(),
@@ -63,7 +63,8 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
             JsonCodec.toDb(project.updatedAt()),
             project.branding().enabled(),
             project.branding().name(),
-            project.branding().logoAssetId())
+            project.branding().logoAssetId(),
+            project.branding().opensWithWelcomeFrame())
         .update();
   }
 
@@ -74,7 +75,8 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
                 + " resolution = ?, fps = ?, manifest_revision = ?, music_track_id = ?,"
                 + " narration_track_id = ?, subtitle_style = ?, caption_style = ?,"
                 + " brand_watermark = ?, updated_at = ?::timestamptz,"
-                + " branding_enabled = ?, brand_name = ?, brand_logo_asset_id = ?::uuid"
+                + " branding_enabled = ?, brand_name = ?, brand_logo_asset_id = ?::uuid,"
+                + " brand_intro_enabled = ?"
                 + " WHERE id = ?")
         .params(
             project.title(),
@@ -92,6 +94,7 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
             project.branding().enabled(),
             project.branding().name(),
             project.branding().logoAssetId(),
+            project.branding().opensWithWelcomeFrame(),
             project.id())
         .update();
   }
@@ -151,6 +154,7 @@ public class JdbcVideoProjectRepository implements VideoProjectRepository {
         new Branding(
             rs.getBoolean("branding_enabled"),
             rs.getString("brand_name"),
-            rs.getObject("brand_logo_asset_id", UUID.class)));
+            rs.getObject("brand_logo_asset_id", UUID.class),
+            rs.getBoolean("brand_intro_enabled")));
   }
 }

@@ -13,4 +13,6 @@ The `studio-art-styles/<styleId>.jpg` files (in `yippilo-studio-adapters/src/mai
   480×640 JPEG (`ffmpeg -i in.png -vf
   scale=480:640:force_original_aspect_ratio=increase,crop=480:640 -q:v 3 out.jpg`).
 - Cloudflare's prompt filter rejects some phrasings (error 8007); `scenes.json` holds wording that
-  passes. Rewrite the prompt, not the style hint, if a scene needs regenerating.
+  passes. Rewrite the prompt, not the style hint, if a scene needs regenerating. The app itself
+  handles a rejection by retrying once with `VisualPromptSanitizer`'s neutral wording, so future
+  renders do not need hand-editing.

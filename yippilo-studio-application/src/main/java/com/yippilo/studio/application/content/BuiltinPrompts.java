@@ -2,6 +2,7 @@ package com.yippilo.studio.application.content;
 
 import com.yippilo.studio.domain.content.PromptKind;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -26,6 +27,66 @@ public final class BuiltinPrompts {
       String content,
       String systemPrompt,
       int maxOutputTokens) {}
+
+  /**
+   * The script template as it shipped before the {@code NOT:} (negative action) line and the
+   * no-lettering rule were added. Kept verbatim so an *unmodified* seeded template can be moved to
+   * the current built-in while a creator's edited version is left alone (REQ-VQ-11).
+   */
+  private static final String SCRIPT_V1 =
+      """
+      Write a {{durationSeconds}}-second narrated short-form video script for the topic below.
+
+      Series: {{seriesName}}
+      Niche: {{nicheName}}
+      Language: {{language}}
+      Tone: {{tone}}
+      Audience: {{audience}}
+      Visual style: {{visualStyle}}
+      Topic: {{topicTitle}}
+      Angle: {{topicAngle}}
+
+      Output format (follow it exactly):
+      [HOOK]
+      one sentence of ten words or fewer that stops the scroll.
+
+      [BIBLE]
+      one line fixing the recurring characters (age, hair, clothing), the setting and the colour palette.
+
+      [SHOT 1]
+      SAY: the words spoken over this shot (twelve words or fewer, one idea).
+      SHOW: what the picture must show — subject, action and camera (wide / close-up / detail).
+
+      [SHOT 2]
+      ...continue with one [SHOT n] block per picture; aim for 2.5 to 5 seconds per shot (about 10 to 14 shots for 40 seconds, 15 to 20 for 60 seconds). The first shot carries the most striking image.
+
+      The last [SHOT n] is the ending: SAY is a short call to action, or one line that loops back to the hook, and SHOW is a fresh closing image.
+
+      [CTA]
+      repeat the call to action above as a single line of ten words or fewer (or leave the section out when the last shot loops back to the hook).
+
+      Rules: write only the script text. Say what is actually true; never present a later retelling as ancient history or fact. No on-screen text. Keep the narration within about {{wordBudget}} words so it fits {{durationSeconds}} seconds. Hard limits, count the words: [HOOK] ten or fewer, [CTA] ten or fewer, every SAY line twelve or fewer — a longer line makes one picture sit on screen for too long. SHOW lines go straight to an image model that blocks violent, gory, weapon and adult wording: describe the moment with subject, mood, light and camera instead of blood, injuries, weapons or nudity.
+      """;
+
+  /**
+   * Built-in contents that shipped before the current one, per template key (newest first). Used to
+   * tell an *unmodified* seeded template from one the creator edited: only the former may be moved
+   * to the current built-in (REQ-VQ-11 — never overwrite a custom prompt).
+   */
+  private static final Map<String, List<String>> PREVIOUS_CONTENTS =
+      Map.of(SCRIPT_KEY, List.of(SCRIPT_V1));
+
+  /**
+   * Previous built-in contents for a template key, newest first; empty when there is no history.
+   */
+  public static List<String> previousContents(String templateKey) {
+    return PREVIOUS_CONTENTS.getOrDefault(templateKey, List.of());
+  }
+
+  /** Whitespace-insensitive comparison key for built-in template content. */
+  public static String normalise(String content) {
+    return content == null ? "" : content.strip().replaceAll("\\s+", " ");
+  }
 
   public static List<Builtin> all() {
     return List.of(topic(), script(), rewrite(), hook(), metadata());
@@ -83,6 +144,7 @@ public final class BuiltinPrompts {
         [SHOT 1]
         SAY: the words spoken over this shot (twelve words or fewer, one idea).
         SHOW: what the picture must show — subject, action and camera (wide / close-up / detail).
+        NOT: (optional) anything the picture must not show, for example fire, smoke or lettering.
 
         [SHOT 2]
         ...continue with one [SHOT n] block per picture; aim for 2.5 to 5 seconds per shot (about 10 to 14 shots for 40 seconds, 15 to 20 for 60 seconds). The first shot carries the most striking image.
@@ -92,7 +154,7 @@ public final class BuiltinPrompts {
         [CTA]
         repeat the call to action above as a single line of ten words or fewer (or leave the section out when the last shot loops back to the hook).
 
-        Rules: write only the script text. Say what is actually true; never present a later retelling as ancient history or fact. No on-screen text. Keep the narration within about {{wordBudget}} words so it fits {{durationSeconds}} seconds. Hard limits, count the words: [HOOK] ten or fewer, [CTA] ten or fewer, every SAY line twelve or fewer — a longer line makes one picture sit on screen for too long.
+        Rules: write only the script text. Say what is actually true; never present a later retelling as ancient history or fact. No on-screen text and never ask a SHOW line for lettering, logos, captions or signs — the picture is generated without text. Keep the narration within about {{wordBudget}} words so it fits {{durationSeconds}} seconds. Hard limits, count the words: [HOOK] ten or fewer, [CTA] ten or fewer, every SAY line twelve or fewer — a longer line makes one picture sit on screen for too long. SHOW lines go straight to an image model that blocks violent, gory, weapon and adult wording: describe the moment with subject, mood, light and camera instead of blood, injuries, weapons or nudity.
         """,
         "You are a short-form video scriptwriter. Follow the requested output format exactly.",
         2400);

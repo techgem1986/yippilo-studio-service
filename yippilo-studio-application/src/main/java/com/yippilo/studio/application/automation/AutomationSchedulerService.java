@@ -1,100 +1,96 @@
 package com.yippilo.studio.application.automation;
 
 import com.yippilo.studio.application.automation.port.AutomationConfigRepository;
+import com.yippilo.studio.application.automation.port.AutomationRunDispatcher;
 import com.yippilo.studio.application.automation.port.AutomationRunRepository;
 import com.yippilo.studio.application.shared.port.IdGenerator;
+import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.domain.automation.AutomationConfig;
 import com.yippilo.studio.domain.automation.AutomationRun;
 import com.yippilo.studio.domain.automation.AutomationSchedule;
 import com.yippilo.studio.domain.automation.AutomationStage;
 import com.yippilo.studio.domain.automation.RunOutcome;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
  * Due-work scanner for series automation (FR-AUTO-002/003/004, FR-AUTO-010). Each tick claims the
  * current slot of every due configuration atomically (advancing {@code next_run_at} only if it is
- * still the slot that was read), inserts one run per (configuration, slot) and executes it. Missed
+ * still the slot that was read), inserts and enqueues one run per (configuration, slot). Missed
  * slots are skipped instead of backfilled, so a paused environment never produces a burst of runs,
  * and a duplicate tick or a second worker instance cannot create a second run for the same slot.
  */
 public final class AutomationSchedulerService {
 
   /** Summary of one scheduler tick. */
-  public record TickResult(int claimed, int succeeded, int failed) {}
+  public record TickResult(int claimed) {}
 
   private static final int MAX_CONFIGS_PER_TICK = 20;
 
   private final AutomationConfigRepository configRepository;
   private final AutomationRunRepository runRepository;
-  private final AutomationWorkflowService workflowService;
+  private final AutomationRunDispatcher dispatcher;
   private final IdGenerator idGenerator;
   private final Clock clock;
+  private final TransactionRunner transactions;
 
   public AutomationSchedulerService(
       AutomationConfigRepository configRepository,
       AutomationRunRepository runRepository,
-      AutomationWorkflowService workflowService,
+      AutomationRunDispatcher dispatcher,
       IdGenerator idGenerator,
-      Clock clock) {
+      Clock clock,
+      TransactionRunner transactions) {
     this.configRepository = configRepository;
     this.runRepository = runRepository;
-    this.workflowService = workflowService;
+    this.dispatcher = dispatcher;
     this.idGenerator = idGenerator;
     this.clock = clock;
+    this.transactions = transactions;
   }
 
-  /** Claims and executes every due configuration slot. */
+  /** Claims and enqueues every due configuration slot. */
   public TickResult tick() {
     Instant now = clock.instant();
     int claimed = 0;
-    int succeeded = 0;
-    int failed = 0;
     for (AutomationConfig config : configRepository.listDue(now, MAX_CONFIGS_PER_TICK)) {
       Instant slot = config.nextRunAt();
       Instant next = nextSlotAfter(config, slot, now);
-      if (!configRepository.claimSlot(config.id(), slot, next, now)) {
-        continue;
-      }
-      AutomationRun run =
-          new AutomationRun(
-              idGenerator.nextId(),
-              config.userId(),
-              config.id(),
-              config.seriesId(),
-              slot,
-              now,
-              "SCHEDULE",
-              RunOutcome.RUNNING,
-              AutomationStage.TOPIC_GENERATION,
-              null,
-              null,
-              null,
-              null);
-      if (runRepository.insertIfAbsent(run).isEmpty()) {
+      Optional<AutomationRun> claimedRun =
+          transactions.inTransaction(() -> {
+            if (!configRepository.claimSlot(config.id(), slot, next, now)) {
+              return Optional.empty();
+            }
+            AutomationRun candidate =
+                new AutomationRun(
+                    idGenerator.nextId(),
+                    config.userId(),
+                    config.id(),
+                    config.seriesId(),
+                    slot,
+                    now,
+                    "SCHEDULE",
+                    RunOutcome.RUNNING,
+                    AutomationStage.TOPIC_GENERATION,
+                    null,
+                    null,
+                    null,
+                    null);
+            Optional<AutomationRun> stored = runRepository.insertIfAbsent(candidate);
+            if (stored.isPresent()) {
+              dispatcher.dispatch(stored.get().id());
+              configRepository.recordLastRun(config.id(), now);
+            }
+            return stored;
+          });
+      if (claimedRun.isEmpty()) {
         continue;
       }
       claimed++;
-      configRepository.update(config.withLastRun(now, now));
-      AutomationRun finished = workflowService.executeRun(run.id());
-      if (finished.outcome() == RunOutcome.FAILED) {
-        failed++;
-      } else {
-        succeeded++;
-      }
     }
-    return new TickResult(claimed, succeeded, failed);
-  }
-
-  /** Fails runs left RUNNING by a crashed worker so the history stays truthful after restart. */
-  public int recoverStaleRuns(Duration staleAfter) {
-    Instant now = clock.instant();
-    return runRepository.failStaleRunning(
-        now.minus(staleAfter),
-        "AUTOMATION_RUN_ABANDONED: the worker stopped before the run finished.",
-        now);
+    return new TickResult(claimed);
   }
 
   /**
@@ -106,8 +102,8 @@ public final class AutomationSchedulerService {
     return fromSlot.isAfter(now) ? fromSlot : AutomationSchedule.nextRunAfter(config, now);
   }
 
-  /** Convenience for the API: trigger one run for a configuration immediately (manual trigger). */
-  public AutomationRun runNow(AutomationConfig config, String trigger) {
+  /** Convenience for the API: record one run for a configuration immediately (manual trigger). */
+  public AutomationRun requestRun(AutomationConfig config, String trigger) {
     Instant now = clock.instant();
     UUID runId = idGenerator.nextId();
     AutomationRun run =
@@ -125,13 +121,16 @@ public final class AutomationSchedulerService {
             null,
             null,
             null);
-    AutomationRun stored =
-        runRepository
-            .insertIfAbsent(run)
-            .orElseThrow(() ->
-                new IllegalStateException(
-                    "A run for this automation slot already exists; retry in a moment."));
-    configRepository.update(config.withLastRun(now, now));
-    return workflowService.executeRun(stored.id());
+    return transactions.inTransaction(() -> {
+      AutomationRun stored =
+          runRepository
+              .insertIfAbsent(run)
+              .orElseThrow(() ->
+                  new IllegalStateException(
+                      "A run for this automation slot already exists; retry in a moment."));
+      dispatcher.dispatch(stored.id());
+      configRepository.recordLastRun(config.id(), now);
+      return stored;
+    });
   }
 }

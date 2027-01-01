@@ -1,0 +1,21 @@
+{
+  "note": "Hand-labelled timing reference for the caption/narration clock (P0.1/P4.1, REQ-VQ-05). Each word is a 250 ms 440 Hz tone burst at its labelled start; the two long gaps are the labelled scene cuts. The bursts are generated from these labels, so the labels are exact by construction and any drift is the pipeline's.",
+  "sampleRate": 44100,
+  "amplitude": 0.5,
+  "burstMs": 250,
+  "durationMs": 6200,
+  "sceneCutMs": [2400, 4500],
+  "plannedSceneSeconds": [4.0, 4.0, 4.0],
+  "words": [
+    {"text": "Ember", "startMs": 300, "endMs": 550},
+    {"text": "tried", "startMs": 800, "endMs": 1050},
+    {"text": "once.", "startMs": 1300, "endMs": 1550},
+    {"text": "Nothing", "startMs": 2400, "endMs": 2650},
+    {"text": "came", "startMs": 2900, "endMs": 3150},
+    {"text": "out.", "startMs": 3400, "endMs": 3650},
+    {"text": "He", "startMs": 4500, "endMs": 4750},
+    {"text": "sat", "startMs": 5000, "endMs": 5250},
+    {"text": "down.", "startMs": 5500, "endMs": 5750}
+  ],
+  "toleranceMs": 200
+}

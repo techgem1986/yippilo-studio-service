@@ -74,6 +74,86 @@ class TextOverlayRendererTest {
   }
 
   @Test
+  void keepsTheBrandedClosingFrameTextInsideTheFrame() throws Exception {
+    BufferedImage outro =
+        ImageIO.read(new ByteArrayInputStream(renderer.brandOutroPng(1080, 1920, "Yippilo")));
+
+    // "LIKE & FOLLOW", the brand name and the accent bar all stay inside the frame's 86% text
+    // column. The call to action was once painted with the brand name's much larger font, so it
+    // ran off both sides and only "LIKE &" stayed visible.
+    int columnMargin = (int) Math.floor(1080 * 0.07) - 4;
+    int leftMost = leftMostInkColumn(outro);
+    int rightMost = rightMostInkColumn(outro);
+    assertThat(leftMost)
+        .as("leftmost ink column %d", leftMost)
+        .isGreaterThanOrEqualTo(columnMargin);
+    assertThat(rightMost)
+        .as("rightmost ink column %d", rightMost)
+        .isLessThanOrEqualTo(1080 - columnMargin);
+    // The frame is not blank: the ink spans a good part of the width (the brand name).
+    assertThat(rightMost - leftMost).isGreaterThan(1080 / 2);
+
+    // A long brand name shrinks to fit as well, so neither line reaches the frame edge.
+    BufferedImage longName =
+        ImageIO.read(
+            new ByteArrayInputStream(
+                renderer.brandOutroPng(1080, 1920, "Midnight Mysteries & Co")));
+    assertThat(leftMostInkColumn(longName)).isGreaterThanOrEqualTo(columnMargin);
+    assertThat(rightMostInkColumn(longName)).isLessThanOrEqualTo(1080 - columnMargin);
+  }
+
+  @Test
+  void sizesTheClosingFramesCallToActionSmallerThanTheBrandName() throws Exception {
+    BufferedImage outro =
+        ImageIO.read(new ByteArrayInputStream(renderer.brandOutroPng(1080, 1920, "Yippilo")));
+
+    // The call to action sits above the brand name and is drawn at its own (smaller) size: the
+    // widest ink row in the upper part of the block is narrower than the brand name's widest row.
+    int blockTop = topMostInkRow(outro);
+    int blockBottom = bottomMostInkRow(outro);
+    int upperWidest = widestInkRow(outro, blockTop, (blockTop + blockBottom) / 2);
+    int lowerWidest = widestInkRow(outro, (blockTop + blockBottom) / 2, blockBottom);
+    assertThat(upperWidest).isLessThan(lowerWidest);
+  }
+
+  @Test
+  void keepsTheWelcomeFramesBrandNameAndLogoSmall() throws Exception {
+    // Brand name: fitted to 55% of the frame width, so it reads as a title card instead of
+    // spanning the frame.
+    BufferedImage intro =
+        ImageIO.read(new ByteArrayInputStream(renderer.brandIntroPng(1080, 1920, "Yippilo", null)));
+    int columnMargin = (int) Math.floor(1080 * 0.2);
+    assertThat(leftMostInkColumn(intro)).isGreaterThanOrEqualTo(columnMargin);
+    assertThat(rightMostInkColumn(intro)).isLessThanOrEqualTo(1080 - columnMargin);
+
+    // Logo: scaled into at most 28% of the width and 14% of the height.
+    BufferedImage logo = new BufferedImage(200, 120, BufferedImage.TYPE_INT_ARGB);
+    for (int x = 0; x < logo.getWidth(); x++) {
+      for (int y = 0; y < logo.getHeight(); y++) {
+        logo.setRGB(x, y, 0xFFFF7A00);
+      }
+    }
+    java.io.ByteArrayOutputStream logoOut = new java.io.ByteArrayOutputStream();
+    ImageIO.write(logo, "png", logoOut);
+    BufferedImage withLogo =
+        ImageIO.read(
+            new ByteArrayInputStream(
+                renderer.brandIntroPng(1080, 1920, "Yippilo", logoOut.toByteArray())));
+    int[] logoBox = colorBox(withLogo, 0xFF7A00);
+    int logoWidth = logoBox[2] - logoBox[0] + 1;
+    int logoHeight = logoBox[3] - logoBox[1] + 1;
+    assertThat(logoWidth)
+        .as("logo width %d", logoWidth)
+        .isLessThanOrEqualTo((int) Math.ceil(1080 * 0.28) + 2);
+    assertThat(logoHeight)
+        .as("logo height %d", logoHeight)
+        .isLessThanOrEqualTo((int) Math.ceil(1920 * 0.14) + 2);
+    // The logo stays above the brand name and centred on it.
+    assertThat(logoBox[3]).isLessThan(topMostRowOfColor(withLogo, 0xFFFFFF));
+    assertThat((logoBox[0] + logoBox[2]) / 2).isBetween(1080 / 2 - 2, 1080 / 2 + 2);
+  }
+
+  @Test
   void brandedFramesRequireABrandName() {
     assertThatThrownBy(() -> renderer.brandIntroPng(1080, 1920, "  ", null))
         .isInstanceOf(IllegalArgumentException.class)
@@ -263,5 +343,111 @@ class TextOverlayRendererTest {
       }
     }
     return count;
+  }
+
+  /**
+   * True for a pixel of the branded frames' foreground: the background is a near-black gradient, so
+   * the white brand name and the accent call to action are the bright pixels.
+   */
+  private static boolean isBrandInk(int rgb) {
+    int red = (rgb >> 16) & 0xFF;
+    int green = (rgb >> 8) & 0xFF;
+    int blue = rgb & 0xFF;
+    return red + green + blue > 200;
+  }
+
+  private static int leftMostInkColumn(BufferedImage image) {
+    for (int x = 0; x < image.getWidth(); x++) {
+      for (int y = 0; y < image.getHeight(); y += 2) {
+        if (isBrandInk(image.getRGB(x, y))) {
+          return x;
+        }
+      }
+    }
+    return -1;
+  }
+
+  private static int rightMostInkColumn(BufferedImage image) {
+    for (int x = image.getWidth() - 1; x >= 0; x--) {
+      for (int y = 0; y < image.getHeight(); y += 2) {
+        if (isBrandInk(image.getRGB(x, y))) {
+          return x;
+        }
+      }
+    }
+    return -1;
+  }
+
+  private static int topMostInkRow(BufferedImage image) {
+    for (int y = 0; y < image.getHeight(); y++) {
+      for (int x = 0; x < image.getWidth(); x += 2) {
+        if (isBrandInk(image.getRGB(x, y))) {
+          return y;
+        }
+      }
+    }
+    return -1;
+  }
+
+  private static int bottomMostInkRow(BufferedImage image) {
+    for (int y = image.getHeight() - 1; y >= 0; y--) {
+      for (int x = 0; x < image.getWidth(); x += 2) {
+        if (isBrandInk(image.getRGB(x, y))) {
+          return y;
+        }
+      }
+    }
+    return -1;
+  }
+
+  /** Width of the widest ink on any row between {@code fromRow} and {@code toRow}. */
+  private static int widestInkRow(BufferedImage image, int fromRow, int toRow) {
+    int widest = 0;
+    for (int y = Math.max(0, fromRow); y <= Math.min(image.getHeight() - 1, toRow); y++) {
+      int left = -1;
+      int right = -1;
+      for (int x = 0; x < image.getWidth(); x++) {
+        if (isBrandInk(image.getRGB(x, y))) {
+          if (left < 0) {
+            left = x;
+          }
+          right = x;
+        }
+      }
+      if (left >= 0) {
+        widest = Math.max(widest, right - left + 1);
+      }
+    }
+    return widest;
+  }
+
+  /** Bounding box of the pixels of exactly {@code rgb} as {left, top, right, bottom}, or -1s. */
+  private static int[] colorBox(BufferedImage image, int rgb) {
+    int[] box = {-1, -1, -1, -1};
+    for (int y = 0; y < image.getHeight(); y++) {
+      for (int x = 0; x < image.getWidth(); x++) {
+        if ((image.getRGB(x, y) & 0xFFFFFF) == rgb) {
+          if (box[0] < 0) {
+            box[0] = x;
+            box[1] = y;
+          }
+          box[2] = Math.max(box[2], x);
+          box[3] = y;
+        }
+      }
+    }
+    return box;
+  }
+
+  /** First row carrying a pixel of exactly {@code rgb}, or -1. */
+  private static int topMostRowOfColor(BufferedImage image, int rgb) {
+    for (int y = 0; y < image.getHeight(); y++) {
+      for (int x = 0; x < image.getWidth(); x++) {
+        if ((image.getRGB(x, y) & 0xFFFFFF) == rgb) {
+          return y;
+        }
+      }
+    }
+    return -1;
   }
 }

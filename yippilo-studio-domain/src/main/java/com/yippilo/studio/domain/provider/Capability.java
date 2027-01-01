@@ -7,5 +7,6 @@ public enum Capability {
   VIDEO,
   SPEECH,
   TRANSCRIBE,
-  MUSIC
+  MUSIC,
+  VISION
 }

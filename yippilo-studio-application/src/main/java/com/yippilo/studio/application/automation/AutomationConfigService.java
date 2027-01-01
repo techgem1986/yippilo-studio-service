@@ -11,6 +11,7 @@ import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.domain.automation.AutomationConfig;
 import com.yippilo.studio.domain.automation.AutomationSchedule;
 import com.yippilo.studio.domain.content.ContentSeries;
+import com.yippilo.studio.domain.content.SeriesMode;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -96,8 +97,12 @@ public final class AutomationConfigService {
             now,
             null,
             series.approvalMode());
+    if (series.mode() == SeriesMode.ONE_TIME) {
+      config = config.withNextRun(null, now);
+    }
+    AutomationConfig newConfig = config;
     return transactions.inTransaction(() -> {
-      AutomationConfig stored = configRepository.insert(config);
+      AutomationConfig stored = configRepository.insert(newConfig);
       audit(userId, actorUserId, "AUTOMATION_CREATED", stored);
       return stored;
     });
@@ -110,6 +115,7 @@ public final class AutomationConfigService {
     return transactions.inTransaction(() -> {
       AutomationConfig current = requireConfig(configId, userId);
       Instant now = clock.instant();
+      ContentSeries series = seriesService.getSeries(actorUserId, userId, current.seriesId());
       AutomationConfig next =
           AutomationConfigSupport.build(
               current.id(),
@@ -123,6 +129,9 @@ public final class AutomationConfigService {
               // The current configuration already carries the gates, so the series policy is not
               // needed to fill in omitted fields on update.
               null);
+      if (series.mode() == SeriesMode.ONE_TIME) {
+        next = next.withNextRun(null, now);
+      }
       AutomationConfig stored = configRepository.update(next);
       audit(userId, actorUserId, "AUTOMATION_UPDATED", stored);
       return stored;
@@ -153,7 +162,9 @@ public final class AutomationConfigService {
     return transactions.inTransaction(() -> {
       AutomationConfig current = requireConfig(configId, userId);
       Instant now = clock.instant();
-      Instant next = AutomationSchedule.nextRunAfter(current, now);
+      ContentSeries series = seriesService.getSeries(actorUserId, userId, current.seriesId());
+      Instant next =
+          series.mode() == SeriesMode.ONE_TIME ? null : AutomationSchedule.nextRunAfter(current, now);
       AutomationConfig stored =
           configRepository.update(
               current.withPaused(false, null, now).withEnabled(true, now).withNextRun(next, now));

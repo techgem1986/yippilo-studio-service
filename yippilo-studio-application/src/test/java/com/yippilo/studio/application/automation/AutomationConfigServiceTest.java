@@ -16,6 +16,7 @@ import com.yippilo.studio.domain.content.ApprovalMode;
 import com.yippilo.studio.domain.content.AspectRatio;
 import com.yippilo.studio.domain.content.ContentSeries;
 import com.yippilo.studio.domain.content.SeriesBudget;
+import com.yippilo.studio.domain.content.SeriesMode;
 import com.yippilo.studio.domain.content.SeriesSchedule;
 import java.time.Clock;
 import java.time.Instant;
@@ -110,6 +111,7 @@ class AutomationConfigServiceTest {
     AutomationConfig existing =
         config(AutomationApprovalMode.AUTOMATIC, AutomationApprovalMode.MANUAL);
     when(configRepository.findById(CONFIG_ID)).thenReturn(Optional.of(existing));
+    givenSeries(ApprovalMode.FULLY_AUTOMATED);
 
     AutomationConfig updated =
         service.update(USER_ID, USER_ID, CONFIG_ID, command(null, null, null));
@@ -117,6 +119,22 @@ class AutomationConfigServiceTest {
     assertThat(updated.scriptApproval()).isEqualTo(AutomationApprovalMode.AUTOMATIC);
     assertThat(updated.videoApproval()).isEqualTo(AutomationApprovalMode.MANUAL);
     assertThat(updated.publishingApproval()).isEqualTo(AutomationApprovalMode.AUTOMATIC);
+  }
+
+  @Test
+  void oneTimeConfigurationIsNeverGivenAScheduledSlot() {
+    when(seriesService.getSeries(USER_ID, USER_ID, SERIES_ID))
+        .thenReturn(series(ApprovalMode.FULLY_AUTOMATED, SeriesMode.ONE_TIME));
+    when(configRepository.findBySeries(SERIES_ID)).thenReturn(Optional.empty());
+
+    AutomationConfig created = service.create(USER_ID, USER_ID, command(null, null, null));
+    assertThat(created.enabled()).isTrue();
+    assertThat(created.nextRunAt()).isNull();
+
+    when(configRepository.findById(CONFIG_ID)).thenReturn(Optional.of(created));
+    assertThat(service.update(USER_ID, USER_ID, CONFIG_ID, command(null, null, null)).nextRunAt())
+        .isNull();
+    assertThat(service.resume(USER_ID, USER_ID, CONFIG_ID).nextRunAt()).isNull();
   }
 
   private void givenSeries(ApprovalMode approvalMode) {
@@ -170,6 +188,10 @@ class AutomationConfigServiceTest {
   }
 
   private static ContentSeries series(ApprovalMode approvalMode) {
+    return series(approvalMode, SeriesMode.SERIES);
+  }
+
+  private static ContentSeries series(ApprovalMode approvalMode, SeriesMode mode) {
     return new ContentSeries(
         SERIES_ID,
         USER_ID,
@@ -191,6 +213,7 @@ class AutomationConfigServiceTest {
         SeriesSchedule.defaultSchedule(),
         SeriesBudget.defaultBudget(),
         NOW,
-        NOW);
+        NOW,
+        mode);
   }
 }

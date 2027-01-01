@@ -52,7 +52,32 @@ encryption key the stored provider credentials and OAuth tokens cannot be decryp
 ## Configuration
 
 All settings have safe defaults in `yippilo-studio-boot/src/main/resources/application.yml` and are
-overridable by environment variables; `.env.example` documents the full set. The most important ones:
+overridable by environment variables; `.env.example` documents the full set.
+
+### Firebase authentication
+
+1. Enable Email/Password and Google in Firebase Authentication and authorize the frontend domain.
+   Yippilo sends a verification email to password users and requires a verified email on sign-in.
+2. Set `FIREBASE_ENABLED=true`, `FIREBASE_PROJECT_ID`, and either
+   `FIREBASE_SERVICE_ACCOUNT_JSON` or `FIREBASE_SERVICE_ACCOUNT_PATH`. With Compose, set
+   `FIREBASE_SERVICE_ACCOUNT_FILE` to the host key path and `FIREBASE_SERVICE_ACCOUNT_PATH` to
+   `/run/secrets/firebase-admin.json`; Compose mounts the key read-only in both service containers.
+   Keep the key outside the repository and restrict its permissions. Never commit it.
+3. Set the `VITE_FIREBASE_*` web configuration values in `.env` (see `.env.example`), then rebuild
+   the frontend image. The web configuration is public and is embedded at build time; it must
+   refer to the same Firebase project as the backend.
+4. Create an account and verify its email, then run `scripts/promote-admin.sh <email>` to grant
+   admin access. Sign in again to refresh the role.
+
+Firebase mode disables local password endpoints and local administrator bootstrap. New Firebase
+identities create MEMBER accounts irrespective of `YIPPILO_ALLOW_REGISTRATION`; existing accounts
+are not automatically linked by email. Existing local sessions are invalidated in Firebase mode.
+Yippilo keeps its own session cookie and role-based authorization. Firebase token revocation is
+checked when a session is created, not continuously during an existing Yippilo session. Firebase
+account deletion in Settings is not yet supported; do not enable this integration for production
+until those workflows and end-to-end Firebase configuration have been validated.
+
+The most important settings are:
 
 | Variable | Default | Purpose |
 |---|---|---|

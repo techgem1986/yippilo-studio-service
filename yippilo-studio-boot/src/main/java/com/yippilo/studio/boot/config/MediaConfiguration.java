@@ -18,17 +18,12 @@ import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import java.time.Clock;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /** Wires the media library and media generation use cases to ports and infrastructure. */
 @Configuration
 public class MediaConfiguration {
-
-  private static final Logger log = LoggerFactory.getLogger(MediaConfiguration.class);
 
   @Bean
   public MediaContentPolicy mediaContentPolicy(MediaProperties properties) {
@@ -100,20 +95,4 @@ public class MediaConfiguration {
         clock);
   }
 
-  /**
-   * Recovers durable jobs left RUNNING by a crashed process so they can be retried instead of
-   * blocking their idempotency key forever (FR-AUTO-011, T038).
-   */
-  @Bean
-  public ApplicationRunner staleJobRecoveryRunner(
-      JobService jobService, MediaProperties properties, Clock clock) {
-    return args -> {
-      int recovered =
-          jobService.recoverStaleRunning(
-              clock.instant().minus(properties.getStaleJobThreshold()), "JOB_ABANDONED");
-      if (recovered > 0) {
-        log.warn("Recovered {} stale RUNNING jobs as FAILED (JOB_ABANDONED)", recovered);
-      }
-    };
-  }
 }

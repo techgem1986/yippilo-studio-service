@@ -6,6 +6,7 @@ import com.yippilo.studio.application.automation.AutomationRunService;
 import com.yippilo.studio.application.automation.AutomationSchedulerService;
 import com.yippilo.studio.application.automation.AutomationWorkflowService;
 import com.yippilo.studio.application.automation.port.AutomationConfigRepository;
+import com.yippilo.studio.application.automation.port.AutomationRunDispatcher;
 import com.yippilo.studio.application.automation.port.AutomationRunRepository;
 import com.yippilo.studio.application.content.ScriptService;
 import com.yippilo.studio.application.content.SeriesService;
@@ -22,18 +23,13 @@ import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.SocialAccountService;
+import com.yippilo.studio.application.video.RenderQualityGate;
 import com.yippilo.studio.application.video.VideoProjectService;
 import com.yippilo.studio.application.video.VideoRenderService;
 import java.time.Clock;
-import java.time.Duration;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.Ordered;
-import org.springframework.core.annotation.Order;
 
 /**
  * Automation workflow wiring (T059-T062): notification service, per-series automation
@@ -42,8 +38,6 @@ import org.springframework.core.annotation.Order;
  */
 @Configuration
 public class AutomationConfiguration {
-
-  private static final Logger log = LoggerFactory.getLogger(AutomationConfiguration.class);
 
   @Bean
   public NotificationService notificationService(
@@ -84,6 +78,7 @@ public class AutomationConfiguration {
       SocialAccountService socialAccountService,
       JobService jobService,
       NotificationService notificationService,
+      RenderQualityGate qualityGate,
       AuditPort auditPort,
       Clock clock,
       @Value("${yippilo.automation.render-timeout-ms:600000}") long renderTimeoutMs,
@@ -102,6 +97,7 @@ public class AutomationConfiguration {
         socialAccountService,
         jobService,
         notificationService,
+        qualityGate,
         auditPort,
         clock,
         new AutomationWorkflowService.Settings(renderTimeoutMs, renderPollIntervalMs));
@@ -111,11 +107,12 @@ public class AutomationConfiguration {
   public AutomationSchedulerService automationSchedulerService(
       AutomationConfigRepository configRepository,
       AutomationRunRepository runRepository,
-      AutomationWorkflowService workflowService,
+      AutomationRunDispatcher dispatcher,
       IdGenerator idGenerator,
-      Clock clock) {
+      Clock clock,
+      TransactionRunner transactions) {
     return new AutomationSchedulerService(
-        configRepository, runRepository, workflowService, idGenerator, clock);
+        configRepository, runRepository, dispatcher, idGenerator, clock, transactions);
   }
 
   @Bean
@@ -124,19 +121,5 @@ public class AutomationConfiguration {
       AutomationRunRepository runRepository,
       AutomationSchedulerService schedulerService) {
     return new AutomationRunService(configRepository, runRepository, schedulerService);
-  }
-
-  /** Fails automation runs a restarted worker abandoned mid-flight (T061/T064). */
-  @Bean
-  @Order(Ordered.HIGHEST_PRECEDENCE + 25)
-  public ApplicationRunner automationRecoveryRunner(
-      AutomationSchedulerService schedulerService,
-      @Value("${yippilo.automation.stale-run-threshold:1h}") Duration staleRunThreshold) {
-    return args -> {
-      int recovered = schedulerService.recoverStaleRuns(staleRunThreshold);
-      if (recovered > 0) {
-        log.warn("Failed {} abandoned automation run(s) after restart", recovered);
-      }
-    };
   }
 }

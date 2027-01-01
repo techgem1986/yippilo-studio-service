@@ -133,12 +133,20 @@ public final class IdentityService {
         .orElseThrow(() -> ApplicationException.notFound("USER_NOT_FOUND", "User not found."));
   }
 
+  public boolean hasFirebaseIdentity(UUID userId) {
+    return userRepository.hasFirebaseIdentity(userId);
+  }
+
   public UserAccount updateProfile(
       UUID userId, String displayName, String email, Map<String, Object> preferences) {
     Instant now = clock.instant();
     return transactions.inTransaction(() -> {
       UserAccount user = lockedProfile(userId);
       String newEmail = email == null ? user.email() : UserAccount.normalizeEmail(email);
+      if (!newEmail.equals(user.email()) && userRepository.hasFirebaseIdentity(userId)) {
+        throw ApplicationException.validation(
+            "FIREBASE_EMAIL_MANAGED", "Firebase accounts cannot change their email here.");
+      }
       if (!newEmail.equals(user.email()) && userRepository.existsByEmail(newEmail)) {
         throw ApplicationException.conflict(
             "EMAIL_ALREADY_EXISTS", "That email address is already registered.");
@@ -192,6 +200,49 @@ public final class IdentityService {
       userRepository.update(user.verified(now));
       audit(null, user.id(), "EMAIL_VERIFIED", "user", user.id().toString(), Map.of());
       return null;
+    });
+  }
+
+  /** Resolve Firebase accounts by immutable UID, never by an untrusted email match. */
+  public UserAccount findOrCreateFromFirebase(String uid, String email, String displayName) {
+    Instant now = clock.instant();
+    String normalized = UserAccount.normalizeEmail(email);
+    return transactions.inTransaction(() -> {
+      // Serialize provisioning, including competing sign-ins for the same email.
+      userRepository.lockBootstrap();
+      UserAccount existing = userRepository.findByFirebaseUid(uid).orElse(null);
+      if (existing != null) {
+        if (!existing.isActive()) {
+          throw ApplicationException.forbidden("ACCOUNT_DISABLED", "This account is disabled.");
+        }
+        UserAccount updated = existing.registerSuccessfulLogin(now);
+        userRepository.update(updated);
+        audit(null, updated.id(), "LOGIN_SUCCEEDED", "user", updated.id().toString(), Map.of());
+        return updated;
+      }
+      if (userRepository.existsByEmail(normalized)) {
+        throw ApplicationException.conflict(
+            "EMAIL_ALREADY_EXISTS", "This email belongs to an existing account.");
+      }
+      UserAccount user =
+          UserAccount.create(
+              idGenerator.nextId(),
+              normalized,
+              "[firebase]",
+              displayName == null || displayName.isBlank() ? normalized : displayName,
+              UserRole.MEMBER,
+              true,
+              now);
+      userRepository.insert(user);
+      userRepository.insertFirebaseIdentity(user.id(), uid);
+      audit(
+          null,
+          user.id(),
+          "USER_REGISTERED_VIA_FIREBASE",
+          "user",
+          user.id().toString(),
+          Map.of());
+      return user;
     });
   }
 

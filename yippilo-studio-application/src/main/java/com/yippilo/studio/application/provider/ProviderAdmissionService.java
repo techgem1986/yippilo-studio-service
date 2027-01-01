@@ -7,6 +7,9 @@ import com.yippilo.studio.application.provider.port.ManagedBillingGateway;
 import com.yippilo.studio.application.provider.port.SpendReservationRepository;
 import com.yippilo.studio.application.provider.port.UsageRepository;
 import com.yippilo.studio.application.shared.ApplicationException;
+import com.yippilo.studio.application.shared.OwnerGuard;
+import com.yippilo.studio.application.shared.port.AuditEntry;
+import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.domain.billing.ReconciliationOutcome;
@@ -26,6 +29,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -79,6 +83,7 @@ public final class ProviderAdmissionService {
   private final IdGenerator idGenerator;
   private final Clock clock;
   private final TransactionRunner transactions;
+  private final AuditPort auditPort;
 
   public ProviderAdmissionService(
       CredentialRepository credentialRepository,
@@ -90,7 +95,8 @@ public final class ProviderAdmissionService {
       ProviderLimits limits,
       IdGenerator idGenerator,
       Clock clock,
-      TransactionRunner transactions) {
+      TransactionRunner transactions,
+      AuditPort auditPort) {
     this.credentialRepository = credentialRepository;
     this.spendRepository = spendRepository;
     this.usageRepository = usageRepository;
@@ -101,6 +107,7 @@ public final class ProviderAdmissionService {
     this.idGenerator = idGenerator;
     this.clock = clock;
     this.transactions = transactions;
+    this.auditPort = auditPort;
   }
 
   public AdmissionResult admit(AdmissionRequest request) {
@@ -149,19 +156,17 @@ public final class ProviderAdmissionService {
       Instant now) {
     var existing = spendRepository.findByIdempotencyKey(idempotencyKey);
     if (existing.isPresent()) {
-      SpendReservation reservation = existing.get();
-      if (!reservation.credentialId().equals(request.credentialId())) {
-        throw ApplicationException.conflict(
-            "IDEMPOTENCY_KEY_REUSED",
-            "This idempotency key was already used for a different credential.");
-      }
-      return new AdmissionResult(reservation.id(), idempotencyKey, reservation.state());
+      throw duplicateReservation(existing.get(), request);
     }
     ProviderCredential credential =
         credentialRepository
             .findByIdForUpdate(request.credentialId())
             .orElseThrow(() ->
                 ApplicationException.notFound("CREDENTIAL_NOT_FOUND", "Credential not found."));
+    var afterLock = spendRepository.findByIdempotencyKey(idempotencyKey);
+    if (afterLock.isPresent()) {
+      throw duplicateReservation(afterLock.get(), request);
+    }
     if (!credential.providerId().equals(request.providerId())) {
       throw ApplicationException.validation(
           "CREDENTIAL_PROVIDER_MISMATCH", "Credential does not belong to the selected provider.");
@@ -245,6 +250,156 @@ public final class ProviderAdmissionService {
           "Reservation for " + request.task().name());
     }
     return new AdmissionResult(reservation.id(), idempotencyKey, ReservationState.RESERVED);
+  }
+
+  private static ApplicationException duplicateReservation(
+      SpendReservation reservation, AdmissionRequest request) {
+    if (!reservation.userId().equals(request.userId())
+        || !reservation.credentialId().equals(request.credentialId())) {
+      return ApplicationException.conflict(
+          "IDEMPOTENCY_KEY_REUSED", "This idempotency key belongs to a different request.");
+    }
+    return switch (reservation.state()) {
+      case RESERVED, UNCERTAIN ->
+          ApplicationException.conflict(
+              "IDEMPOTENCY_KEY_IN_PROGRESS",
+              "This provider call may already have run. Check the provider before retrying.");
+      case DEBITED ->
+          ApplicationException.conflict(
+              "IDEMPOTENCY_KEY_ALREADY_COMPLETED", "This provider call already completed.");
+      case RELEASED ->
+          ApplicationException.conflict(
+              "IDEMPOTENCY_KEY_ALREADY_USED", "This provider call has already been attempted.");
+    };
+  }
+
+  /** Retains the estimated reservation when the provider may have completed or charged. */
+  public void markUncertain(UUID reservationId) {
+    transactions.inTransaction(() -> {
+      SpendReservation reservation =
+          spendRepository
+              .findByIdForUpdate(reservationId)
+              .orElseThrow(() ->
+                  ApplicationException.notFound(
+                      "RESERVATION_NOT_FOUND", "Spend reservation not found."));
+      if (reservation.state() == ReservationState.RESERVED) {
+        spendRepository.update(reservation.uncertain(clock.instant()));
+      }
+    });
+  }
+
+  public List<SpendReservation> uncertainReservations(UUID actorUserId, UUID userId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
+    return spendRepository.listUncertainByUser(userId);
+  }
+
+  /** Records an owner-attested provider charge after the provider's records have been checked. */
+  public void resolveUncertain(
+      UUID actorUserId, UUID userId, UUID reservationId, BigDecimal actualCost, String reason) {
+    OwnerGuard.requireOwner(userId, actorUserId);
+    if (actualCost == null
+        || actualCost.signum() < 0
+        || actualCost.compareTo(new BigDecimal("99999999.999999")) > 0
+        || actualCost.stripTrailingZeros().scale() > 6) {
+      throw ApplicationException.validation(
+          "INVALID_CONFIRMED_COST",
+          "Confirmed cost must be non-negative with at most six decimal places.");
+    }
+    if (reason == null || reason.isBlank() || reason.trim().length() > 500) {
+      throw ApplicationException.validation(
+          "INVALID_RECONCILIATION_REASON", "A reason of at most 500 characters is required.");
+    }
+    BigDecimal cost = actualCost.setScale(6, RoundingMode.UNNECESSARY);
+    Instant now = clock.instant();
+    transactions.inTransaction(() -> {
+      SpendReservation reservation =
+          spendRepository
+              .findByIdForUpdate(reservationId)
+              .filter(candidate -> candidate.userId().equals(userId))
+              .orElseThrow(() ->
+                  ApplicationException.notFound(
+                      "RESERVATION_NOT_FOUND", "Spend reservation not found."));
+      if (reservation.state() != ReservationState.UNCERTAIN) {
+        throw ApplicationException.conflict(
+            "RESERVATION_NOT_UNCERTAIN", "Only uncertain provider calls can be reconciled.");
+      }
+      ProviderCredential credential =
+          credentialRepository
+              .findById(reservation.credentialId())
+              .orElseThrow(() ->
+                  ApplicationException.notFound("CREDENTIAL_NOT_FOUND", "Credential not found."));
+      if (credential.billingMode() != BillingMode.BYOK) {
+        throw ApplicationException.conflict(
+            "MANAGED_RECONCILIATION_UNAVAILABLE",
+            "Managed provider charges require gateway reconciliation.");
+      }
+      spendRepository.update(reservation.settled(cost, now));
+      BigDecimal released = reservation.reservedAmount().subtract(cost).max(BigDecimal.ZERO);
+      if (billingLedger != null) {
+        billingLedger.recordDebit(
+            userId,
+            BillingMode.BYOK,
+            reservation.currency(),
+            cost,
+            reservation.id(),
+            "Owner-confirmed provider charge");
+        billingLedger.recordRelease(
+            userId,
+            BillingMode.BYOK,
+            reservation.currency(),
+            released,
+            reservation.id(),
+            "Unused reservation after owner confirmation");
+        billingLedger.recordReconciliation(
+            userId,
+            reservation.id(),
+            reservation.id(),
+            BillingMode.BYOK,
+            reservation.reservedAmount(),
+            cost,
+            released,
+            reservation.currency(),
+            ReconciliationOutcome.RECONCILED);
+      }
+      usageRepository.insert(
+          new GenerationUsage(
+              idGenerator.nextId(),
+              userId,
+              reservation.credentialId(),
+              reservation.providerId(),
+              reservation.modelId(),
+              reservation.task(),
+              BillingMode.BYOK,
+              UsageStatus.FAILED,
+              "OUTCOME_UNCERTAIN",
+              null,
+              null,
+              null,
+              null,
+              reservation.reservedAmount(),
+              cost,
+              CostType.ACTUAL,
+              UsageSource.USER_REPORTED,
+              reservation.currency(),
+              reservation.idempotencyKey(),
+              reservation.id(),
+              null,
+              now));
+      auditPort.record(
+          new AuditEntry(
+              userId,
+              actorUserId,
+              "PROVIDER_COST_CONFIRMED",
+              "spend_reservation",
+              reservation.id().toString(),
+              Map.of(
+                  "reason",
+                  reason.trim(),
+                  "confirmedCost",
+                  cost.toPlainString(),
+                  "currency",
+                  reservation.currency())));
+    });
   }
 
   public void settle(SettlementCommand command) {

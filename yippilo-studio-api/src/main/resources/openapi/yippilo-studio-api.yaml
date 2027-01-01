@@ -63,6 +63,7 @@ paths:
     post:
       tags: [Auth]
       summary: Authenticate with email and password (FR-AUTH-001)
+      description: Disabled when Firebase authentication is enabled.
       security: []
       requestBody:
         required: true
@@ -78,6 +79,31 @@ paths:
         '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
+  /api/v1/auth/firebase-login:
+    post:
+      tags: [Auth]
+      summary: Exchange a Firebase ID token for a Yippilo session
+      description: Requires Firebase to be enabled and the Firebase email to be verified. New identities create MEMBER accounts.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idToken]
+              properties:
+                idToken: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: Authenticated session
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionResponse' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
   /api/v1/auth/logout:
     post:
       tags: [Auth]
@@ -686,6 +712,14 @@ paths:
       summary: Queue an FFmpeg render (idempotent per manifest revision; FR-VID-011-FR-VID-016)
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RenderRequest' } } } }
       responses: { '202': { description: Render job, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/videos/{id}/renders/{renderId}/quality-override:
+    parameters: [{ $ref: '#/components/parameters/Id' }, { name: renderId, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [Videos]
+      summary: Record an audited override of the publication quality gate for one finished render (REQ-VQ-09)
+      description: 'Bound to this render attempt (a re-render is a new id and is not covered). Stores the blocking codes it overrode with the reason, so a held video is never reported as having passed. 409 QUALITY_OVERRIDE_NOT_APPLICABLE when the render is not finished, QUALITY_OVERRIDE_NOT_NEEDED when the gate did not hold it, QUALITY_OVERRIDE_EXISTS when it already carries one.'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 500 } } } } } }
+      responses: { '200': { description: Quality override, content: { application/json: { schema: { $ref: '#/components/schemas/QualityOverride' } } } }, '404': { $ref: '#/components/responses/Problem' }, '409': { $ref: '#/components/responses/Problem' }, '422': { $ref: '#/components/responses/Problem' } }
   /api/v1/videos/{id}/renders/{renderId}/retry:
     parameters: [{ $ref: '#/components/parameters/Id' }, { name: renderId, in: path, required: true, schema: { type: string, format: uuid } }]
     post:
@@ -870,13 +904,24 @@ paths:
     post:
       tags: [Automation]
       summary: Trigger one automation run now (same approval/budget/authorization gates)
-      responses: { '200': { description: Run, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationRun' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+      description: >-
+        The run executes in the background and the response is the RUNNING run; poll
+        GET /api/v1/automation/runs/{runId} for its stage and outcome. A run generates a topic,
+        script, scene images, narration and a render, which takes longer than a proxy keeps one
+        request open.
+      responses: { '200': { description: Running run to poll, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationRun' } } } }, '409': { $ref: '#/components/responses/Problem' }, '503': { $ref: '#/components/responses/Problem' } }
   /api/v1/automation/runs:
     get:
       tags: [Automation]
       summary: Automation run history
       parameters: [{ name: seriesId, in: query, schema: { type: string, format: uuid } }]
       responses: { '200': { description: Runs, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AutomationRun' } } } } } }
+  /api/v1/automation/runs/{runId}:
+    parameters: [{ name: runId, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      tags: [Automation]
+      summary: Automation run status (live stage and outcome of one run)
+      responses: { '200': { description: Run, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationRun' } } } }, '404': { $ref: '#/components/responses/Problem' } }
   /api/v1/jobs:
     get:
       tags: [Jobs]
@@ -949,6 +994,49 @@ paths:
       tags: [Billing]
       summary: Billing reconciliation history, actual vs estimated cost (FR-BILL-005, FR-BILL-012)
       responses: { '200': { description: Reconciliations, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ReconciliationEntry' } } } } } }
+  /api/v1/billing/uncertain-reservations:
+    get:
+      tags: [Billing]
+      summary: Owner's provider calls requiring charge review
+      responses:
+        '200':
+          description: Reservations whose provider outcome is uncertain
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, providerId, credentialId, task, reservedAmount, currency, createdAt]
+                  properties:
+                    id: { type: string, format: uuid }
+                    providerId: { type: string, format: uuid }
+                    credentialId: { type: string, format: uuid }
+                    seriesId: { type: string, format: uuid, nullable: true }
+                    task: { type: string }
+                    reservedAmount: { type: number, description: Estimated hold, not a confirmed charge }
+                    currency: { type: string }
+                    createdAt: { type: string, format: date-time }
+  /api/v1/billing/uncertain-reservations/{id}/confirm-cost:
+    post:
+      tags: [Billing]
+      summary: Record an owner-confirmed provider charge after checking provider records
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [actualCost, reason]
+              properties:
+                actualCost: { type: number, minimum: 0, maximum: 99999999.999999, multipleOf: 0.000001 }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        '204': { description: Owner-confirmed cost recorded }
+        '400': { description: Invalid cost or reason }
+        '404': { description: Reservation not found }
+        '409': { description: Reservation is not uncertain or requires managed-gateway reconciliation }
   /api/v1/analytics/overview:
     get:
       tags: [Analytics]
@@ -1153,7 +1241,7 @@ components:
         authType: { type: string, enum: [API_KEY, OAUTH] }
         enabled: { type: boolean }
         customEndpoint: { type: boolean }
-        supportedCapabilities: { type: array, items: { type: string, enum: [TEXT, IMAGE, VIDEO, SPEECH, TRANSCRIBE, MUSIC] } }
+        supportedCapabilities: { type: array, items: { type: string, enum: [TEXT, IMAGE, VIDEO, SPEECH, TRANSCRIBE, MUSIC, VISION] } }
         health: { type: string, enum: [HEALTHY, DEGRADED, DOWN, UNKNOWN] }
         healthLatencyMs: { type: integer, nullable: true }
         healthCheckedAt: { type: string, format: date-time, nullable: true }
@@ -1336,6 +1424,10 @@ components:
         approvalMode: { type: string, enum: [FULLY_CONTROLLED, AI_WITH_REVIEW, REVIEW_BEFORE_PUBLISH, FULLY_AUTOMATED] }
         schedule: { type: object, additionalProperties: true }
         budget: { type: object, additionalProperties: true }
+        brandingEnabled: { type: boolean, description: 'Keep the brand name as a watermark and close with a Like & Follow card' }
+        brandName: { type: string, maxLength: 80 }
+        brandLogoAssetId: { type: string, format: uuid, nullable: true }
+        brandIntroEnabled: { type: boolean, description: 'Open with the two-second welcome frame before the first scene. Omitted or false renders story-first (the first story beat is visible from the first frame).' }
     UpdateSeriesRequest:
       type: object
       properties:
@@ -1354,6 +1446,10 @@ components:
         approvalMode: { type: string }
         schedule: { type: object, additionalProperties: true }
         budget: { type: object, additionalProperties: true }
+        brandingEnabled: { type: boolean }
+        brandName: { type: string, maxLength: 80 }
+        brandLogoAssetId: { type: string, format: uuid, nullable: true }
+        brandIntroEnabled: { type: boolean, description: 'Open with the welcome frame instead of story-first; omitted keeps the current policy' }
     Topic:
       type: object
       properties:
@@ -1387,6 +1483,7 @@ components:
         estimatedDurationSeconds: { type: integer }
         scenes: { type: array, items: { $ref: '#/components/schemas/SceneBreakdown' } }
         versions: { type: array, items: { $ref: '#/components/schemas/ScriptVersion' } }
+        notices: { type: array, items: { type: string }, description: 'Deterministic script audit notices: a shot with no SAY or SHOW line, a SHOW asking for lettering the no-text rule forbids, a picture showing what the same shot says is absent, or two shots repeating one picture.' }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     SceneBreakdown:
@@ -1522,7 +1619,7 @@ components:
       properties: { scriptId: { type: string, format: uuid }, title: { type: string } }
     UpdateVideoRequest:
       type: object
-      properties: { title: { type: string }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string, enum: ['720p', '1080p'] }, fps: { type: integer, enum: [24, 30] }, subtitleStyle: { type: string }, captionStyle: { type: string, description: Journey caption style id; blank resets to the default look }, brandWatermark: { type: boolean }, musicTrackId: { type: string, format: uuid, nullable: true }, clearMusicTrack: { type: boolean }, narrationTrackId: { type: string, format: uuid, nullable: true }, clearNarrationTrack: { type: boolean } }
+      properties: { title: { type: string }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string, enum: ['720p', '1080p'] }, fps: { type: integer, enum: [24, 30] }, subtitleStyle: { type: string }, captionStyle: { type: string, description: Journey caption style id; blank resets to the default look }, brandWatermark: { type: boolean }, musicTrackId: { type: string, format: uuid, nullable: true }, clearMusicTrack: { type: boolean }, narrationTrackId: { type: string, format: uuid, nullable: true }, clearNarrationTrack: { type: boolean }, brandingEnabled: { type: boolean }, brandName: { type: string, maxLength: 80 }, brandLogoAssetId: { type: string, format: uuid, nullable: true }, brandIntroEnabled: { type: boolean, description: 'Open with the two-second welcome frame instead of story-first; omitted keeps the current policy' } }
     AddSceneRequest:
       type: object
       required: [assetId]
@@ -1539,7 +1636,10 @@ components:
       properties: { quality: { type: string, enum: [DRAFT, STANDARD, HIGH], default: STANDARD }, idempotencyKey: { type: string } }
     RenderRecord:
       type: object
-      properties: { id: { type: string, format: uuid }, version: { type: integer }, status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED] }, manifestRevision: { type: integer }, quality: { type: string, enum: [DRAFT, STANDARD, HIGH] }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string }, durationSeconds: { type: number, nullable: true }, sizeBytes: { type: integer, format: int64, nullable: true }, sizeMb: { type: number, nullable: true }, format: { type: string }, fps: { type: integer }, renderer: { type: string, enum: [FFMPEG] }, jobId: { type: string, format: uuid, nullable: true }, retriedFromRenderId: { type: string, format: uuid, nullable: true }, outputAvailable: { type: boolean }, thumbnailAvailable: { type: boolean }, failedReason: { type: string, nullable: true }, startedAt: { type: string, format: date-time, nullable: true }, finishedAt: { type: string, format: date-time, nullable: true }, createdAt: { type: string, format: date-time }, qualityReport: { type: object, additionalProperties: true } }
+      properties: { id: { type: string, format: uuid }, version: { type: integer }, status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED] }, manifestRevision: { type: integer }, quality: { type: string, enum: [DRAFT, STANDARD, HIGH] }, aspectRatio: { type: string, enum: ['9:16', '16:9', '1:1'] }, resolution: { type: string }, durationSeconds: { type: number, nullable: true }, sizeBytes: { type: integer, format: int64, nullable: true }, sizeMb: { type: number, nullable: true }, format: { type: string }, fps: { type: integer }, renderer: { type: string, enum: [FFMPEG] }, jobId: { type: string, format: uuid, nullable: true }, retriedFromRenderId: { type: string, format: uuid, nullable: true }, outputAvailable: { type: boolean }, thumbnailAvailable: { type: boolean }, failedReason: { type: string, nullable: true }, startedAt: { type: string, format: date-time, nullable: true }, finishedAt: { type: string, format: date-time, nullable: true }, createdAt: { type: string, format: date-time }, qualityReport: { type: object, additionalProperties: true, description: 'Publish-quality report stored on this render: publishable, checkVersion, status (PASS/FAIL/UNKNOWN), checks (evaluated check codes), findings (code, status, blocking, detail) and the renderId/outputObjectKey it is bound to. Automatic publishing is authorized only by the report of the render it uploads.' } }
+    QualityOverride:
+      type: object
+      properties: { id: { type: string, format: uuid }, renderId: { type: string, format: uuid }, reportCheckVersion: { type: string }, blockingCodes: { type: string, description: 'The codes this override overrode; never empty' }, reason: { type: string }, createdBy: { type: string, format: uuid, nullable: true }, createdAt: { type: string, format: date-time } }
     SocialAccount:
       type: object
       properties: { id: { type: string, format: uuid }, userId: { type: string, format: uuid }, platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, externalAccountId: { type: string }, accountName: { type: string }, accountType: { type: string }, authorizationStatus: { type: string, enum: [CONNECTED, EXPIRED, PENDING, REVOKED] }, tokenExpiresAt: { type: string, format: date-time, nullable: true }, scopes: { type: array, items: { type: string } }, createdAt: { type: string, format: date-time } }

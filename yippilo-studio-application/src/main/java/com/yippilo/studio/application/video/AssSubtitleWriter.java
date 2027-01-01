@@ -33,6 +33,12 @@ public final class AssSubtitleWriter {
   /** Highlight colour of the active word when the style defines no accent or pill colour. */
   static final int DEFAULT_HIGHLIGHT = 0xFFD400;
 
+  /** ASS times have centisecond resolution: the grid every event is snapped to. */
+  static final BigDecimal CENTISECOND = new BigDecimal("0.01");
+
+  /** One structural problem found in a cue list before it is written to the ASS document. */
+  public record CueProblem(String code, String detail) {}
+
   private AssSubtitleWriter() {}
 
   /**
@@ -100,10 +106,219 @@ public final class AssSubtitleWriter {
           .append(escape(title))
           .append('\n');
     }
-    for (TimedCue cue : cues) {
+    for (TimedCue cue : exclusive(cues)) {
       appendCue(out, cue, style);
     }
     return out.toString();
+  }
+
+  /**
+   * The cues that will actually be written: every window snapped to the centisecond grid ASS can
+   * represent, and every cue trimmed so no two cues are on screen at the same time. Rounding is
+   * what makes this necessary — a cue ending at 1.004 s and the next starting at 1.001 s are
+   * ordered before rounding and identical afterwards — and the renderer's cross-fade overlap is
+   * what makes it necessary across scenes (REQ-VQ-05).
+   *
+   * <p>A cue left with no time is dropped rather than emitted as a zero-length event that libass
+   * would flash for one frame. Cue text order is never changed and no word is dropped.
+   */
+  public static List<TimedCue> exclusive(List<TimedCue> cues) {
+    if (cues == null || cues.isEmpty()) {
+      return List.of();
+    }
+    List<TimedCue> kept = new ArrayList<>(cues.size());
+    List<BigDecimal[]> windows = new ArrayList<>(cues.size());
+    BigDecimal previousEnd = BigDecimal.ZERO;
+    for (TimedCue cue : cues) {
+      if (cue == null || cue.text() == null || cue.text().isBlank()) {
+        continue;
+      }
+      BigDecimal start = snap(cue.startSeconds());
+      BigDecimal end = snap(cue.endSeconds());
+      if (start == null || end == null) {
+        continue;
+      }
+      if (start.signum() < 0) {
+        start = BigDecimal.ZERO;
+      }
+      if (start.compareTo(previousEnd) < 0) {
+        start = previousEnd;
+      }
+      if (end.compareTo(start) <= 0) {
+        continue;
+      }
+      kept.add(cue);
+      windows.add(new BigDecimal[] {start, end});
+      previousEnd = end;
+    }
+    List<TimedCue> result = new ArrayList<>(kept.size());
+    for (int index = 0; index < kept.size(); index++) {
+      TimedCue cue = kept.get(index);
+      BigDecimal start = windows.get(index)[0];
+      BigDecimal end = windows.get(index)[1];
+      if (index + 1 < kept.size()) {
+        BigDecimal nextStart = windows.get(index + 1)[0];
+        if (end.compareTo(nextStart) > 0) {
+          end = nextStart;
+        }
+      }
+      if (end.compareTo(start) <= 0) {
+        continue;
+      }
+      result.add(new TimedCue(cue.text(), start, end, exclusiveWords(cue.words(), start, end)));
+    }
+    return result;
+  }
+
+  /**
+   * Structural problems in the cue list as handed in: overlapping cues, a cue that starts before
+   * the previous one, an empty or negative window, or word timings outside their cue. {@link
+   * #exclusive} repairs all of them before writing, so a non-empty result here means the timing
+   * upstream of the subtitle file is wrong and has to be reported rather than silently repaired.
+   */
+  public static List<CueProblem> problems(List<TimedCue> cues) {
+    List<CueProblem> problems = new ArrayList<>();
+    if (cues == null) {
+      return problems;
+    }
+    BigDecimal previousStart = null;
+    BigDecimal previousEnd = null;
+    for (TimedCue cue : cues) {
+      if (cue == null || cue.text() == null || cue.text().isBlank()) {
+        continue;
+      }
+      BigDecimal start = snap(cue.startSeconds());
+      BigDecimal end = snap(cue.endSeconds());
+      if (start == null || end == null) {
+        problems.add(new CueProblem("CAPTION_TIME_MISSING", "a caption cue has no time window"));
+        continue;
+      }
+      if (start.signum() < 0) {
+        problems.add(
+            new CueProblem(
+                "CAPTION_TIME_OUT_OF_RANGE",
+                "a caption cue starts before the timeline (" + start.toPlainString() + "s)"));
+      }
+      if (end.compareTo(start) <= 0) {
+        problems.add(
+            new CueProblem(
+                "CAPTION_EMPTY",
+                "a caption cue ends at or before it starts ("
+                    + start.toPlainString()
+                    + "s–"
+                    + end.toPlainString()
+                    + "s)"));
+      }
+      if (previousStart != null && start.compareTo(previousStart) < 0) {
+        problems.add(
+            new CueProblem(
+                "CAPTION_NONMONOTONIC",
+                "a caption cue starts at "
+                    + start.toPlainString()
+                    + "s before the previous cue at "
+                    + previousStart.toPlainString()
+                    + "s"));
+      }
+      if (previousEnd != null && start.compareTo(previousEnd) < 0) {
+        problems.add(
+            new CueProblem(
+                "CAPTION_OVERLAP",
+                "a caption cue starts at "
+                    + start.toPlainString()
+                    + "s while the previous cue is still on screen until "
+                    + previousEnd.toPlainString()
+                    + "s"));
+      }
+      problems.addAll(wordProblems(cue));
+      previousStart = start;
+      previousEnd = end;
+    }
+    return problems;
+  }
+
+  /** Rounds a timeline position to the centisecond grid ASS stores it on. */
+  static BigDecimal snap(BigDecimal seconds) {
+    return seconds == null ? null : seconds.setScale(2, RoundingMode.HALF_UP);
+  }
+
+  /** Word timings that fall outside their cue, run backwards or have no duration. */
+  private static List<CueProblem> wordProblems(TimedCue cue) {
+    List<CueProblem> problems = new ArrayList<>();
+    BigDecimal cueStart = snap(cue.startSeconds());
+    BigDecimal cueEnd = snap(cue.endSeconds());
+    BigDecimal previous = cueStart;
+    for (TimedWord word : cue.words()) {
+      BigDecimal start = snap(word.startSeconds());
+      BigDecimal end = snap(word.endSeconds());
+      if (start == null || end == null) {
+        continue;
+      }
+      if ((cueStart != null && start.compareTo(cueStart) < 0)
+          || (cueEnd != null && end.compareTo(cueEnd) > 0)) {
+        problems.add(
+            new CueProblem(
+                "CAPTION_WORD_TIMING",
+                "a word is timed outside its cue ("
+                    + start.toPlainString()
+                    + "s–"
+                    + end.toPlainString()
+                    + "s)"));
+      }
+      if (end.compareTo(start) <= 0) {
+        problems.add(
+            new CueProblem(
+                "CAPTION_WORD_TIMING",
+                "a word ends at or before it starts (" + start.toPlainString() + "s)"));
+      }
+      if (previous != null && start.compareTo(previous) < 0) {
+        problems.add(
+            new CueProblem(
+                "CAPTION_WORD_TIMING",
+                "a word starts at "
+                    + start.toPlainString()
+                    + "s before the previous word at "
+                    + previous.toPlainString()
+                    + "s"));
+      }
+      previous = end;
+    }
+    return problems;
+  }
+
+  /** Word windows snapped to the centisecond grid, clamped inside their cue and non-overlapping. */
+  private static List<TimedWord> exclusiveWords(
+      List<TimedWord> words, BigDecimal cueStart, BigDecimal cueEnd) {
+    if (words == null || words.isEmpty()) {
+      return List.of();
+    }
+    List<TimedWord> snapped = new ArrayList<>(words.size());
+    for (TimedWord word : words) {
+      BigDecimal start = snap(word.startSeconds());
+      BigDecimal end = snap(word.endSeconds());
+      if (start == null || end == null) {
+        continue;
+      }
+      start = start.max(cueStart).min(cueEnd);
+      end = end.max(start).min(cueEnd);
+      snapped.add(new TimedWord(word.text(), start, end));
+    }
+    List<TimedWord> result = new ArrayList<>(snapped.size());
+    for (int index = 0; index < snapped.size(); index++) {
+      TimedWord word = snapped.get(index);
+      BigDecimal start = word.startSeconds();
+      BigDecimal end = word.endSeconds();
+      if (index + 1 < snapped.size()) {
+        BigDecimal nextStart = snapped.get(index + 1).startSeconds();
+        if (end.compareTo(nextStart) > 0) {
+          end = nextStart;
+        }
+      }
+      if (end.compareTo(start) < 0) {
+        end = start;
+      }
+      result.add(new TimedWord(word.text(), start, end));
+    }
+    return result;
   }
 
   /**

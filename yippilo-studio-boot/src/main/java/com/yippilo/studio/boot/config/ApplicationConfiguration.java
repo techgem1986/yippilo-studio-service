@@ -85,10 +85,11 @@ public class ApplicationConfiguration {
   @Bean
   @Order(1)
   public ApplicationRunner localBootstrapRunner(
-      IdentityBootstrapService bootstrapService, IdentityProperties properties) {
+      IdentityBootstrapService bootstrapService, IdentityProperties properties,
+      @org.springframework.beans.factory.annotation.Value("${firebase.enabled:false}") boolean firebaseEnabled) {
     return args -> {
       IdentityProperties.Bootstrap bootstrap = properties.getBootstrap();
-      if (!bootstrap.isEnabled()) {
+      if (!bootstrap.isEnabled() || firebaseEnabled) {
         return;
       }
       if (bootstrap.getAdminPassword() == null || bootstrap.getAdminPassword().isBlank()) {

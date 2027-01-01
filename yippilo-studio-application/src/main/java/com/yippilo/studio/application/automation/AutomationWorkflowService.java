@@ -14,6 +14,7 @@ import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.video.RenderQualityCheck;
+import com.yippilo.studio.application.video.RenderQualityGate;
 import com.yippilo.studio.application.video.VideoProjectService;
 import com.yippilo.studio.application.video.VideoRenderService;
 import com.yippilo.studio.domain.automation.AutomationApprovalMode;
@@ -73,6 +74,7 @@ public final class AutomationWorkflowService {
   private final SocialAccountService socialAccountService;
   private final JobService jobService;
   private final NotificationService notificationService;
+  private final RenderQualityGate qualityGate;
   private final AuditPort auditPort;
   private final Clock clock;
   private final Settings settings;
@@ -94,6 +96,44 @@ public final class AutomationWorkflowService {
       AuditPort auditPort,
       Clock clock,
       Settings settings) {
+    this(
+        configRepository,
+        runRepository,
+        admissionService,
+        topicService,
+        scriptService,
+        seriesRepository,
+        videoProjectService,
+        videoRenderService,
+        mediaGenerationService,
+        publishingJobService,
+        socialAccountService,
+        jobService,
+        notificationService,
+        RenderQualityGate.reportOnly(),
+        auditPort,
+        clock,
+        settings);
+  }
+
+  public AutomationWorkflowService(
+      AutomationConfigRepository configRepository,
+      AutomationRunRepository runRepository,
+      AutomationAdmissionService admissionService,
+      TopicService topicService,
+      ScriptService scriptService,
+      ContentSeriesRepository seriesRepository,
+      VideoProjectService videoProjectService,
+      VideoRenderService videoRenderService,
+      MediaGenerationService mediaGenerationService,
+      PublishingJobService publishingJobService,
+      SocialAccountService socialAccountService,
+      JobService jobService,
+      NotificationService notificationService,
+      RenderQualityGate qualityGate,
+      AuditPort auditPort,
+      Clock clock,
+      Settings settings) {
     this.configRepository = configRepository;
     this.runRepository = runRepository;
     this.admissionService = admissionService;
@@ -107,6 +147,7 @@ public final class AutomationWorkflowService {
     this.socialAccountService = socialAccountService;
     this.jobService = jobService;
     this.notificationService = notificationService;
+    this.qualityGate = qualityGate == null ? RenderQualityGate.reportOnly() : qualityGate;
     this.auditPort = auditPort;
     this.clock = clock;
     this.settings = settings;
@@ -312,6 +353,49 @@ public final class AutomationWorkflowService {
             projectId,
             new VideoRenderService.RenderCommand("STANDARD", key(run, "render")));
     requireRenderFinished(userId, renderJob, "RENDERING");
+
+    // Publication gate (REQ-VQ-09): the report stored on this exact render decides whether the run
+    // may create publishing jobs. A successful render is not proof of quality approval.
+    RenderQualityGate.Decision publicationGate =
+        qualityGate.check(videoRenderService.latestSuccessfulRender(actor, userId, projectId));
+    if (publicationGate.holding()) {
+      auditPort.record(
+          new AuditEntry(
+              userId,
+              actor,
+              publicationGate.allowed()
+                  ? "AUTOMATION_QUALITY_GATE_OBSERVED"
+                  : "AUTOMATION_QUALITY_GATE_HELD",
+              "automation_run",
+              run.id().toString(),
+              Map.of(
+                  "projectId", projectId.toString(),
+                  "code", publicationGate.code(),
+                  "mode", qualityGate.mode().name())));
+    }
+    if (!publicationGate.allowed()) {
+      return finish(
+          run,
+          RunOutcome.SUCCEEDED,
+          AutomationStage.VIDEO_APPROVAL,
+          withNotices(
+              "Quality gate held the video for review ("
+                  + publicationGate.code()
+                  + "): "
+                  + publicationGate.detail(),
+              audioNotices),
+          scriptId,
+          projectId);
+    }
+    if (publicationGate.holding()) {
+      audioNotices = new ArrayList<>(audioNotices);
+      audioNotices.add(
+          "Quality gate observed: "
+              + publicationGate.code()
+              + " ("
+              + publicationGate.detail()
+              + ")");
+    }
     run = progress.advance(persist(run, AutomationStage.PUBLISHING, scriptId, projectId));
 
     return publish(
@@ -326,10 +410,11 @@ public final class AutomationWorkflowService {
       String styleHint,
       String captionStyle,
       List<String> musicPresets,
+      boolean generateMusicWhenNoPreset,
       boolean animatedHook,
       String narrationVoice) {
 
-    static final JourneySettings NONE = new JourneySettings("", "", List.of(), false, null);
+    static final JourneySettings NONE = new JourneySettings("", "", List.of(), true, false, null);
   }
 
   private JourneySettings journeySettings(UUID seriesId) {
@@ -340,6 +425,7 @@ public final class AutomationWorkflowService {
                 JourneyCatalog.styleHint(series.visualStyle(), series.visualEffects()),
                 series.captionStyle(),
                 series.backgroundMusic(),
+                series.generateMusicWhenNoPreset(),
                 JourneyCatalog.animatedHook(series.visualEffects()),
                 SpeechVoiceCatalog.canonicalStudioVoice(series.narrationVoice())))
         .orElse(JourneySettings.NONE);
@@ -374,12 +460,13 @@ public final class AutomationWorkflowService {
             false,
             null,
             null,
+            null,
             null));
   }
 
   /**
-   * Generates the scene visual: a motion clip for an animated hook (best effort, falling back to a
-   * still image when no video route is available or generation fails), otherwise an AI image. Both
+   * Generates the scene visual: a motion clip for an animated hook, falling back to a still only
+   * when the video route is known to be unavailable before a paid call. Both
    * carry the series' art-style and effect hint so the look stays consistent.
    */
   /**
@@ -434,47 +521,25 @@ public final class AutomationWorkflowService {
                     clipKey));
         requireSucceeded(clipJob, "MEDIA_GENERATION");
         return clipJob;
-      } catch (RuntimeException exception) {
-        // No video route or the clip failed: the scene still gets a still image.
+      } catch (ApplicationException exception) {
+        if (!switch (exception.code()) {
+          case "TASK_MODEL_NOT_CONFIGURED", "TASK_NOT_ROUTED", "MODEL_DISABLED",
+              "PROVIDER_DISABLED", "CAPABILITY_NOT_SUPPORTED" -> true;
+          default -> false;
+        }) {
+          throw exception;
+        }
       }
     }
-    return generateImageWithRetry(
-        actor, userId, config.seriesId(), scriptId, scriptSceneId, prompt, style, imageKey);
-  }
-
-  /**
-   * One image generation, retried once with a fresh idempotency key when the attempt failed: one
-   * flaky shot must not fail the whole run, and the retry never re-uses the completed attempt key.
-   */
-  private BackgroundJob generateImageWithRetry(
-      UUID actor,
-      UUID userId,
-      UUID seriesId,
-      UUID scriptId,
-      UUID scriptSceneId,
-      String prompt,
-      String style,
-      String imageKey) {
-    RuntimeException lastFailure = null;
-    for (int attempt = 0; attempt < 2; attempt++) {
-      String key = attempt == 0 ? imageKey : imageKey + "-retry";
-      try {
-        BackgroundJob job =
-            mediaGenerationService.generateImage(
-                actor,
-                userId,
-                new MediaGenerationService.GenerateImageCommand(
-                    seriesId, scriptId, scriptSceneId, prompt, style, null, null, key, key));
-        requireSucceeded(job, "MEDIA_GENERATION");
-        return job;
-      } catch (RuntimeException exception) {
-        lastFailure = exception;
-      }
-    }
-    throw lastFailure == null
-        ? ApplicationException.serviceUnavailable(
-            "AUTOMATION_MEDIA_GENERATION_FAILED", "MEDIA_GENERATION failed.")
-        : lastFailure;
+    BackgroundJob job =
+        mediaGenerationService.generateImage(
+            actor,
+            userId,
+            new MediaGenerationService.GenerateImageCommand(
+                config.seriesId(), scriptId, scriptSceneId, prompt, style, null, null,
+                imageKey, imageKey));
+    requireSucceeded(job, "MEDIA_GENERATION");
+    return job;
   }
 
   /** Length of the animated hook clip: at most five seconds, and never longer than the scene. */
@@ -534,6 +599,7 @@ public final class AutomationWorkflowService {
                 false,
                 null,
                 null,
+                null,
                 null));
       } catch (ApplicationException exception) {
         notices.add("Voiceover skipped: " + exception.code());
@@ -542,7 +608,8 @@ public final class AutomationWorkflowService {
       }
     }
 
-    if (project.project().musicTrackId() == null) {
+    if (project.project().musicTrackId() == null
+        && (!journey.musicPresets().isEmpty() || journey.generateMusicWhenNoPreset())) {
       int totalSeconds =
           project.scenes().stream()
               .map(VideoScene::durationSeconds)
@@ -572,6 +639,7 @@ public final class AutomationWorkflowService {
                 false,
                 null,
                 null,
+                null,
                 null));
       } catch (ApplicationException exception) {
         notices.add("Background music skipped: " + exception.code());
@@ -586,8 +654,7 @@ public final class AutomationWorkflowService {
   /**
    * Chooses the music bed. When the series picked journey background-music presets, one of those
    * bundled studio loops is attached (picked per run, no provider call, zero cost); without presets
-   * — or if the bundled loop cannot be attached — the music provider generates a bed from the
-   * prompt instead.
+   * Legacy series without presets retain their provider-generated fallback.
    */
   private BackgroundJob requestMusicBed(
       AutomationRun run,
@@ -611,8 +678,10 @@ public final class AutomationWorkflowService {
                 clampedSeconds,
                 key(run, "music"),
                 key(run, "music")));
-      } catch (RuntimeException ignored) {
-        // Unknown or unavailable bundled track: fall through to provider generation.
+      } catch (RuntimeException exception) {
+        if (!journey.generateMusicWhenNoPreset()) {
+          throw exception;
+        }
       }
     }
     String musicPrompt = JourneyCatalog.musicPrompt(title, presets);

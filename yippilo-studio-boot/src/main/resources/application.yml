@@ -88,6 +88,16 @@ springdoc:
   api-docs:
     path: /v3/api-docs
 
+firebase:
+  # Set enabled=true to allow Firebase ID token login. Requires either service-account-path or
+  # service-account-json to be configured.
+  enabled: ${FIREBASE_ENABLED:false}
+  project-id: ${FIREBASE_PROJECT_ID:}
+  # Path to a Firebase service-account JSON key file. Mutually exclusive with service-account-json.
+  service-account-path: ${FIREBASE_SERVICE_ACCOUNT_PATH:}
+  # Inline service-account JSON (useful when injecting via environment variable).
+  service-account-json: ${FIREBASE_SERVICE_ACCOUNT_JSON:}
+
 yippilo:
   build:
     version: 0.1.0-SNAPSHOT
@@ -189,8 +199,18 @@ yippilo:
     # How long a run waits for its render job before failing with RENDERING timeout.
     render-timeout-ms: ${YIPPILO_AUTOMATION_RENDER_TIMEOUT_MS:600000}
     render-poll-interval-ms: ${YIPPILO_AUTOMATION_RENDER_POLL_INTERVAL_MS:1000}
-    # Runs left RUNNING longer than this are failed at startup (restart recovery).
-    stale-run-threshold: ${YIPPILO_AUTOMATION_STALE_RUN_THRESHOLD:1h}
+    # Database dispatch queue poll and maximum concurrent automation runs per worker.
+    dispatch-poll-interval-ms: ${YIPPILO_AUTOMATION_DISPATCH_POLL_INTERVAL_MS:3000}
+    run-threads: ${YIPPILO_AUTOMATION_RUN_THREADS:2}
+  quality:
+    # BLOCK refuses to publish a render whose report is absent, stale, mismatched, incomplete or
+    # failed. REPORT_ONLY stores and audits reports without blocking publication.
+    gate-mode: ${YIPPILO_QUALITY_GATE_MODE:BLOCK}
+    visual-check:
+      # Lettering check on generated stills (P2.3, REQ-VQ-03) through the routed VISUAL_CHECK task
+      # (for example a Google Cloud Vision OCR credential). Off by default: with the flag off no
+      # generated picture is ever sent to a third-party detector. Uploaded media is never sent.
+      enabled: ${YIPPILO_QUALITY_VISUAL_CHECK_ENABLED:false}
 
 logging:
   pattern:

@@ -960,6 +960,31 @@ class ProviderAdaptersWireMockTest {
               assertThat(failure.failureType()).isEqualTo(ProviderFailureType.CONFIGURATION);
               assertThat(failure.retryable()).isFalse();
             });
+
+    // 8007 prompt safety filter: a content-filter rejection (not a retryable failure), with the
+    // provider's duplicated "AiError:" prefix stripped from the detail.
+    server.resetAll();
+    server.stubFor(
+        post(urlPathEqualTo(CF_FLUX_PATH))
+            .willReturn(
+                aResponse()
+                    .withStatus(400)
+                    .withHeader("Content-Type", "application/json")
+                    .withBody(
+                        "{\"success\":false,\"errors\":[{\"code\":8007,\"message\":\"AiError:"
+                            + " AiError: Input prompt contains NSFW content.\"}]}")));
+    assertThatThrownBy(() -> adapter.generate(fluxRequest(ctx)))
+        .isInstanceOfSatisfying(
+            ProviderCallException.class,
+            failure -> {
+              assertThat(failure.failureType()).isEqualTo(ProviderFailureType.CONTENT_FILTERED);
+              assertThat(failure.retryable()).isFalse();
+              assertThat(failure.getMessage())
+                  .contains("prompt filter")
+                  .contains("8007")
+                  .contains("Input prompt contains NSFW content.")
+                  .doesNotContain("AiError");
+            });
   }
 
   @Test

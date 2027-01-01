@@ -79,8 +79,11 @@ class ScriptTextAnalyzerTest {
         .contains("no text")
         .doesNotContain("9:16");
     assertThat(scenes.get(1).visualPrompt()).contains("Close-up of the king's hands trembling");
-    // The call to action scene keeps the last shot's picture description.
-    assertThat(scenes.get(2).visualPrompt()).isEqualTo(scenes.get(1).visualPrompt());
+    // The call to action reuses the last shot's subject for its own picture, with a distinct beat
+    // framing instead of asking for the identical still twice.
+    assertThat(scenes.get(2).visualPrompt())
+        .contains("Close-up of the king's hands trembling")
+        .isNotEqualTo(scenes.get(1).visualPrompt());
     assertThat(scenes)
         .allSatisfy(scene -> {
           assertThat(scene.narration()).doesNotContain("[");
@@ -217,9 +220,12 @@ class ScriptTextAnalyzerTest {
     assertThat(scenes.get(0).narration()).startsWith("Imagine celebrating the New Year,");
     assertThat(scenes.get(scenes.size() - 1).narration())
         .endsWith("follow for more chilling mysteries.");
-    // The split pieces of one shot keep that shot's picture description.
-    assertThat(scenes.get(0).visualPrompt()).isEqualTo(scenes.get(1).visualPrompt());
+    // The split pieces of one shot keep that shot's subject (so the character stays the same) but
+    // each picture gets its own beat framing instead of the identical image prompt twice.
     assertThat(scenes.get(0).visualPrompt()).contains("Wide shot of a warm living room");
+    assertThat(scenes.get(1).visualPrompt())
+        .contains("Wide shot of a warm living room")
+        .isNotEqualTo(scenes.get(0).visualPrompt());
   }
 
   @Test
@@ -236,6 +242,128 @@ class ScriptTextAnalyzerTest {
     String caption = ScriptTextAnalyzer.captionFor(veryLong);
     assertThat(caption).isEqualTo(veryLong);
     assertThat(caption).doesNotContain("…");
+  }
+
+  @Test
+  void keepsTheNoTextRuleAndTheSubjectWhenTheBibleWouldOverflowThePrompt() {
+    String longShow =
+        "A small green dragon with round glasses standing in a lantern-lit library, looking up at a"
+            + " tall shelf of dusty books while warm light falls across the wooden floor";
+    String longBible =
+        "Ember, a small green dragon with round glasses and a red scarf, and the lantern-lit library"
+            + " of the old town, warm amber and deep teal palette with soft painted textures, hand"
+            + " inked outlines and a storybook feel that keeps every frame consistent";
+    String body =
+        "[BIBLE]\n"
+            + longBible
+            + "\n\n[SHOT 1]\nSAY: Ember tried to breathe fire.\nSHOW: "
+            + longShow
+            + "\n";
+
+    List<ScriptScene> scenes =
+        ScriptTextAnalyzer.deriveScenes(SCRIPT_ID, body, "Storybook", AspectRatio.PORTRAIT);
+
+    assertThat(scenes).hasSize(1);
+    String prompt = scenes.get(0).visualPrompt();
+    // The prompt stays inside the model budget, and the constraints that stop an image model from
+    // lettering the picture survive the shortening (REQ-VQ-03).
+    assertThat(prompt.length()).isLessThanOrEqualTo(400);
+    assertThat(prompt).contains(ScriptTextAnalyzer.NO_TEXT_RULE);
+    assertThat(prompt).contains("no text").contains("single full-bleed frame");
+    // The subject (what the picture must show) is kept ahead of the bible (who is in it).
+    assertThat(prompt).startsWith("A small green dragon with round glasses");
+    assertThat(prompt).contains("Ember").contains("green dragon");
+  }
+
+  @Test
+  void splitsALongShotIntoPicturesThatShareTheSubjectButNotTheFraming() {
+    String body =
+        "[BIBLE]\nEmber, a small green dragon with a red scarf, lantern-lit library, amber palette.\n\n"
+            + "[SHOT 1]\n"
+            + "SAY: Ember tried to breathe fire, but nothing came out at all, no matter how hard he"
+            + " tried and how loudly he growled at the ceiling.\n"
+            + "SHOW: Close-up of a small green dragon in a lantern-lit library, looking up at a"
+            + " tall wooden shelf.\n";
+
+    List<ScriptScene> scenes =
+        ScriptTextAnalyzer.deriveScenes(SCRIPT_ID, body, "Storybook", AspectRatio.PORTRAIT);
+
+    assertThat(scenes).hasSizeGreaterThan(1);
+    // Every picture of the split shot keeps the dragon and the library (stable identity, REQ-VQ-02)
+    // but asks for its own beat instead of the identical still several times (REQ-VQ-08).
+    assertThat(scenes)
+        .allSatisfy(scene -> {
+          assertThat(scene.visualPrompt())
+              .contains("small green dragon")
+              .contains("lantern-lit library");
+          assertThat(scene.visualPrompt()).contains(ScriptTextAnalyzer.NO_TEXT_RULE);
+        });
+    assertThat(scenes.get(0).visualPrompt()).doesNotContain("of the same subject");
+    assertThat(scenes.get(1).visualPrompt()).contains("medium shot of the same subject");
+    assertThat(scenes.get(1).visualPrompt()).isNotEqualTo(scenes.get(0).visualPrompt());
+    assertThat(scenes.stream().map(ScriptScene::visualPrompt).distinct().count())
+        .isEqualTo(scenes.size());
+  }
+
+  @Test
+  void carriesAShotsNegativeActionIntoThePromptWithoutLosingTheNoTextRule() {
+    String body =
+        "[SHOT 1]\n"
+            + "SAY: The dragon tried to breathe fire.\n"
+            + "SHOW: Close-up of a small green dragon in a lantern-lit library, looking up at a tall shelf.\n"
+            + "NOT: fire, smoke or glowing embers\n";
+
+    List<ScriptScene> scenes =
+        ScriptTextAnalyzer.deriveScenes(SCRIPT_ID, body, "Storybook", AspectRatio.PORTRAIT);
+
+    assertThat(scenes).hasSize(1);
+    assertThat(scenes.get(0).visualPrompt())
+        .contains("must not show: fire, smoke or glowing embers")
+        .contains(ScriptTextAnalyzer.NO_TEXT_RULE)
+        .contains("small green dragon");
+    assertThat(scenes.get(0).visualPrompt().length()).isLessThanOrEqualTo(400);
+  }
+
+  @Test
+  void auditsAScriptForTheDefectsThatMakeThePicturesDisagreeWithTheWords() {
+    String body =
+        "[SHOT 1]\n"
+            + "SAY: Ember tried to breathe fire, but no fire came out at all.\n"
+            + "SHOW: A dragon breathing fire in a library\n"
+            + "\n[SHOT 2]\n"
+            + "SAY: He sat down with a thud.\n"
+            + "\n[SHOT 3]\n"
+            + "SAY: A sign explains everything.\n"
+            + "SHOW: A wide shot of the library with a big title card reading the rules\n"
+            + "\n[SHOT 4]\n"
+            + "SAY: He tried again.\n"
+            + "SHOW: A wide shot of the library with a big title card reading the rules\n";
+
+    List<ScriptTextAnalyzer.ScriptIssue> issues = ScriptTextAnalyzer.audit(body);
+
+    assertThat(issues)
+        .extracting(ScriptTextAnalyzer.ScriptIssue::code)
+        .containsExactly(
+            "SHOT_CONTRADICTION",
+            "SHOT_MISSING_VISUAL",
+            "SHOT_REQUESTS_ON_SCREEN_TEXT",
+            "SHOT_REQUESTS_ON_SCREEN_TEXT",
+            "SCRIPT_REPEATED_VISUAL");
+    assertThat(issues.get(0).shotNumber()).isEqualTo(1);
+    assertThat(issues.get(0).message()).startsWith("Shot 1:").contains("SHOT_CONTRADICTION");
+    assertThat(issues.get(4).shotNumber()).isEqualTo(4);
+  }
+
+  @Test
+  void auditLeavesACleanScriptAloneAndNeverMistakesTheNoTextRuleForALetteringRequest() {
+    String body =
+        "[BIBLE]\nEmber, a small green dragon, lantern-lit library, amber palette.\n\n"
+            + "[SHOT 1]\nSAY: Ember tried to breathe fire.\n"
+            + "SHOW: A small green dragon looking up at a tall shelf, no text in the frame.\n\n"
+            + "[SHOT 2]\nSAY: Nothing came out, not even a spark.\n"
+            + "SHOW: The dragon sitting on a wooden stool with a red scarf, quiet library behind him.\n";
+
+    assertThat(ScriptTextAnalyzer.audit(body)).isEmpty();
   }
 
   @Test

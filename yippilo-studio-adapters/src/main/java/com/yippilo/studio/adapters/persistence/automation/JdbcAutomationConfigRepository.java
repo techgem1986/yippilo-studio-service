@@ -151,6 +151,9 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
                 + COLUMNS
                 + " FROM automation_configs WHERE enabled = TRUE AND paused ="
                 + " FALSE AND next_run_at IS NOT NULL AND next_run_at <= ?::timestamptz"
+                + " AND EXISTS (SELECT 1 FROM content_series s"
+                + " WHERE s.id = automation_configs.series_id"
+                + " AND s.mode = 'SERIES')"
                 + " ORDER BY next_run_at, id LIMIT ?")
         .params(JsonCodec.toDb(now), Math.max(1, limit))
         .query(this::map)
@@ -164,7 +167,9 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
         jdbc.sql(
                 "UPDATE automation_configs SET next_run_at = ?::timestamptz, updated_at ="
                     + " ?::timestamptz WHERE id = ? AND enabled = TRUE AND paused = FALSE AND"
-                    + " next_run_at = ?::timestamptz")
+                    + " next_run_at = ?::timestamptz"
+                    + " AND EXISTS (SELECT 1 FROM content_series s"
+                    + " WHERE s.id = automation_configs.series_id AND s.mode = 'SERIES')")
             .params(
                 JsonCodec.toDb(newNextRun),
                 JsonCodec.toDb(now),
@@ -172,6 +177,15 @@ public class JdbcAutomationConfigRepository implements AutomationConfigRepositor
                 JsonCodec.toDb(expectedNextRun))
             .update();
     return updated == 1;
+  }
+
+  @Override
+  public void recordLastRun(UUID configId, Instant now) {
+    jdbc.sql(
+            "UPDATE automation_configs SET last_run_at = ?::timestamptz,"
+                + " updated_at = ?::timestamptz WHERE id = ?")
+        .params(JsonCodec.toDb(now), JsonCodec.toDb(now), configId)
+        .update();
   }
 
   private AutomationConfig map(ResultSet rs, int rowNum) throws SQLException {

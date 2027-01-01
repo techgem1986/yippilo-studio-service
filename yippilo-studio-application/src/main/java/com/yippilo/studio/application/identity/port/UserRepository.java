@@ -16,6 +16,12 @@ public interface UserRepository {
 
   Optional<UserAccount> findByEmailForUpdate(String email);
 
+  Optional<UserAccount> findByFirebaseUid(String uid);
+
+  boolean hasFirebaseIdentity(UUID userId);
+
+  void insertFirebaseIdentity(UUID userId, String uid);
+
   void insert(UserAccount user);
 
   void update(UserAccount user);

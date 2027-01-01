@@ -3,6 +3,8 @@ package com.yippilo.studio.api.video;
 import static com.yippilo.studio.api.jobs.JobDtos.JobResponse;
 import static com.yippilo.studio.api.video.VideoDtos.AddSceneRequest;
 import static com.yippilo.studio.api.video.VideoDtos.CreateVideoRequest;
+import static com.yippilo.studio.api.video.VideoDtos.QualityOverrideRequest;
+import static com.yippilo.studio.api.video.VideoDtos.QualityOverrideResponse;
 import static com.yippilo.studio.api.video.VideoDtos.RenderRequest;
 import static com.yippilo.studio.api.video.VideoDtos.ReorderScenesRequest;
 import static com.yippilo.studio.api.video.VideoDtos.SceneManifestRequest;
@@ -133,7 +135,8 @@ public class VideoController {
                 body.clearNarrationTrack() != null && body.clearNarrationTrack(),
                 body.brandingEnabled(),
                 body.brandName(),
-                body.brandLogoAssetId())));
+                body.brandLogoAssetId(),
+                body.brandIntroEnabled())));
   }
 
   @DeleteMapping("/{id}")
@@ -259,6 +262,26 @@ public class VideoController {
             new RenderCommand(
                 body == null ? null : body.quality(), body == null ? null : body.idempotencyKey()));
     return accepted(job);
+  }
+
+  @PostMapping("/{id}/renders/{renderId}/quality-override")
+  @Operation(
+      summary =
+          "Record an audited override of the publication quality gate for one finished render",
+      description =
+          "The override is bound to this render attempt and stores the codes it overrode; record it before"
+              + " creating or uploading a publishing job for a render the quality gate held.")
+  public ResponseEntity<QualityOverrideResponse> overrideQualityGate(
+      @PathVariable UUID id,
+      @PathVariable UUID renderId,
+      @Valid @RequestBody QualityOverrideRequest body,
+      Authentication authentication,
+      HttpServletRequest request) {
+    UserContext context = contextResolver.resolve(authentication, request);
+    return ResponseEntity.ok(
+        QualityOverrideResponse.from(
+            projectService.overrideQualityGate(
+                context.userId(), context.userId(), id, renderId, body.reason())));
   }
 
   @PostMapping("/{id}/renders/{renderId}/retry")

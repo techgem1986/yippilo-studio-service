@@ -107,6 +107,17 @@ public final class VideoRenderService {
   }
 
   /**
+   * Latest successful render attempt of a project together with the quality report stored on it.
+   * The automation workflow reads it after the render finishes so an automatic publish is only
+   * created for a render whose own report passed (REQ-VQ-09).
+   */
+  public VideoRender latestSuccessfulRender(UUID actorUserId, UUID userId, UUID projectId) {
+    VideoAccess.requireOwner(userId, actorUserId);
+    VideoProject project = VideoAccess.requireProject(projectRepository, userId, projectId);
+    return renderRepository.findLatestSucceeded(project.id()).orElse(null);
+  }
+
+  /**
    * Retries a failed render as a new attempt; requires the failed render to belong to the project.
    */
   public BackgroundJob retryRender(UUID actorUserId, UUID userId, UUID projectId, UUID renderId) {

@@ -739,6 +739,14 @@ public class CloudflareWorkersAiProviderAdapter
           new ProviderCallException(
               ProviderFailureType.AUTHENTICATION,
               "Cloudflare did not allow this account to run the model." + suffix);
+      case 8007 ->
+          new ProviderCallException(
+              ProviderFailureType.CONTENT_FILTERED,
+              false,
+              "Cloudflare's prompt filter rejected the "
+                  + action
+                  + " prompt (error code 8007)."
+                  + suffix);
       default ->
           new ProviderCallException(
               ProviderFailureType.INVALID_REQUEST,
@@ -768,6 +776,12 @@ public class CloudflareWorkersAiProviderAdapter
       return null;
     }
     String flattened = message.replaceAll("\\s+", " ").trim();
+    // Workers AI prefixes its error text with "AiError:" once per wrapping layer ("AiError:
+    // AiError: Input prompt contains NSFW content."), which is noise in a creator-facing message.
+    flattened = flattened.replaceAll("^(?:AiError:\\s*)+", "").trim();
+    if (flattened.isEmpty()) {
+      return null;
+    }
     return flattened.length() > 160 ? flattened.substring(0, 160) + "…" : flattened;
   }
 

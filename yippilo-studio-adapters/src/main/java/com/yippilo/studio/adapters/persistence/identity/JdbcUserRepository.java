@@ -61,6 +61,31 @@ public class JdbcUserRepository implements UserRepository {
   }
 
   @Override
+  public Optional<UserAccount> findByFirebaseUid(String uid) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM users WHERE id = "
+            + "(SELECT user_id FROM firebase_identities WHERE firebase_uid = ?)")
+        .param(uid)
+        .query(this::map)
+        .optional();
+  }
+
+  @Override
+  public boolean hasFirebaseIdentity(UUID userId) {
+    return Boolean.TRUE.equals(
+        jdbc.sql("SELECT EXISTS (SELECT 1 FROM firebase_identities WHERE user_id = ?)")
+            .param(userId)
+            .query(Boolean.class)
+            .single());
+  }
+
+  @Override
+  public void insertFirebaseIdentity(UUID userId, String uid) {
+    jdbc.sql("INSERT INTO firebase_identities (user_id, firebase_uid) VALUES (?, ?)")
+        .params(userId, uid)
+        .update();
+  }
+
+  @Override
   public void insert(UserAccount user) {
     jdbc.sql(
             "INSERT INTO users (id, email, password_hash, display_name, role, status,"

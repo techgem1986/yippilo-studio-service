@@ -10,6 +10,12 @@ public enum ProviderFailureType {
   TIMEOUT(true),
   UNAVAILABLE(true),
   INVALID_REQUEST(false),
+  /**
+   * The provider's prompt/content safety filter rejected the request itself (for example Cloudflare
+   * Workers AI error 8007, "Input prompt contains NSFW content"). Retrying the same wording cannot
+   * help, but a reworded prompt can — so it is kept apart from a plain invalid request.
+   */
+  CONTENT_FILTERED(false),
   CONFIGURATION(false),
   CAPABILITY_NOT_SUPPORTED(false),
   UNKNOWN(true);

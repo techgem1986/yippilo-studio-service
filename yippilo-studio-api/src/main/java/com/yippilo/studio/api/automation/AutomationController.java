@@ -123,11 +123,25 @@ public class AutomationController {
   }
 
   @PostMapping("/{id}/run")
-  @Operation(summary = "Trigger one automation run now (same gates as a scheduled run)")
+  @Operation(
+      summary = "Trigger one automation run now (same gates as a scheduled run)",
+      description =
+          "The run executes in the background and the response is the RUNNING run; poll GET"
+              + " /api/v1/automation/runs/{runId} for its stage and outcome. A run generates a"
+              + " topic, script, scene images, narration and a render, which takes longer than a"
+              + " proxy keeps one request open.")
   public AutomationRunResponse runNow(
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
     UserContext context = contextResolver.resolve(authentication, request);
     return AutomationRunResponse.from(runService.runNow(context.userId(), context.userId(), id));
+  }
+
+  @GetMapping("/runs/{runId}")
+  @Operation(summary = "Automation run status (live stage and outcome of one run)")
+  public AutomationRunResponse run(
+      @PathVariable UUID runId, Authentication authentication, HttpServletRequest request) {
+    UserContext context = contextResolver.resolve(authentication, request);
+    return AutomationRunResponse.from(runService.get(context.userId(), context.userId(), runId));
   }
 
   @GetMapping("/runs")

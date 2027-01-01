@@ -19,6 +19,8 @@ import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.SocialAccountService;
+import com.yippilo.studio.application.video.RenderQualityCheck;
+import com.yippilo.studio.application.video.RenderQualityGate;
 import com.yippilo.studio.application.video.VideoProjectService;
 import com.yippilo.studio.application.video.VideoRenderService;
 import com.yippilo.studio.domain.automation.AutomationApprovalMode;
@@ -97,39 +99,30 @@ class AutomationWorkflowServiceJourneyTest {
   private MediaGenerationService mediaGenerationService;
   private VideoProjectService videoProjectService;
   private PublishingJobService publishingJobService;
+  private VideoRenderService videoRenderService;
+  private AutomationConfigRepository configRepository;
+  private AutomationRunRepository runRepository;
+  private AutomationAdmissionService admissionService;
+  private TopicService topicService;
+  private ScriptService scriptService;
+  private ContentSeriesRepository seriesRepository;
+  private SocialAccountService socialAccountService;
 
   @BeforeEach
   void setUp() {
-    AutomationConfigRepository configRepository = mock(AutomationConfigRepository.class);
-    AutomationRunRepository runRepository = mock(AutomationRunRepository.class);
-    AutomationAdmissionService admissionService = mock(AutomationAdmissionService.class);
-    TopicService topicService = mock(TopicService.class);
-    ScriptService scriptService = mock(ScriptService.class);
-    ContentSeriesRepository seriesRepository = mock(ContentSeriesRepository.class);
+    configRepository = mock(AutomationConfigRepository.class);
+    runRepository = mock(AutomationRunRepository.class);
+    admissionService = mock(AutomationAdmissionService.class);
+    topicService = mock(TopicService.class);
+    scriptService = mock(ScriptService.class);
+    seriesRepository = mock(ContentSeriesRepository.class);
     videoProjectService = mock(VideoProjectService.class);
-    VideoRenderService videoRenderService = mock(VideoRenderService.class);
+    videoRenderService = mock(VideoRenderService.class);
     mediaGenerationService = mock(MediaGenerationService.class);
     publishingJobService = mock(PublishingJobService.class);
-    SocialAccountService socialAccountService = mock(SocialAccountService.class);
+    socialAccountService = mock(SocialAccountService.class);
 
-    service =
-        new AutomationWorkflowService(
-            configRepository,
-            runRepository,
-            admissionService,
-            topicService,
-            scriptService,
-            seriesRepository,
-            videoProjectService,
-            videoRenderService,
-            mediaGenerationService,
-            publishingJobService,
-            socialAccountService,
-            mock(JobService.class),
-            mock(NotificationService.class),
-            mock(AuditPort.class),
-            Clock.fixed(NOW, ZoneOffset.UTC),
-            new AutomationWorkflowService.Settings(5000, 50));
+    service = createService(RenderQualityGate.reportOnly());
 
     AutomationConfig config =
         new AutomationConfig(
@@ -252,6 +245,28 @@ class AutomationWorkflowServiceJourneyTest {
     when(socialAccountService.list(ACTOR_ID, USER_ID)).thenReturn(List.of(socialAccount()));
   }
 
+  /** Builds the workflow under test with the given quality-gate rollout mode. */
+  private AutomationWorkflowService createService(RenderQualityGate gate) {
+    return new AutomationWorkflowService(
+        configRepository,
+        runRepository,
+        admissionService,
+        topicService,
+        scriptService,
+        seriesRepository,
+        videoProjectService,
+        videoRenderService,
+        mediaGenerationService,
+        publishingJobService,
+        socialAccountService,
+        mock(JobService.class),
+        mock(NotificationService.class),
+        gate,
+        mock(AuditPort.class),
+        Clock.fixed(NOW, ZoneOffset.UTC),
+        new AutomationWorkflowService.Settings(5000, 50));
+  }
+
   @Test
   void appliesJourneyStyleEffectsCaptionsMusicAndSelectedAccounts() {
     AutomationRun finished = service.executeRun(RUN_ID);
@@ -316,6 +331,102 @@ class AutomationWorkflowServiceJourneyTest {
     // The published post carries text: the script title is used as title and caption.
     assertThat(publish.getValue().title()).isEqualTo("Midnight tales");
     assertThat(publish.getValue().caption()).isEqualTo("Midnight tales");
+  }
+
+  /**
+   * A successful render is not proof of quality approval (REQ-VQ-09): when the report stored on the
+   * rendered output blocked, the run stops at {@code VIDEO_APPROVAL} for the creator to review and
+   * no publishing job is created.
+   */
+  @Test
+  void holdsTheRunForReviewInsteadOfPublishingWhenTheRenderedReportBlocked() {
+    UUID renderId = UUID.randomUUID();
+    java.util.Map<String, Object> report = new java.util.LinkedHashMap<>();
+    report.put("publishable", false);
+    report.put("checkVersion", RenderQualityCheck.CHECK_VERSION);
+    report.put("checks", List.copyOf(RenderQualityGate.REQUIRED_CHECKS));
+    report.put(
+        "findings",
+        List.of(
+            Map.of(
+                "code",
+                "CAPTION_OVERLAP",
+                "status",
+                "FAIL",
+                "blocking",
+                true,
+                "detail",
+                "2 caption cue(s) start while the previous cue is still on screen")));
+    report.put("renderId", renderId.toString());
+    when(videoRenderService.latestSuccessfulRender(eq(ACTOR_ID), eq(USER_ID), eq(PROJECT_ID)))
+        .thenReturn(
+            new com.yippilo.studio.domain.video.VideoRender(
+                    renderId,
+                    PROJECT_ID,
+                    USER_ID,
+                    1,
+                    com.yippilo.studio.domain.video.RenderStatus.SUCCEEDED,
+                    1,
+                    com.yippilo.studio.domain.video.RenderQuality.STANDARD,
+                    AspectRatio.PORTRAIT,
+                    VideoResolution.P1080,
+                    30,
+                    com.yippilo.studio.domain.video.VideoRender.RENDERER_FFMPEG,
+                    UUID.randomUUID(),
+                    null,
+                    "users/"
+                        + USER_ID
+                        + "/videos/"
+                        + PROJECT_ID
+                        + "/renders/"
+                        + renderId
+                        + "/output.mp4",
+                    "users/"
+                        + USER_ID
+                        + "/videos/"
+                        + PROJECT_ID
+                        + "/renders/"
+                        + renderId
+                        + "/thumb.jpg",
+                    "video/mp4",
+                    2048L,
+                    new BigDecimal("12.5"),
+                    null,
+                    NOW,
+                    NOW.plusSeconds(60),
+                    USER_ID,
+                    NOW)
+                .withQualityReport(report));
+
+    AutomationRun finished = createService(RenderQualityGate.blocking()).executeRun(RUN_ID);
+
+    assertThat(finished.outcome()).isEqualTo(RunOutcome.SUCCEEDED);
+    assertThat(finished.stage()).isEqualTo(AutomationStage.VIDEO_APPROVAL);
+    assertThat(finished.note()).contains("RENDER_QUALITY_BLOCKED").contains("CAPTION_OVERLAP");
+    verify(publishingJobService, Mockito.never()).create(any(), any(), any());
+  }
+
+  @Test
+  void uncertainHookFailureDoesNotStartAnotherPaidVisual() {
+    when(mediaGenerationService.generateVideoClip(eq(ACTOR_ID), eq(USER_ID), any()))
+        .thenThrow(ApplicationException.providerUnavailable("PROVIDER_TIMEOUT", "May be charged"));
+
+    AutomationRun finished = service.executeRun(RUN_ID);
+
+    assertThat(finished.outcome()).isEqualTo(RunOutcome.FAILED);
+    assertThat(finished.note()).contains("PROVIDER_TIMEOUT");
+    verify(mediaGenerationService, Mockito.never()).generateImage(any(), any(), any());
+  }
+
+  @Test
+  void missingVideoRouteFallsBackToAStill() {
+    when(mediaGenerationService.generateVideoClip(eq(ACTOR_ID), eq(USER_ID), any()))
+        .thenThrow(
+            ApplicationException.validation("TASK_MODEL_NOT_CONFIGURED", "No video route"));
+
+    service.executeRun(RUN_ID);
+
+    verify(mediaGenerationService, Mockito.times(2)).generateImage(eq(ACTOR_ID), eq(USER_ID), any());
   }
 
   private static ContentSeries journeySeries() {

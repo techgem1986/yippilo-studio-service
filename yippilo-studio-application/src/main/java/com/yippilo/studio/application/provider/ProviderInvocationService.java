@@ -1,11 +1,13 @@
 package com.yippilo.studio.application.provider;
 
 import com.yippilo.studio.application.provider.ai.CredentialContext;
+import com.yippilo.studio.application.provider.ai.ImageAnalysisProvider;
 import com.yippilo.studio.application.provider.ai.ImageGenerationProvider;
 import com.yippilo.studio.application.provider.ai.MusicGenerationProvider;
 import com.yippilo.studio.application.provider.ai.ProviderAdapter;
 import com.yippilo.studio.application.provider.ai.ProviderAdapterRegistry;
 import com.yippilo.studio.application.provider.ai.ProviderCallException;
+import com.yippilo.studio.application.provider.ai.ProviderFailureType;
 import com.yippilo.studio.application.provider.ai.SpeechGenerationProvider;
 import com.yippilo.studio.application.provider.ai.SpeechRecognitionProvider;
 import com.yippilo.studio.application.provider.ai.TextGenerationProvider;
@@ -135,6 +137,17 @@ public final class ProviderInvocationService {
       UUID seriesId,
       String requestId) {}
 
+  /** Command for image analysis / OCR of a generated picture (P2.3, REQ-VQ-03). */
+  public record AnalyseImageCommand(
+      UUID userId,
+      UUID actorUserId,
+      byte[] imageBytes,
+      String mimeType,
+      String languageHint,
+      String idempotencyKey,
+      UUID seriesId,
+      String requestId) {}
+
   /** Command for audio transcription (FR-MEDIA-007). */
   public record TranscribeCommand(
       UUID userId,
@@ -256,6 +269,52 @@ public final class ProviderInvocationService {
                         width,
                         height,
                         command.requestId())));
+  }
+
+  /**
+   * Reads the text in a generated picture (P2.3, REQ-VQ-03). Routed through {@code VISUAL_CHECK} so
+   * it takes its own budget reservation and usage row, and a model that does not advertise {@code
+   * VISION} can never be selected for it.
+   */
+  public MediaInvocationOutcome<ImageAnalysisProvider.ImageAnalysisResult> analyseImage(
+      AnalyseImageCommand command) {
+    if (command.imageBytes() == null || command.imageBytes().length == 0) {
+      throw ApplicationException.validation(
+          "INVALID_IMAGE", "imageBytes is required to analyse a picture.");
+    }
+    String mimeType =
+        command.mimeType() == null || command.mimeType().isBlank()
+            ? "image/png"
+            : command.mimeType().trim();
+    return invokeWithFallback(
+        command.userId(),
+        TaskType.VISUAL_CHECK,
+        Capability.VISION,
+        command.seriesId(),
+        command.requestId(),
+        command.idempotencyKey(),
+        model ->
+            mediaPlan(
+                CostCalculator.estimateImage(model.pricing(), 1), model, BigDecimal.ONE, "image"),
+        (adapter, model, context) ->
+            analysisProvider(adapter)
+                .analyse(
+                    new ImageAnalysisProvider.ImageAnalysisRequest(
+                        context,
+                        model.externalModelId(),
+                        command.imageBytes(),
+                        mimeType,
+                        command.languageHint(),
+                        command.requestId())));
+  }
+
+  private static ImageAnalysisProvider analysisProvider(ProviderAdapter adapter) {
+    if (adapter instanceof ImageAnalysisProvider analysis) {
+      return analysis;
+    }
+    throw new ProviderCallException(
+        ProviderFailureType.CAPABILITY_NOT_SUPPORTED,
+        "Provider adapter does not support image analysis.");
   }
 
   public MediaInvocationOutcome<VideoGenerationProvider.VideoGenerationResult> generateVideoClip(
@@ -533,13 +592,13 @@ public final class ProviderInvocationService {
       result =
           callWithRetries(mapping.maxRetries(), () -> call.call(adapter, model, credentialContext));
     } catch (ProviderCallException exception) {
-      admissionService.release(admission.reservationId(), exception.failureType().name());
+      recordFailure(admission.reservationId(), exception.failureType());
       throw ProviderErrors.toApplicationException(exception);
     } catch (ApplicationException exception) {
       admissionService.release(admission.reservationId(), exception.code());
       throw exception;
     } catch (RuntimeException exception) {
-      admissionService.release(admission.reservationId(), "UNEXPECTED_ERROR");
+      admissionService.markUncertain(admission.reservationId());
       throw exception;
     }
     admissionService.settle(
@@ -687,17 +746,21 @@ public final class ProviderInvocationService {
     try {
       result = callWithRetries(textProvider, context);
     } catch (ProviderCallException exception) {
-      admissionService.release(reservationId, exception.failureType().name());
+      recordFailure(reservationId, exception.failureType());
       throw ProviderErrors.toApplicationException(exception);
     } catch (ManagedBillingGateway.ManagedGatewayException exception) {
-      admissionService.release(reservationId, exception.failureType().name());
+      recordFailure(reservationId, exception.failureType());
       throw ProviderErrors.toApplicationException(
           new ProviderCallException(
               exception.failureType(), exception.retryable(), exception.getMessage()));
     } catch (ApplicationException exception) {
       admissionService.release(reservationId, exception.code());
       throw exception;
+    } catch (RuntimeException exception) {
+      admissionService.markUncertain(reservationId);
+      throw exception;
     }
+
     TokenUsage usage = result.usage();
     int inputTokens =
         usage != null && usage.inputTokens() != null
@@ -751,6 +814,14 @@ public final class ProviderInvocationService {
         reservationId);
   }
 
+  private void recordFailure(UUID reservationId, ProviderFailureType failureType) {
+    if (ProviderErrors.outcomeUncertain(failureType)) {
+      admissionService.markUncertain(reservationId);
+    } else {
+      admissionService.release(reservationId, failureType.name());
+    }
+  }
+
   private TextGenerationProvider.TextGenerationResult callWithRetries(
       TextGenerationProvider textProvider, CallContext context) {
     if (context.credential().billingMode() == BillingMode.MANAGED) {
@@ -774,7 +845,7 @@ public final class ProviderInvocationService {
       try {
         return textProvider.generate(request);
       } catch (ProviderCallException exception) {
-        if (exception.retryable() && attempt < context.mapping().maxRetries()) {
+        if (ProviderErrors.safeToRetry(exception) && attempt < context.mapping().maxRetries()) {
           attempt++;
           backoff(attempt, exception.retryAfter());
           continue;
@@ -815,7 +886,9 @@ public final class ProviderInvocationService {
             response.providerRequestId(),
             response.latencyMs());
       } catch (ManagedBillingGateway.ManagedGatewayException exception) {
-        if (exception.retryable() && attempt < context.mapping().maxRetries()) {
+        if (exception.retryable()
+            && exception.failureType() == ProviderFailureType.RATE_LIMITED
+            && attempt < context.mapping().maxRetries()) {
           attempt++;
           backoff();
           continue;
@@ -904,7 +977,7 @@ public final class ProviderInvocationService {
       try {
         return call.get();
       } catch (ProviderCallException exception) {
-        if (exception.retryable() && attempt < maxRetries) {
+        if (ProviderErrors.safeToRetry(exception) && attempt < maxRetries) {
           attempt++;
           backoff(attempt, exception.retryAfter());
           continue;
