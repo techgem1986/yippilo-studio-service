@@ -20,9 +20,11 @@ public final class SystemSettingsService {
       String aiBillingMode,
       String videoRenderer,
       String storageBucket,
-      String apiMode) {}
+      String apiMode,
+      boolean qualityGateEnabled) {}
 
   private static final String AI_BILLING_MODE_KEY = "billing.aiBillingMode";
+  public static final String QUALITY_GATE_KEY = "quality.gateEnabled";
 
   private final SettingsRepository repository;
   private final AdminGuard adminGuard;
@@ -31,6 +33,7 @@ public final class SystemSettingsService {
   private final String storageBucket;
   private final String apiMode;
   private final String defaultAiBillingMode;
+  private final boolean defaultQualityGateEnabled;
 
   public SystemSettingsService(
       SettingsRepository repository,
@@ -39,7 +42,8 @@ public final class SystemSettingsService {
       int renderWorkerConcurrency,
       String storageBucket,
       String apiMode,
-      String defaultAiBillingMode) {
+      String defaultAiBillingMode,
+      boolean defaultQualityGateEnabled) {
     this.repository = repository;
     this.adminGuard = adminGuard;
     this.encryptionKeyVersion = encryptionKeyVersion;
@@ -47,6 +51,24 @@ public final class SystemSettingsService {
     this.storageBucket = storageBucket;
     this.apiMode = apiMode;
     this.defaultAiBillingMode = defaultAiBillingMode;
+    this.defaultQualityGateEnabled = defaultQualityGateEnabled;
+  }
+
+  public boolean qualityGateEnabled() {
+    return repository
+        .find(QUALITY_GATE_KEY)
+        .map(value -> {
+          if ("true".equals(value)) return true;
+          if ("false".equals(value)) return false;
+          throw new IllegalStateException("Invalid stored quality gate setting");
+        })
+        .orElse(defaultQualityGateEnabled);
+  }
+
+  public SettingsView updateQualityGate(UUID actorUserId, boolean enabled) {
+    adminGuard.requireAdmin(actorUserId);
+    repository.save(QUALITY_GATE_KEY, Boolean.toString(enabled));
+    return view();
   }
 
   public SettingsView get(UUID actorUserId, UUID userId) {
@@ -74,6 +96,12 @@ public final class SystemSettingsService {
             .filter(value -> value.equals("HYBRID") || value.equals("BYOK_ONLY"))
             .orElse(defaultAiBillingMode);
     return new SettingsView(
-        encryptionKeyVersion, renderWorkerConcurrency, mode, "FFMPEG", storageBucket, apiMode);
+        encryptionKeyVersion,
+        renderWorkerConcurrency,
+        mode,
+        "FFMPEG",
+        storageBucket,
+        apiMode,
+        qualityGateEnabled());
   }
 }

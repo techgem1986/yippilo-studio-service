@@ -84,7 +84,8 @@ class ProviderAdmissionServiceTest {
             () -> new UUID(0, counter.incrementAndGet()),
             Clock.fixed(NOW, ZoneOffset.UTC),
             inline,
-            mock(com.yippilo.studio.application.shared.port.AuditPort.class));
+            mock(com.yippilo.studio.application.shared.port.AuditPort.class),
+            mock(com.yippilo.studio.application.identity.AdminGuard.class));
   }
 
   private ProviderCredential credential(BillingMode mode) {
@@ -237,9 +238,20 @@ class ProviderAdmissionServiceTest {
     UUID reservationId = UUID.randomUUID();
     SpendReservation reserved =
         new SpendReservation(
-            reservationId, USER_ID, CREDENTIAL_ID, PROVIDER_ID, MODEL_ID, null,
-            TaskType.TOPIC_IDEATION, "idem-1", "USD", new BigDecimal("0.010000"), null,
-            ReservationState.RESERVED, NOW, NOW);
+            reservationId,
+            USER_ID,
+            CREDENTIAL_ID,
+            PROVIDER_ID,
+            MODEL_ID,
+            null,
+            TaskType.TOPIC_IDEATION,
+            "idem-1",
+            "USD",
+            new BigDecimal("0.010000"),
+            null,
+            ReservationState.RESERVED,
+            NOW,
+            NOW);
     when(spendRepository.findByIdForUpdate(reservationId)).thenReturn(Optional.of(reserved));
 
     service.markUncertain(reservationId);

@@ -103,6 +103,25 @@ public class JdbcPublishingJobRepository implements PublishingJobRepository {
   }
 
   @Override
+  public Optional<String> uploadOutcome(UUID id) {
+    return jdbc.sql("SELECT upload_outcome FROM publishing_jobs"
+            + " WHERE id = ? AND upload_outcome IS NOT NULL")
+        .param(id)
+        .query(String.class)
+        .optional();
+  }
+
+  @Override
+  public void updateUploadOutcome(UUID id, String outcome) {
+    int updated = jdbc.sql("UPDATE publishing_jobs SET upload_outcome = ? WHERE id = ?")
+        .params(outcome, id)
+        .update();
+    if (updated != 1) {
+      throw new IllegalStateException("Publishing job not found: " + id);
+    }
+  }
+
+  @Override
   public Optional<PublishingJob> findByIdempotencyKey(String idempotencyKey) {
     return jdbc.sql("SELECT " + COLUMNS + " FROM publishing_jobs WHERE idempotency_key = ?")
         .param(idempotencyKey)

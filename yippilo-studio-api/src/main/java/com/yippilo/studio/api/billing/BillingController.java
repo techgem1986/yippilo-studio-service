@@ -48,6 +48,7 @@ public class BillingController {
 
   public record UncertainReservationResponse(
       UUID id,
+      UUID userId,
       UUID providerId,
       UUID credentialId,
       UUID seriesId,
@@ -58,6 +59,7 @@ public class BillingController {
     static UncertainReservationResponse from(SpendReservation reservation) {
       return new UncertainReservationResponse(
           reservation.id(),
+          reservation.userId(),
           reservation.providerId(),
           reservation.credentialId(),
           reservation.seriesId(),
@@ -75,7 +77,8 @@ public class BillingController {
   public List<UncertainReservationResponse> uncertainReservations(
       Authentication authentication, HttpServletRequest request) {
     UserContext context = contextResolver.resolve(authentication, request);
-    return admissionService.uncertainReservations(context.userId(), context.userId()).stream()
+    context.requireAdmin();
+    return admissionService.adminUncertainReservations(context.userId()).stream()
         .map(UncertainReservationResponse::from)
         .toList();
   }
@@ -88,8 +91,8 @@ public class BillingController {
       Authentication authentication,
       HttpServletRequest request) {
     UserContext context = contextResolver.resolve(authentication, request);
-    admissionService.resolveUncertain(
-        context.userId(), context.userId(), id, body.actualCost(), body.reason());
+    context.requireAdmin();
+    admissionService.adminResolveUncertain(context.userId(), id, body.actualCost(), body.reason());
     return ResponseEntity.noContent().build();
   }
 

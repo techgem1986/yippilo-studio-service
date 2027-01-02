@@ -4,6 +4,7 @@ import com.yippilo.studio.domain.video.VideoRender;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Publication gate over the quality report stored on a render (REQ-VQ-09, FR-VID-015).
@@ -51,10 +52,14 @@ public final class RenderQualityGate {
           RenderQualityCheck.CHECK_CAPTION_WINDOWS,
           RenderQualityCheck.CHECK_RENDER_OUTPUT);
 
-  private final Mode mode;
+  private final Supplier<Mode> mode;
 
   public RenderQualityGate(Mode mode) {
-    this.mode = mode == null ? Mode.REPORT_ONLY : mode;
+    this.mode = () -> mode == null ? Mode.REPORT_ONLY : mode;
+  }
+
+  public RenderQualityGate(Supplier<Mode> mode) {
+    this.mode = java.util.Objects.requireNonNull(mode);
   }
 
   /** Gate that only observes quality reports (the first rollout state). */
@@ -68,11 +73,11 @@ public final class RenderQualityGate {
   }
 
   public Mode mode() {
-    return mode;
+    return java.util.Objects.requireNonNull(mode.get());
   }
 
   public boolean enforcing() {
-    return mode == Mode.BLOCK;
+    return mode() == Mode.BLOCK;
   }
 
   /** Evaluates the report stored on one render attempt. */
@@ -122,7 +127,7 @@ public final class RenderQualityGate {
   }
 
   private Decision decide(String code, String detail) {
-    boolean allowed = mode == Mode.REPORT_ONLY;
+    boolean allowed = mode() == Mode.REPORT_ONLY;
     return new Decision(allowed, true, code, detail);
   }
 

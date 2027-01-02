@@ -11,6 +11,7 @@ import com.yippilo.studio.application.notification.NotificationService;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.port.AuditEntry;
 import com.yippilo.studio.application.shared.port.AuditPort;
+import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.video.RenderQualityCheck;
@@ -47,9 +48,8 @@ import java.util.stream.Collectors;
 /**
  * Automation workflow orchestration (FR-AUTO-002..009): topic → script → approval gate → video
  * project → scene media → approval gate → render → per-destination publishing with its own approval
- * gate. Every paid step uses a run-scoped idempotency key (a retried run cannot double-charge) and
- * a denial at any boundary (budget, expired account, provider failure) pauses the configuration
- * with a persisted notification instead of silently continuing.
+ * gate. Paid steps use run-scoped idempotency keys; a key alone does not make an uncertain
+ * provider outcome safe to replay. Failures are persisted and may pause the configuration.
  */
 public final class AutomationWorkflowService {
 
@@ -76,6 +76,7 @@ public final class AutomationWorkflowService {
   private final NotificationService notificationService;
   private final RenderQualityGate qualityGate;
   private final AuditPort auditPort;
+  private final TransactionRunner transactions;
   private final Clock clock;
   private final Settings settings;
 
@@ -94,6 +95,7 @@ public final class AutomationWorkflowService {
       JobService jobService,
       NotificationService notificationService,
       AuditPort auditPort,
+      TransactionRunner transactions,
       Clock clock,
       Settings settings) {
     this(
@@ -112,6 +114,7 @@ public final class AutomationWorkflowService {
         notificationService,
         RenderQualityGate.reportOnly(),
         auditPort,
+        transactions,
         clock,
         settings);
   }
@@ -132,6 +135,7 @@ public final class AutomationWorkflowService {
       NotificationService notificationService,
       RenderQualityGate qualityGate,
       AuditPort auditPort,
+      TransactionRunner transactions,
       Clock clock,
       Settings settings) {
     this.configRepository = configRepository;
@@ -149,6 +153,7 @@ public final class AutomationWorkflowService {
     this.notificationService = notificationService;
     this.qualityGate = qualityGate == null ? RenderQualityGate.reportOnly() : qualityGate;
     this.auditPort = auditPort;
+    this.transactions = transactions;
     this.clock = clock;
     this.settings = settings;
   }
@@ -244,20 +249,25 @@ public final class AutomationWorkflowService {
           null);
     }
 
-    BackgroundJob topicJob =
-        topicService.generate(
-            actor, userId, config.seriesId(), 1, key(run, "topic"), key(run, "topic"));
-    requireSucceeded(topicJob, "TOPIC_GENERATION");
-    // Topic generation completes with the series as its entity; the newest idea becomes the pick.
-    UUID topicId =
-        topicService.list(actor, userId, config.seriesId()).stream()
-            .filter(topic -> topic.status() == TopicStatus.IDEA)
-            .findFirst()
-            .map(Topic::id)
-            .orElseThrow(() ->
-                ApplicationException.serviceUnavailable(
-                    "AUTOMATION_TOPIC_GENERATION_FAILED",
-                    "No new topic idea was produced for the series."));
+    UUID runId = run.id();
+    UUID topicId = runRepository.findCheckpointTopic(runId).orElseGet(() -> {
+      AutomationRun current = progress.current();
+      BackgroundJob topicJob =
+          topicService.generate(
+              actor, userId, config.seriesId(), 1, key(current, "topic"), key(current, "topic"));
+      requireSucceeded(topicJob, "TOPIC_GENERATION");
+      // Topic generation completes with the series as its entity; the newest idea becomes the pick.
+      UUID selected =
+          topicService.list(actor, userId, config.seriesId()).stream()
+              .filter(topic -> topic.status() == TopicStatus.IDEA)
+              .findFirst()
+              .map(Topic::id)
+              .orElseThrow(() ->
+                  ApplicationException.serviceUnavailable(
+                      "AUTOMATION_TOPIC_GENERATION_FAILED",
+                      "No new topic idea was produced for the series."));
+      return runRepository.checkpointTopic(runId, selected);
+    });
     topicService.select(actor, userId, topicId);
 
     run = progress.advance(persist(run, AutomationStage.SCRIPT_GENERATION, null, null));
@@ -285,10 +295,18 @@ public final class AutomationWorkflowService {
     UUID userId = config.userId();
     AutomationRun run = progress.current();
     JourneySettings journey = journeySettings(config.seriesId());
+    run = progress.advance(persist(run, AutomationStage.VIDEO_PROJECT, scriptId, null));
+    AutomationRun projectStage = run;
     VideoProjectService.ProjectDetail project =
-        videoProjectService.createFromScript(
-            actor, userId, new VideoProjectService.CreateVideoCommand(scriptId, null));
+        transactions.inTransaction(() -> {
+          VideoProjectService.ProjectDetail created =
+              videoProjectService.createFromScript(
+                  actor, userId, new VideoProjectService.CreateVideoCommand(scriptId, null));
+          persist(projectStage, AutomationStage.VIDEO_PROJECT, scriptId, created.project().id());
+          return created;
+        });
     UUID projectId = project.project().id();
+    run = progress.advance(projectStage.withProgress(AutomationStage.VIDEO_PROJECT, scriptId, projectId));
     applyCaptionStyle(actor, userId, projectId, journey);
     run = progress.advance(persist(run, AutomationStage.MEDIA_GENERATION, scriptId, projectId));
 
@@ -324,7 +342,7 @@ public final class AutomationWorkflowService {
     // Publish quality gate (FR-VID-015): a video that cannot pass stops here, even in AUTO mode,
     // so the creator can fix the image or caption instead of publishing a flawed video.
     RenderQualityCheck.Report gate = videoProjectService.qualityReport(actor, userId, projectId);
-    if (gate != null && !gate.publishable()) {
+    if (qualityGate.enforcing() && gate != null && !gate.publishable()) {
       return finish(
           run,
           RunOutcome.SUCCEEDED,
@@ -466,8 +484,8 @@ public final class AutomationWorkflowService {
 
   /**
    * Generates the scene visual: a motion clip for an animated hook, falling back to a still only
-   * when the video route is known to be unavailable before a paid call. Both
-   * carry the series' art-style and effect hint so the look stays consistent.
+   * when the video route is known to be unavailable before a paid call. Both carry the series'
+   * art-style and effect hint so the look stays consistent.
    */
   /**
    * Script-breakdown scene id per scene number for an approved script. The breakdown is derived
@@ -523,8 +541,12 @@ public final class AutomationWorkflowService {
         return clipJob;
       } catch (ApplicationException exception) {
         if (!switch (exception.code()) {
-          case "TASK_MODEL_NOT_CONFIGURED", "TASK_NOT_ROUTED", "MODEL_DISABLED",
-              "PROVIDER_DISABLED", "CAPABILITY_NOT_SUPPORTED" -> true;
+          case "TASK_MODEL_NOT_CONFIGURED",
+              "TASK_NOT_ROUTED",
+              "MODEL_DISABLED",
+              "PROVIDER_DISABLED",
+              "CAPABILITY_NOT_SUPPORTED" ->
+              true;
           default -> false;
         }) {
           throw exception;
@@ -536,8 +558,15 @@ public final class AutomationWorkflowService {
             actor,
             userId,
             new MediaGenerationService.GenerateImageCommand(
-                config.seriesId(), scriptId, scriptSceneId, prompt, style, null, null,
-                imageKey, imageKey));
+                config.seriesId(),
+                scriptId,
+                scriptSceneId,
+                prompt,
+                style,
+                null,
+                null,
+                imageKey,
+                imageKey));
     requireSucceeded(job, "MEDIA_GENERATION");
     return job;
   }

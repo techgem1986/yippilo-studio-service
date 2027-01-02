@@ -112,6 +112,23 @@ class AutomationRunServiceTest {
   }
 
   @Test
+  void retryRequiresOwnershipAndPropagatesUnsafeRetryConflict() {
+    when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(runOwnedBy(UUID.randomUUID())));
+    assertThatThrownBy(() -> service.retry(USER_ID, USER_ID, RUN_ID))
+        .isInstanceOfSatisfying(
+            ApplicationException.class,
+            error -> assertThat(error.code()).isEqualTo("AUTOMATION_RUN_NOT_FOUND"));
+    verify(runRepository, never()).retryAdmissionFailure(any(), any());
+
+    when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(runOwnedBy(USER_ID)));
+    when(runRepository.retryAdmissionFailure(RUN_ID, USER_ID)).thenReturn(Optional.empty());
+    assertThatThrownBy(() -> service.retry(USER_ID, USER_ID, RUN_ID))
+        .isInstanceOfSatisfying(
+            ApplicationException.class,
+            error -> assertThat(error.code()).isEqualTo("AUTOMATION_RETRY_UNAVAILABLE"));
+  }
+
+  @Test
   void aRunIsOnlyVisibleToItsOwner() {
     when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(runOwnedBy(USER_ID)));
     assertThat(service.get(USER_ID, USER_ID, RUN_ID).stage()).isEqualTo(AutomationStage.RENDERING);

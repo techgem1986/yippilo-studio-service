@@ -94,6 +94,53 @@ public class JdbcAutomationRunRepository implements AutomationRunRepository {
   }
 
   @Override
+  public UUID checkpointTopic(UUID runId, UUID topicId) {
+    return jdbc.sql(
+            "UPDATE automation_runs SET selected_topic_id = COALESCE(selected_topic_id, ?)"
+                + " WHERE id = ? RETURNING selected_topic_id")
+        .params(topicId, runId)
+        .query(UUID.class)
+        .single();
+  }
+
+  @Override
+  public Optional<UUID> findCheckpointTopic(UUID runId) {
+    return jdbc.sql("SELECT selected_topic_id FROM automation_runs WHERE id = ?"
+            + " AND selected_topic_id IS NOT NULL")
+        .param(runId)
+        .query(UUID.class)
+        .optional();
+  }
+
+  @Override
+  public Optional<AutomationRun> retryAdmissionFailure(UUID runId, UUID userId) {
+    return jdbc.sql(
+            "WITH requeued AS ("
+                + " UPDATE automation_dispatch_queue q SET state = 'PENDING',"
+                + " started_at = NULL, finished_at = NULL, created_at = CURRENT_TIMESTAMP"
+                + " FROM automation_runs r WHERE q.run_id = r.id AND r.id = ? AND r.user_id = ?"
+                + " AND q.state = 'FINISHED' AND r.outcome = 'FAILED'"
+                + " AND r.stage = 'TOPIC_GENERATION' AND r.note LIKE 'AUTOMATION_BUDGET_EXHAUSTED:%'"
+                + " AND r.selected_topic_id IS NULL AND r.produced_script_id IS NULL AND r.produced_video_id IS NULL"
+                + " AND NOT EXISTS (SELECT 1 FROM background_jobs j"
+                + " WHERE j.idempotency_key LIKE '%:auto:' || r.id::text || ':%')"
+                + " AND NOT EXISTS (SELECT 1 FROM publishing_jobs p"
+                + " WHERE p.idempotency_key LIKE 'auto:' || r.id::text || ':%')"
+                + " RETURNING q.run_id, r.user_id, r.note"
+                + "), logged AS ("
+                + " INSERT INTO automation_retry_history(run_id, attempt_number, requested_by, previous_note)"
+                + " SELECT requeued.run_id, 1 + (SELECT COUNT(*) FROM automation_retry_history h"
+                + " WHERE h.run_id = requeued.run_id), requeued.user_id, requeued.note FROM requeued"
+                + " RETURNING run_id)"
+                + " UPDATE automation_runs r SET outcome = 'RUNNING', note = NULL, finished_at = NULL"
+                + " FROM logged WHERE r.id = logged.run_id RETURNING "
+                + "r." + COLUMNS.replace(", ", ", r."))
+        .params(runId, userId)
+        .query(this::map)
+        .optional();
+  }
+
+  @Override
   public List<AutomationRun> listRunning() {
     return jdbc.sql(
             "SELECT "

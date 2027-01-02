@@ -36,11 +36,13 @@ class SocialAccountServiceTest {
   private SocialAccountRepository repository;
   private SocialOAuthProvider provider;
   private SocialAccountService service;
+  private SocialTokenCipher cipher;
 
   @BeforeEach
   void setUp() {
     repository = mock(SocialAccountRepository.class);
     provider = mock(SocialOAuthProvider.class);
+    cipher = mock(SocialTokenCipher.class);
     when(provider.platforms()).thenReturn(List.of(SocialPlatform.YOUTUBE));
     when(provider.supportsPkce(any())).thenReturn(true);
     Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
@@ -48,13 +50,61 @@ class SocialAccountServiceTest {
         new SocialAccountService(
             repository,
             new OAuthStateService(repository, mock(IdGenerator.class), clock),
-            mock(SocialTokenCipher.class),
+            cipher,
             List.of(provider),
             mock(AuditPort.class),
             mock(TransactionRunner.class),
             mock(IdGenerator.class),
             clock,
             "http://localhost:8080");
+  }
+
+  @Test
+  void refreshesExpiredYoutubeAccessTokenEvenBeforeStatusReconciliation() {
+    UUID id = UUID.randomUUID();
+    var account =
+        new com.yippilo.studio.domain.social.SocialAccount(
+            id,
+            USER,
+            null,
+            SocialPlatform.YOUTUBE,
+            "channel",
+            "Channel",
+            "CHANNEL",
+            com.yippilo.studio.domain.social.AuthorizationStatus.CONNECTED,
+            List.of(),
+            new byte[] {1},
+            new byte[] {2},
+            "k1",
+            NOW.minusSeconds(1),
+            USER,
+            null,
+            NOW,
+            NOW);
+    when(cipher.decrypt(USER, id, account.encryptedRefreshToken(), "k1")).thenReturn("refresh");
+    when(provider.refresh(SocialPlatform.YOUTUBE, "refresh"))
+        .thenReturn(
+            new SocialOAuthProvider.OAuthTokenResponse(
+                "access", null, NOW.plusSeconds(3600), List.of(), "Bearer"));
+    when(cipher.encrypt(USER, id, "access"))
+        .thenReturn(new SocialTokenCipher.EncryptedSecret(new byte[] {3}, "k2"));
+    when(cipher.encrypt(USER, id, "refresh"))
+        .thenReturn(new SocialTokenCipher.EncryptedSecret(new byte[] {4}, "k2"));
+    when(repository.upsert(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+    var refreshed = service.ensureUsable(account);
+    assertThat(refreshed.isConnected(NOW)).isTrue();
+    assertThat(refreshed.encryptedRefreshToken()).containsExactly(4);
+    assertThat(refreshed.tokenKeyVersion()).isEqualTo("k2");
+
+    when(repository.listByUser(USER))
+        .thenReturn(
+            List.of(
+                account.withStatus(
+                    com.yippilo.studio.domain.social.AuthorizationStatus.EXPIRED, null, NOW)));
+    assertThat(service.list(USER, USER))
+        .singleElement()
+        .satisfies(result -> assertThat(result.isConnected(NOW)).isTrue());
   }
 
   @Test

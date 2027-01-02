@@ -19,6 +19,11 @@ public interface PublishingJobRepository {
 
   Optional<PublishingJob> findByIdForUpdate(UUID id);
 
+  /** Persisted upload boundary; null means the outcome of an older attempt is unknown. */
+  Optional<String> uploadOutcome(UUID id);
+
+  void updateUploadOutcome(UUID id, String outcome);
+
   Optional<PublishingJob> findByIdempotencyKey(String idempotencyKey);
 
   /** Active duplicate guard: an in-flight/scheduled job for the same project+account. */

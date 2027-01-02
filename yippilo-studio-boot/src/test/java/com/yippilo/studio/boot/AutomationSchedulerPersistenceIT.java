@@ -8,7 +8,10 @@ import com.yippilo.studio.application.automation.port.AutomationDispatchQueue;
 import com.yippilo.studio.application.automation.port.AutomationRunRepository;
 import com.yippilo.studio.application.automation.AutomationSchedulerService;
 import com.yippilo.studio.application.content.port.ContentSeriesRepository;
+import com.yippilo.studio.application.content.port.ScriptRepository;
+import com.yippilo.studio.application.content.port.TopicRepository;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
+import com.yippilo.studio.application.video.VideoProjectService;
 import com.yippilo.studio.boot.support.AbstractIntegrationTest;
 import com.yippilo.studio.domain.automation.AutomationApprovalMode;
 import com.yippilo.studio.domain.automation.AutomationConfig;
@@ -22,6 +25,10 @@ import com.yippilo.studio.domain.content.ContentSeries;
 import com.yippilo.studio.domain.content.SeriesBudget;
 import com.yippilo.studio.domain.content.SeriesMode;
 import com.yippilo.studio.domain.content.SeriesSchedule;
+import com.yippilo.studio.domain.content.Script;
+import com.yippilo.studio.domain.content.ScriptStatus;
+import com.yippilo.studio.domain.content.Topic;
+import com.yippilo.studio.domain.content.TopicStatus;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.Clock;
@@ -51,6 +58,9 @@ class AutomationSchedulerPersistenceIT extends AbstractIntegrationTest {
   @Autowired private AutomationRunRepository runRepository;
   @Autowired private AutomationDispatchQueue queue;
   @Autowired private TransactionRunner transactions;
+  @Autowired private ScriptRepository scriptRepository;
+  @Autowired private TopicRepository topicRepository;
+  @Autowired private VideoProjectService videoProjectService;
 
   @Test
   void oneTimeConfigurationsAreExcludedFromDueWorkAndCannotBeClaimed() {
@@ -122,6 +132,134 @@ class AutomationSchedulerPersistenceIT extends AbstractIntegrationTest {
     assertThat(runRepository.findById(runId)).isEmpty();
     assertThat(configRepository.findById(config.id()).orElseThrow().lastRunAt()).isNull();
     assertThat(queueState(runId)).isEmpty();
+  }
+
+  @Test
+  void projectAndRunCheckpointRollBackTogether() {
+    UUID userId = insertUser();
+    AutomationConfig config = insertConfig(userId, SeriesMode.ONE_TIME);
+    UUID runId = UUID.randomUUID();
+    UUID topicId = UUID.randomUUID();
+    UUID scriptId = UUID.randomUUID();
+    topicRepository.insertIgnoreDuplicates(
+        List.of(new Topic(topicId, userId, config.seriesId(), "Topic", "", 50, TopicStatus.SELECTED, SLOT)));
+    scriptRepository.insert(
+        new Script(scriptId, userId, config.seriesId(), topicId, "Video",
+            "[SCENE 1]\nA story begins.", 1, ScriptStatus.APPROVED, 3, 5, Map.of(), SLOT, SLOT));
+    AutomationRun run = runRepository.insertIfAbsent(run(runId, config)).orElseThrow();
+
+    assertThatThrownBy(() -> transactions.inTransaction(() -> {
+      VideoProjectService.ProjectDetail project = videoProjectService.createFromScript(
+          userId, userId, new VideoProjectService.CreateVideoCommand(scriptId, null));
+      runRepository.update(run.withProgress(AutomationStage.VIDEO_PROJECT, scriptId, project.project().id()));
+      throw new IllegalStateException("simulate checkpoint failure");
+    })).isInstanceOf(IllegalStateException.class);
+
+    assertThat(videoProjectService.list(userId, userId)).isEmpty();
+    assertThat(runRepository.findById(runId).orElseThrow().producedVideoId()).isNull();
+  }
+
+  @Test
+  void topicCheckpointKeepsTheFirstChoice() {
+    UUID userId = insertUser();
+    AutomationConfig config = insertConfig(userId, SeriesMode.ONE_TIME);
+    UUID runId = UUID.randomUUID();
+    UUID firstTopic = UUID.randomUUID();
+    runRepository.insertIfAbsent(run(runId, config)).orElseThrow();
+
+    assertThat(runRepository.findCheckpointTopic(runId)).isEmpty();
+    assertThat(runRepository.checkpointTopic(runId, firstTopic)).isEqualTo(firstTopic);
+    assertThat(runRepository.checkpointTopic(runId, UUID.randomUUID())).isEqualTo(firstTopic);
+    assertThat(runRepository.findCheckpointTopic(runId)).contains(firstTopic);
+  }
+
+  @Test
+  void concurrentTopicCheckpointsAgree() throws Exception {
+    UUID userId = insertUser();
+    AutomationConfig config = insertConfig(userId, SeriesMode.ONE_TIME);
+    UUID runId = UUID.randomUUID();
+    runRepository.insertIfAbsent(run(runId, config)).orElseThrow();
+    UUID firstTopic = UUID.randomUUID();
+    UUID secondTopic = UUID.randomUUID();
+    CountDownLatch start = new CountDownLatch(1);
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      var first = pool.submit(() -> { start.await(); return runRepository.checkpointTopic(runId, firstTopic); });
+      var second = pool.submit(() -> { start.await(); return runRepository.checkpointTopic(runId, secondTopic); });
+      start.countDown();
+      UUID stored = first.get();
+      assertThat(stored).isIn(firstTopic, secondTopic);
+      assertThat(second.get()).isEqualTo(stored);
+      assertThat(runRepository.findCheckpointTopic(runId)).contains(stored);
+    }
+  }
+
+  @Test
+  void admissionRetryIsOwnerScopedAndQueuedOnceAcrossConcurrentRequests() throws Exception {
+    UUID userId = insertUser();
+    AutomationConfig config = insertConfig(userId, SeriesMode.ONE_TIME);
+    UUID runId = UUID.randomUUID();
+    AutomationRun failed = run(runId, config).finish(
+        RunOutcome.FAILED, AutomationStage.TOPIC_GENERATION,
+        "AUTOMATION_BUDGET_EXHAUSTED: Daily budget is exhausted.", null, null, SLOT);
+    runRepository.insertIfAbsent(failed).orElseThrow();
+    queue.dispatch(runId);
+    jdbc.sql("UPDATE automation_dispatch_queue SET state = 'STARTED' WHERE run_id = ?")
+        .param(runId).update();
+    assertThat(runRepository.retryAdmissionFailure(runId, userId)).isEmpty();
+    queue.markFinished(runId);
+    assertThat(runRepository.retryAdmissionFailure(runId, UUID.randomUUID())).isEmpty();
+
+    CountDownLatch start = new CountDownLatch(1);
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      var first = pool.submit(() -> { start.await(); return runRepository.retryAdmissionFailure(runId, userId); });
+      var second = pool.submit(() -> { start.await(); return runRepository.retryAdmissionFailure(runId, userId); });
+      start.countDown();
+      assertThat(List.of(first.get(), second.get()).stream().filter(Optional::isPresent).count()).isEqualTo(1);
+    }
+    assertThat(queueState(runId)).contains("PENDING");
+    assertThat(runRepository.findById(runId).orElseThrow().outcome()).isEqualTo(RunOutcome.RUNNING);
+    assertThat(jdbc.sql("SELECT COUNT(*) FROM automation_retry_history WHERE run_id = ?")
+        .param(runId).query(Integer.class).single()).isEqualTo(1);
+  }
+
+  @Test
+  void retryRefusesARecordedTopicOrUncertainFailure() {
+    UUID userId = insertUser();
+    AutomationConfig config = insertConfig(userId, SeriesMode.ONE_TIME);
+    UUID runId = UUID.randomUUID();
+    AutomationRun failed = run(runId, config).finish(
+        RunOutcome.FAILED, AutomationStage.TOPIC_GENERATION,
+        "AUTOMATION_BUDGET_EXHAUSTED: Daily budget is exhausted.", null, null, SLOT);
+    runRepository.insertIfAbsent(failed).orElseThrow();
+    runRepository.checkpointTopic(runId, UUID.randomUUID());
+    queue.dispatch(runId);
+    jdbc.sql("UPDATE automation_dispatch_queue SET state = 'STARTED' WHERE run_id = ?")
+        .param(runId).update();
+    queue.markFinished(runId);
+    assertThat(runRepository.retryAdmissionFailure(runId, userId)).isEmpty();
+    assertThat(queueState(runId)).contains("FINISHED");
+  }
+
+  @Test
+  void admissionRetryRejectsExistingRunScopedProviderJobs() {
+    UUID userId = insertUser();
+    AutomationConfig config = insertConfig(userId, SeriesMode.ONE_TIME);
+    UUID runId = UUID.randomUUID();
+    AutomationRun failed = run(runId, config).finish(
+        RunOutcome.FAILED, AutomationStage.TOPIC_GENERATION,
+        "AUTOMATION_BUDGET_EXHAUSTED: Daily budget is exhausted.", null, null, SLOT);
+    runRepository.insertIfAbsent(failed).orElseThrow();
+    queue.dispatch(runId);
+    jdbc.sql("UPDATE automation_dispatch_queue SET state = 'FINISHED' WHERE run_id = ?")
+        .param(runId).update();
+    jdbc.sql("INSERT INTO background_jobs (id, user_id, job_type, queue, status, progress,"
+            + " idempotency_key, attempts, created_at, updated_at)"
+            + " VALUES (?, ?, 'TOPIC_GENERATION', 'topic', 'FAILED', 0, ?, 1, now(), now())")
+        .params(UUID.randomUUID(), userId, "TOPIC_GENERATION:" + userId + ":auto:" + runId + ":topic")
+        .update();
+
+    assertThat(runRepository.retryAdmissionFailure(runId, userId)).isEmpty();
+    assertThat(queueState(runId)).contains("FINISHED");
   }
 
   @Test

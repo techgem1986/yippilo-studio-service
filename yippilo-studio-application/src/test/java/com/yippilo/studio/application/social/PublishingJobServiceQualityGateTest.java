@@ -3,6 +3,7 @@ package com.yippilo.studio.application.social;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -13,6 +14,7 @@ import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.social.port.EngagementRepository;
+import com.yippilo.studio.application.social.port.MediaDeliveryPort;
 import com.yippilo.studio.application.social.port.PublishingAttemptRepository;
 import com.yippilo.studio.application.social.port.PublishingJobRepository;
 import com.yippilo.studio.application.social.port.SocialAccountRepository;
@@ -26,6 +28,7 @@ import com.yippilo.studio.domain.content.AspectRatio;
 import com.yippilo.studio.domain.social.ApprovalStatus;
 import com.yippilo.studio.domain.social.AuthorizationStatus;
 import com.yippilo.studio.domain.social.PublishingJob;
+import com.yippilo.studio.domain.social.PublishingAttempt;
 import com.yippilo.studio.domain.social.PublishingStatus;
 import com.yippilo.studio.domain.social.SocialAccount;
 import com.yippilo.studio.domain.social.SocialPlatform;
@@ -212,7 +215,156 @@ class PublishingJobServiceQualityGateTest {
         NOW.minusSeconds(300));
   }
 
+  private static PublishingJob failedJob() {
+    return job().failed("Upload failed", NOW);
+  }
+
+  @Test
+  void marksTheUploadBoundaryBeforeCallingTheProvider() {
+    SocialPublishingProvider provider = mock(SocialPublishingProvider.class);
+    when(provider.platform()).thenReturn(SocialPlatform.YOUTUBE);
+    when(provider.beginUpload(any(), any())).thenThrow(new RuntimeException("connection lost"));
+    PublishingJob inFlight = job().withStatus(PublishingStatus.PUBLISHING, NOW);
+    when(jobRepository.findByIdForUpdate(JOB_ID))
+        .thenReturn(Optional.of(job()), Optional.of(inFlight), Optional.of(inFlight));
+    when(accountService.ensureUsable(any())).thenReturn(account());
+    when(accountService.accessToken(any())).thenReturn("token");
+    when(mediaDeliveryService.deliverReachable(any(), any(), any(), any()))
+        .thenReturn(new MediaDeliveryPort.DeliveredMedia("https://example.invalid/video", "TEST",
+            NOW.plusSeconds(60), null, "object"));
+
+    PublishingJobService.PublishOutcome result =
+        service(RenderQualityGate.reportOnly(), List.of(provider)).publishJob(JOB_ID);
+
+    assertThat(result.job().status()).isEqualTo(PublishingStatus.FAILED);
+    org.mockito.InOrder order = org.mockito.Mockito.inOrder(jobRepository, provider);
+    order.verify(jobRepository).updateUploadOutcome(JOB_ID, "UPLOAD_STARTED");
+    order.verify(provider).beginUpload(any(), any());
+  }
+
+  @Test
+  void doesNotStartALegacyScheduledJobWithUnreconciledAttempts() {
+    when(attemptRepository.listByJob(JOB_ID)).thenReturn(List.of(
+        new PublishingAttempt(UUID.randomUUID(), JOB_ID, 1, "FAILED", null, "Unknown", NOW, NOW)));
+
+    service(RenderQualityGate.reportOnly()).publishJob(JOB_ID);
+
+    org.mockito.ArgumentCaptor<PublishingJob> updated = org.mockito.ArgumentCaptor.forClass(PublishingJob.class);
+    verify(jobRepository).update(updated.capture());
+    assertThat(updated.getValue().status()).isEqualTo(PublishingStatus.FAILED);
+    assertThat(updated.getValue().lastError()).contains("PUBLISHING_OUTCOME_UNCERTAIN");
+    verify(jobRepository, never()).updateUploadOutcome(any(), any());
+  }
+
+  @Test
+  void doesNotStartAScheduledJobWithAnUncertainUpload() {
+    when(jobRepository.uploadOutcome(JOB_ID)).thenReturn(Optional.of("UPLOAD_STARTED"));
+
+    service(RenderQualityGate.reportOnly()).publishJob(JOB_ID);
+
+    verify(jobRepository).update(argThat(updated -> updated.status() == PublishingStatus.FAILED));
+    verify(jobRepository, never()).updateUploadOutcome(JOB_ID, "PRE_UPLOAD");
+    verify(attemptRepository, never()).insert(any());
+  }
+
+  @Test
+  void blocksRetryWhenUploadOutcomeIsUnknown() {
+    PublishingJob failed = failedJob();
+    when(jobRepository.findById(JOB_ID)).thenReturn(Optional.of(failed));
+    when(jobRepository.findByIdForUpdate(JOB_ID)).thenReturn(Optional.of(failed));
+    when(accountService.ensureUsable(any())).thenReturn(account());
+    when(jobRepository.uploadOutcome(JOB_ID)).thenReturn(Optional.of("UPLOAD_STARTED"));
+    PublishingJobService service = service(RenderQualityGate.reportOnly());
+
+    assertThatThrownBy(() -> service.retry(USER_ID, USER_ID, JOB_ID))
+        .isInstanceOfSatisfying(
+            ApplicationException.class,
+            error -> assertThat(error.code()).isEqualTo("PUBLISHING_OUTCOME_UNCERTAIN"));
+    verify(jobRepository, never()).update(any());
+  }
+
+  @Test
+  void retriesOnlyAFailureKnownToPrecedeUpload() {
+    PublishingJob failed = failedJob();
+    when(jobRepository.findById(JOB_ID)).thenReturn(Optional.of(failed));
+    when(jobRepository.findByIdForUpdate(JOB_ID)).thenReturn(Optional.of(failed));
+    when(accountService.ensureUsable(any())).thenReturn(account());
+    when(jobRepository.uploadOutcome(JOB_ID)).thenReturn(Optional.of("PRE_UPLOAD"));
+    PublishingJob retried = service(RenderQualityGate.reportOnly()).retry(USER_ID, USER_ID, JOB_ID);
+
+    assertThat(retried.status()).isEqualTo(PublishingStatus.SCHEDULED);
+    assertThat(retried.retryCount()).isEqualTo(1);
+    verify(jobRepository).update(retried);
+  }
+
+  @Test
+  void legacyFailureWithoutCheckpointIsNotRetried() {
+    PublishingJob failed = failedJob();
+    when(jobRepository.findById(JOB_ID)).thenReturn(Optional.of(failed));
+    when(jobRepository.findByIdForUpdate(JOB_ID)).thenReturn(Optional.of(failed));
+    when(accountService.ensureUsable(any())).thenReturn(account());
+    when(jobRepository.uploadOutcome(JOB_ID)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service(RenderQualityGate.reportOnly()).retry(USER_ID, USER_ID, JOB_ID))
+        .isInstanceOfSatisfying(
+            ApplicationException.class,
+            error -> assertThat(error.code()).isEqualTo("PUBLISHING_OUTCOME_UNCERTAIN"));
+    verify(jobRepository, never()).update(any());
+  }
+
+  @Test
+  void reconcilesKnownPublishedPostWithoutRetrying() {
+    when(jobRepository.findByIdForUpdate(JOB_ID)).thenReturn(Optional.of(failedJob()));
+    PublishingJobService service = service(RenderQualityGate.reportOnly());
+
+    PublishingJob resolved = service.reconcileUpload(USER_ID, USER_ID, JOB_ID, true, "post-123", "Checked channel");
+
+    assertThat(resolved.status()).isEqualTo(PublishingStatus.PUBLISHED);
+    assertThat(resolved.externalPostId()).isEqualTo("post-123");
+    verify(jobRepository).update(resolved);
+    verify(jobRepository, never()).updateUploadOutcome(any(), any());
+  }
+
+  @Test
+  void reconciliationDoesNotReplaceAnExistingPostId() {
+    PublishingJob failedWithPost = job().published("existing-post", NOW).failed("error", NOW);
+    when(jobRepository.findByIdForUpdate(JOB_ID)).thenReturn(Optional.of(failedWithPost));
+
+    assertThatThrownBy(() ->
+            service(RenderQualityGate.reportOnly())
+                .reconcileUpload(USER_ID, USER_ID, JOB_ID, true, "different-post", "Checked"))
+        .isInstanceOf(ApplicationException.class);
+    verify(jobRepository, never()).update(any());
+  }
+
+  @Test
+  void recordingNotPublishedDoesNotStartAnotherUpload() {
+    when(jobRepository.findByIdForUpdate(JOB_ID)).thenReturn(Optional.of(failedJob()));
+    PublishingJobService service = service(RenderQualityGate.reportOnly());
+
+    PublishingJob resolved = service.reconcileUpload(USER_ID, USER_ID, JOB_ID, false, null, "Checked channel");
+
+    assertThat(resolved.status()).isEqualTo(PublishingStatus.FAILED);
+    verify(jobRepository).updateUploadOutcome(JOB_ID, "NOT_PUBLISHED");
+    verify(jobRepository, never()).update(any());
+  }
+
+  @Test
+  void refusesReconciliationOfAnActiveUpload() {
+    when(jobRepository.findByIdForUpdate(JOB_ID))
+        .thenReturn(Optional.of(job().withStatus(PublishingStatus.PUBLISHING, NOW)));
+    PublishingJobService service = service(RenderQualityGate.reportOnly());
+
+    assertThatThrownBy(() -> service.reconcileUpload(USER_ID, USER_ID, JOB_ID, false, null, "Checked"))
+        .isInstanceOf(ApplicationException.class);
+    verify(jobRepository, never()).updateUploadOutcome(any(), any());
+  }
+
   private PublishingJobService service(RenderQualityGate gate) {
+    return service(gate, List.of());
+  }
+
+  private PublishingJobService service(RenderQualityGate gate, List<SocialPublishingProvider> providers) {
     TransactionRunner transactions =
         new TransactionRunner() {
           @Override
@@ -231,7 +383,7 @@ class PublishingJobServiceQualityGateTest {
         mediaDeliveryService,
         gate,
         qualityOverrides,
-        List.<SocialPublishingProvider>of(),
+        providers,
         auditPort,
         transactions,
         idGenerator,

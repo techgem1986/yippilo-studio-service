@@ -3,8 +3,8 @@ package com.yippilo.studio.application.provider.port;
 import com.yippilo.studio.domain.provider.SpendReservation;
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.util.Optional;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface SpendReservationRepository {
@@ -14,6 +14,8 @@ public interface SpendReservationRepository {
   Optional<SpendReservation> findByIdForUpdate(UUID id);
 
   List<SpendReservation> listUncertainByUser(UUID userId);
+
+  List<SpendReservation> listUncertain();
 
   void insert(SpendReservation reservation);
 

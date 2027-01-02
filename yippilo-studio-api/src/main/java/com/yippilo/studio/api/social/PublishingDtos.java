@@ -104,4 +104,6 @@ public final class PublishingDtos {
   public record RescheduleRequest(@NotNull Instant scheduledAt) {}
 
   public record ReasonRequest(@Size(max = 500) String reason) {}
+
+  public record ReconcileUploadRequest(@NotNull Boolean published, String externalPostId, String reason) {}
 }

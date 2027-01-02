@@ -59,7 +59,8 @@ public class BillingConfiguration {
       @Value("${yippilo.security.encryption-key-version:k1}") String encryptionKeyVersion,
       @Value("${yippilo.rendering.max-concurrent:2}") int renderWorkerConcurrency,
       @Value("${yippilo.api.public-mode:http}") String apiMode,
-      @Value("${yippilo.billing.ai-billing-mode:HYBRID}") String defaultAiBillingMode) {
+      @Value("${yippilo.billing.ai-billing-mode:HYBRID}") String defaultAiBillingMode,
+      @Value("${yippilo.quality.gate-mode:BLOCK}") String defaultQualityGateMode) {
     return new SystemSettingsService(
         settingsRepository,
         adminGuard,
@@ -67,7 +68,8 @@ public class BillingConfiguration {
         renderWorkerConcurrency,
         storageProperties.getBucket(),
         apiMode,
-        defaultAiBillingMode);
+        defaultAiBillingMode,
+        !"REPORT_ONLY".equalsIgnoreCase(defaultQualityGateMode));
   }
 
   @Bean

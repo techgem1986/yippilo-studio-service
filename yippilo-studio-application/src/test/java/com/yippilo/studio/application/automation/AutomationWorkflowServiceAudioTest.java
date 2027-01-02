@@ -18,6 +18,7 @@ import com.yippilo.studio.application.media.MediaGenerationService;
 import com.yippilo.studio.application.notification.NotificationService;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.port.AuditPort;
+import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.video.VideoProjectService;
@@ -115,6 +116,12 @@ class AutomationWorkflowServiceAudioTest {
             mock(JobService.class),
             mock(NotificationService.class),
             mock(AuditPort.class),
+            new TransactionRunner() {
+              @Override
+              public <T> T inTransaction(java.util.function.Supplier<T> work) {
+                return work.get();
+              }
+            },
             Clock.fixed(NOW, ZoneOffset.UTC),
             new AutomationWorkflowService.Settings(5000, 50));
 
@@ -160,6 +167,7 @@ class AutomationWorkflowServiceAudioTest {
 
     when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
     when(runRepository.update(any())).thenAnswer(invocation -> invocation.getArgument(0));
+    when(runRepository.checkpointTopic(any(), any())).thenAnswer(invocation -> invocation.getArgument(1));
     when(configRepository.findById(CONFIG_ID)).thenReturn(Optional.of(config));
     when(admissionService.check(config)).thenReturn(AutomationAdmissionService.Decision.permit());
     when(topicService.generate(eq(ACTOR_ID), eq(USER_ID), eq(SERIES_ID), eq(1), any(), any()))

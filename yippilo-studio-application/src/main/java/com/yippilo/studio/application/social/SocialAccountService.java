@@ -85,7 +85,20 @@ public final class SocialAccountService {
   public List<SocialAccount> list(UUID actorUserId, UUID userId) {
     SocialAccess.requireOwner(userId, actorUserId);
     reconcileExpiry(userId);
-    return accountRepository.listByUser(userId);
+    return accountRepository.listByUser(userId).stream()
+        .map(account -> {
+          if (account.platform() == SocialPlatform.YOUTUBE
+              && account.authorizationStatus() == AuthorizationStatus.EXPIRED
+              && account.encryptedRefreshToken() != null) {
+            try {
+              return refreshToken(account);
+            } catch (OAuthProviderException exception) {
+              return accountRepository.findById(account.id()).orElse(account);
+            }
+          }
+          return account;
+        })
+        .toList();
   }
 
   /**
@@ -179,12 +192,18 @@ public final class SocialAccountService {
         tokenCipher.encrypt(oauthState.userId(), accountId, tokens.accessToken());
     // Refresh tokens are persisted for YouTube (Google offline access) only: Google renews expired
     // access tokens with them, while Meta long-lived tokens are re-acquired by reconnecting.
+    String retainedRefreshToken =
+        keepsRefreshToken(platform)
+                && (tokens.refreshToken() == null || tokens.refreshToken().isBlank())
+                && existing != null
+            ? decryptQuietly(existing, existing.encryptedRefreshToken(), existing.tokenKeyVersion())
+            : tokens.refreshToken();
     SocialTokenCipher.EncryptedSecret refresh =
         !keepsRefreshToken(platform)
-                || tokens.refreshToken() == null
-                || tokens.refreshToken().isBlank()
+                || retainedRefreshToken == null
+                || retainedRefreshToken.isBlank()
             ? null
-            : tokenCipher.encrypt(oauthState.userId(), accountId, tokens.refreshToken());
+            : tokenCipher.encrypt(oauthState.userId(), accountId, retainedRefreshToken);
     List<String> scopes =
         tokens.scopes() != null && !tokens.scopes().isEmpty()
             ? tokens.scopes()
@@ -339,10 +358,12 @@ public final class SocialAccountService {
     SocialTokenCipher.EncryptedSecret access =
         tokenCipher.encrypt(account.tokenScopeId(), account.id(), tokens.accessToken());
     SocialTokenCipher.EncryptedSecret refresh =
-        tokens.refreshToken() == null || tokens.refreshToken().isBlank()
-            ? new SocialTokenCipher.EncryptedSecret(
-                account.encryptedRefreshToken(), account.tokenKeyVersion())
-            : tokenCipher.encrypt(account.tokenScopeId(), account.id(), tokens.refreshToken());
+        tokenCipher.encrypt(
+            account.tokenScopeId(),
+            account.id(),
+            tokens.refreshToken() == null || tokens.refreshToken().isBlank()
+                ? refreshToken
+                : tokens.refreshToken());
     List<String> scopes =
         tokens.scopes() != null && !tokens.scopes().isEmpty() ? tokens.scopes() : account.scopes();
     SocialAccount updated;
@@ -386,7 +407,8 @@ public final class SocialAccountService {
     if (account.isConnected(now)) {
       return account;
     }
-    if (account.authorizationStatus() == AuthorizationStatus.EXPIRED
+    if (account.authorizationStatus() == AuthorizationStatus.CONNECTED
+        || account.authorizationStatus() == AuthorizationStatus.EXPIRED
         || account.authorizationStatus() == AuthorizationStatus.PENDING
         || account.authorizationStatus() == AuthorizationStatus.REVOKED) {
       if (account.encryptedRefreshToken() != null) {

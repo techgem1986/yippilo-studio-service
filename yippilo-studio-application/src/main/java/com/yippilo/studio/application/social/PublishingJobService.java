@@ -359,9 +359,8 @@ public final class PublishingJobService {
   }
 
   /**
-   * Retries an eligible failure (FR-SOC-015): reconciles remote state first when the job carries an
-   * external post id, so a completed remote post is never re-uploaded; otherwise re-arms the job as
-   * SCHEDULED for the next publish run. Transient attempts increment retryCount.
+   * Retries only when the previous attempt is known not to have uploaded. Ambiguous outcomes
+   * require an owner to check the remote account and record the result first.
    */
   public PublishingJob retry(UUID actorUserId, UUID userId, UUID jobId) {
     SocialAccess.requireOwner(userId, actorUserId);
@@ -370,39 +369,37 @@ public final class PublishingJobService {
       throw ApplicationException.conflict(
           "PUBLISHING_JOB_NOT_RETRYABLE", "Only a failed publishing job can be retried.");
     }
-    SocialAccount account =
-        SocialAccess.requireAccount(accountRepository, userId, job.socialAccountId());
-    SocialAccount usable = accountService.ensureUsable(account);
     if (job.externalPostId() != null && !job.externalPostId().isBlank()) {
-      // The remote post already exists: mark published instead of re-sending the upload.
       return transition(
           userId,
           actorUserId,
           jobId,
           "PUBLISHING_JOB_RECONCILED",
-          current -> current.published(job.externalPostId(), clock.instant()));
+          current -> {
+            requireFailed(current);
+            if (current.externalPostId() == null) {
+              throw ApplicationException.conflict("PUBLISHING_OUTCOME_UNCERTAIN", "The post ID is no longer available.");
+            }
+            return current.published(current.externalPostId(), clock.instant());
+          });
     }
+    SocialAccount account =
+        SocialAccess.requireAccount(accountRepository, userId, job.socialAccountId());
+    accountService.ensureUsable(account);
     ensurePublishable(requireProject(userId, job.videoProjectId()));
-    SocialPublishingProvider provider = providerFor(usable.platform());
-    Optional<UploadSession> session = findOpenSession(job);
-    if (session.isPresent()) {
-      Optional<SocialPublishingProvider.RemoteUploadStatus> remote =
-          checkRemote(provider, usable, session.get(), null);
-      if (remote.isPresent() && "COMPLETED".equalsIgnoreCase(remote.get().state())) {
-        return transition(
-            userId,
-            actorUserId,
-            jobId,
-            "PUBLISHING_JOB_RECONCILED",
-            current -> current.published(remote.get().externalPostId(), clock.instant()));
-      }
-    }
     return transition(
         userId,
         actorUserId,
         jobId,
         "PUBLISHING_JOB_RETRIED",
         current -> {
+          requireFailed(current);
+          String outcome = jobRepository.uploadOutcome(jobId).orElse("");
+          if (!outcome.equals("PRE_UPLOAD") && !outcome.equals("NOT_PUBLISHED")) {
+            throw ApplicationException.conflict(
+                "PUBLISHING_OUTCOME_UNCERTAIN",
+                "Check the social account and reconcile the upload outcome before retrying.");
+          }
           Instant now = clock.instant();
           PublishingJob reset =
               new PublishingJob(
@@ -427,6 +424,51 @@ public final class PublishingJobService {
                   now);
           return reset;
         });
+  }
+
+  /** Records an owner-verified remote result without automatically uploading again. */
+  public PublishingJob reconcileUpload(
+      UUID actorUserId, UUID userId, UUID jobId, boolean published, String externalPostId, String reason) {
+    SocialAccess.requireOwner(userId, actorUserId);
+    if (reason == null || reason.isBlank() || reason.trim().length() > 500) {
+      throw ApplicationException.validation("INVALID_RECONCILIATION_REASON", "A reason of at most 500 characters is required.");
+    }
+    if (published && (externalPostId == null || externalPostId.isBlank() || externalPostId.trim().length() > 200)) {
+      throw ApplicationException.validation("INVALID_EXTERNAL_POST_ID", "A published post ID of at most 200 characters is required.");
+    }
+    return transactions.inTransaction(() -> {
+      PublishingJob current =
+          jobRepository.findByIdForUpdate(jobId)
+              .filter(job -> job.userId().equals(userId))
+              .orElseThrow(() -> ApplicationException.notFound("PUBLISHING_JOB_NOT_FOUND", "Publishing job not found."));
+      requireFailed(current);
+      if (published) {
+        if (current.externalPostId() != null
+            && !current.externalPostId().isBlank()
+            && !current.externalPostId().equals(externalPostId.trim())) {
+          throw ApplicationException.conflict(
+              "PUBLISHING_ALREADY_HAS_POST", "A different post ID is already recorded.");
+        }
+        current = current.published(externalPostId.trim(), clock.instant());
+        jobRepository.update(current);
+      } else {
+        if (current.externalPostId() != null) {
+          throw ApplicationException.conflict("PUBLISHING_ALREADY_HAS_POST", "A post ID is already recorded.");
+        }
+        jobRepository.updateUploadOutcome(jobId, "NOT_PUBLISHED");
+      }
+      auditPort.record(new AuditEntry(userId, actorUserId, "PUBLISHING_OUTCOME_CONFIRMED",
+          "publishing_job", jobId.toString(),
+          Map.of("published", published, "reason", reason.trim(),
+              "externalPostId", published ? externalPostId.trim() : "")));
+      return current;
+    });
+  }
+
+  private static void requireFailed(PublishingJob job) {
+    if (job.status() != PublishingStatus.FAILED) {
+      throw ApplicationException.conflict("PUBLISHING_JOB_NOT_RETRYABLE", "Only a failed publishing job can be retried or reconciled.");
+    }
   }
 
   /**
@@ -514,6 +556,13 @@ public final class PublishingJobService {
       SocialAccountCredentials credentials =
           new SocialAccountCredentials(
               token, accountService.refreshTokenValue(usable), usable.externalAccountId());
+      transactions.inTransaction(() -> {
+        PublishingJob current = jobRepository.findByIdForUpdate(jobId).orElseThrow();
+        if (current.status() != PublishingStatus.PUBLISHING) {
+          throw ApplicationException.conflict("PUBLISHING_JOB_NOT_ACTIVE", "The publishing job is no longer active.");
+        }
+        jobRepository.updateUploadOutcome(jobId, "UPLOAD_STARTED");
+      });
       UploadSession session = provider.beginUpload(credentials, metadata);
       PublishResult result = provider.upload(credentials, session, metadata, mediaUrl);
       PublishingJob published =
@@ -561,8 +610,17 @@ public final class PublishingJobService {
       if (locked.scheduledAt().isAfter(now)) {
         return null;
       }
+      String outcome = jobRepository.uploadOutcome(jobId).orElse("");
+      if ("UPLOAD_STARTED".equals(outcome)
+          || (outcome.isEmpty() && !attemptRepository.listByJob(jobId).isEmpty())
+          || (locked.externalPostId() != null && !locked.externalPostId().isBlank())) {
+        jobRepository.update(locked.failed(
+            "PUBLISHING_OUTCOME_UNCERTAIN: Check the social account before retrying.", now));
+        return null;
+      }
       PublishingJob publishing = locked.withStatus(PublishingStatus.PUBLISHING, now);
       jobRepository.update(publishing);
+      jobRepository.updateUploadOutcome(jobId, "PRE_UPLOAD");
       return publishing;
     });
   }
@@ -697,25 +755,4 @@ public final class PublishingJobService {
     return render;
   }
 
-  /**
-   * An unfinished upload session recorded in the attempt history (for safe retry reconciliation).
-   */
-  private Optional<UploadSession> findOpenSession(PublishingJob job) {
-    return Optional.empty();
-  }
-
-  private Optional<SocialPublishingProvider.RemoteUploadStatus> checkRemote(
-      SocialPublishingProvider provider,
-      SocialAccount account,
-      UploadSession session,
-      String externalPostId) {
-    try {
-      return provider.checkUpload(
-          new SocialAccountCredentials(
-              accountService.accessToken(account), null, account.externalAccountId()),
-          session);
-    } catch (RuntimeException exception) {
-      return Optional.empty();
-    }
-  }
 }

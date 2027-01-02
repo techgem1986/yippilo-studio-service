@@ -6,6 +6,7 @@ import static com.yippilo.studio.api.social.PublishingDtos.PublishingJobDetailRe
 import static com.yippilo.studio.api.social.PublishingDtos.PublishingJobPageResponse;
 import static com.yippilo.studio.api.social.PublishingDtos.PublishingJobResponse;
 import static com.yippilo.studio.api.social.PublishingDtos.RescheduleRequest;
+import static com.yippilo.studio.api.social.PublishingDtos.ReconcileUploadRequest;
 
 import com.yippilo.studio.api.web.UserContextResolver;
 import com.yippilo.studio.api.web.UserContextResolver.UserContext;
@@ -134,6 +135,18 @@ public class PublishingController {
       @PathVariable UUID id, Authentication authentication, HttpServletRequest request) {
     UserContext context = contextResolver.resolve(authentication, request);
     return PublishingJobResponse.from(jobService.retry(context.userId(), context.userId(), id));
+  }
+
+  @PostMapping("/{id}/reconcile")
+  @Operation(summary = "Record an owner-verified publishing outcome")
+  public PublishingJobResponse reconcile(
+      @PathVariable UUID id,
+      @Valid @RequestBody ReconcileUploadRequest body,
+      Authentication authentication,
+      HttpServletRequest request) {
+    UserContext context = contextResolver.resolve(authentication, request);
+    return PublishingJobResponse.from(jobService.reconcileUpload(
+        context.userId(), context.userId(), id, body.published(), body.externalPostId(), body.reason()));
   }
 
   /**

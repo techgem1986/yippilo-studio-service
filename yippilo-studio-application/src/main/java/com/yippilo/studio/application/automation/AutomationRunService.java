@@ -49,6 +49,16 @@ public final class AutomationRunService {
             ApplicationException.notFound("AUTOMATION_RUN_NOT_FOUND", "Automation run not found."));
   }
 
+  /** Requeues an admission failure that occurred before any provider or publishing call. */
+  public AutomationRun retry(UUID actorUserId, UUID userId, UUID runId) {
+    OwnerGuard.requireOwner(userId, actorUserId);
+    get(actorUserId, userId, runId);
+    return runRepository.retryAdmissionFailure(runId, userId)
+        .orElseThrow(() -> ApplicationException.conflict(
+            "AUTOMATION_RETRY_UNAVAILABLE",
+            "This run cannot be safely resumed automatically, or its previous worker has not finished."));
+  }
+
   /**
    * Triggers one run now for a configuration whose automation is enabled and not paused. The same
    * approval, budget and authorization boundaries apply as for a scheduled run. The run executes in

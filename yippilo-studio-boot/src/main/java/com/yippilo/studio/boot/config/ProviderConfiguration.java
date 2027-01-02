@@ -180,7 +180,8 @@ public class ProviderConfiguration {
       IdGenerator idGenerator,
       Clock clock,
       TransactionRunner transactions,
-      AuditPort auditPort) {
+      AuditPort auditPort,
+      AdminGuard adminGuard) {
     return new ProviderAdmissionService(
         credentialRepository,
         spendRepository,
@@ -192,7 +193,8 @@ public class ProviderConfiguration {
         idGenerator,
         clock,
         transactions,
-        auditPort);
+        auditPort,
+        adminGuard);
   }
 
   @Bean

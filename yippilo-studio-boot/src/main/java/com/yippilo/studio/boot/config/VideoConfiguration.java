@@ -52,6 +52,7 @@ public class VideoConfiguration {
    */
   @Bean
   public RenderQualityGate renderQualityGate(
+      com.yippilo.studio.application.settings.SystemSettingsService settings,
       @Value("${yippilo.quality.gate-mode:BLOCK}") String mode) {
     RenderQualityGate.Mode parsed;
     try {
@@ -62,7 +63,10 @@ public class VideoConfiguration {
       throw new IllegalArgumentException("Invalid yippilo.quality.gate-mode: " + mode, exception);
     }
     log.info("Publication quality gate mode: {}", parsed);
-    return new RenderQualityGate(parsed);
+    return new RenderQualityGate(() ->
+        settings.qualityGateEnabled()
+            ? RenderQualityGate.Mode.BLOCK
+            : RenderQualityGate.Mode.REPORT_ONLY);
   }
 
   @Bean
@@ -186,13 +190,10 @@ public class VideoConfiguration {
     return new SceneTextQaService(providerInvocationService);
   }
 
-  /**
-   * Reconciles unfinished render attempts whose jobs are already terminal at startup.
-   */
+  /** Reconciles unfinished render attempts whose jobs are already terminal at startup. */
   @Bean
   @Order(20)
-  public ApplicationRunner renderReconciliationRunner(
-      VideoRenderService videoRenderService) {
+  public ApplicationRunner renderReconciliationRunner(VideoRenderService videoRenderService) {
     return args -> {
       int reconciled = videoRenderService.reconcileUnfinishedRenders();
       if (reconciled > 0) {

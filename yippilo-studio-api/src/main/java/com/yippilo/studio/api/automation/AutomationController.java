@@ -144,6 +144,14 @@ public class AutomationController {
     return AutomationRunResponse.from(runService.get(context.userId(), context.userId(), runId));
   }
 
+  @PostMapping("/runs/{runId}/retry")
+  @Operation(summary = "Retry a run rejected before workflow side effects")
+  public AutomationRunResponse retryRun(
+      @PathVariable UUID runId, Authentication authentication, HttpServletRequest request) {
+    UserContext context = contextResolver.resolve(authentication, request);
+    return AutomationRunResponse.from(runService.retry(context.userId(), context.userId(), runId));
+  }
+
   @GetMapping("/runs")
   @Operation(summary = "Automation run history")
   public List<AutomationRunResponse> runs(

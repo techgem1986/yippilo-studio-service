@@ -859,7 +859,24 @@ paths:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     post:
       tags: [Publishing]
-      summary: Reconcile remote state then retry an eligible failure (FR-SOC-015)
+      summary: Retry when the previous upload is known not to have completed
+      responses: { '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJob' } } } }, '409': { $ref: '#/components/responses/Problem' } }
+  /api/v1/publishing/jobs/{id}/reconcile:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Publishing]
+      summary: Record an owner-verified publishing outcome without starting an upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [published, reason]
+              properties:
+                published: { type: boolean }
+                externalPostId: { type: string, maxLength: 200, description: Required when published is true }
+                reason: { type: string, minLength: 1, maxLength: 500 }
       responses: { '200': { description: Job, content: { application/json: { schema: { $ref: '#/components/schemas/PublishingJob' } } } }, '409': { $ref: '#/components/responses/Problem' } }
   /api/v1/automation/configurations:
     get:
@@ -922,6 +939,12 @@ paths:
       tags: [Automation]
       summary: Automation run status (live stage and outcome of one run)
       responses: { '200': { description: Run, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationRun' } } } }, '404': { $ref: '#/components/responses/Problem' } }
+  /api/v1/automation/runs/{runId}/retry:
+    parameters: [{ name: runId, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      tags: [Automation]
+      summary: Retry a run rejected before workflow side effects
+      responses: { '200': { description: Queued run, content: { application/json: { schema: { $ref: '#/components/schemas/AutomationRun' } } } }, '409': { $ref: '#/components/responses/Problem' } }
   /api/v1/jobs:
     get:
       tags: [Jobs]
@@ -997,7 +1020,7 @@ paths:
   /api/v1/billing/uncertain-reservations:
     get:
       tags: [Billing]
-      summary: Owner's provider calls requiring charge review
+      summary: Provider calls requiring charge review across all users (ADMIN)
       responses:
         '200':
           description: Reservations whose provider outcome is uncertain
@@ -1007,9 +1030,10 @@ paths:
                 type: array
                 items:
                   type: object
-                  required: [id, providerId, credentialId, task, reservedAmount, currency, createdAt]
+                  required: [id, userId, providerId, credentialId, task, reservedAmount, currency, createdAt]
                   properties:
                     id: { type: string, format: uuid }
+                    userId: { type: string, format: uuid }
                     providerId: { type: string, format: uuid }
                     credentialId: { type: string, format: uuid }
                     seriesId: { type: string, format: uuid, nullable: true }
@@ -1020,7 +1044,7 @@ paths:
   /api/v1/billing/uncertain-reservations/{id}/confirm-cost:
     post:
       tags: [Billing]
-      summary: Record an owner-confirmed provider charge after checking provider records
+      summary: Record an administrator-confirmed provider charge after checking provider records
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody:
         required: true
@@ -1133,6 +1157,21 @@ paths:
       tags: [Settings]
       summary: Update runtime settings (no secrets; ADMIN)
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+      responses:
+        '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+        '403': { $ref: '#/components/responses/Problem' }
+  /api/v1/admin/settings/quality-gate:
+    put:
+      tags: [Settings]
+      summary: Enable or disable quality gate enforcement (ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties: { enabled: { type: boolean } }
       responses:
         '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
         '403': { $ref: '#/components/responses/Problem' }
@@ -1734,7 +1773,7 @@ components:
       properties: { id: { type: string, format: uuid }, at: { type: string, format: date-time }, kind: { type: string }, message: { type: string } }
     SystemSettings:
       type: object
-      properties: { encryptionKeyVersion: { type: string }, renderWorkerConcurrency: { type: integer }, aiBillingMode: { type: string, enum: [HYBRID, BYOK_ONLY] }, videoRenderer: { type: string, enum: [FFMPEG] }, storageBucket: { type: string }, apiMode: { type: string, enum: [mock, http] } }
+      properties: { encryptionKeyVersion: { type: string }, renderWorkerConcurrency: { type: integer }, aiBillingMode: { type: string, enum: [HYBRID, BYOK_ONLY] }, qualityGateEnabled: { type: boolean }, videoRenderer: { type: string, enum: [FFMPEG] }, storageBucket: { type: string }, apiMode: { type: string, enum: [mock, http] } }
     ReasonRequest:
       type: object
       properties: { reason: { type: string, maxLength: 500 } }

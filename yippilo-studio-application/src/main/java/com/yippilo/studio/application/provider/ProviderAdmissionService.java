@@ -1,6 +1,7 @@
 package com.yippilo.studio.application.provider;
 
 import com.yippilo.studio.application.billing.BillingLedgerService;
+import com.yippilo.studio.application.identity.AdminGuard;
 import com.yippilo.studio.application.provider.port.BudgetRepository;
 import com.yippilo.studio.application.provider.port.CredentialRepository;
 import com.yippilo.studio.application.provider.port.ManagedBillingGateway;
@@ -84,6 +85,7 @@ public final class ProviderAdmissionService {
   private final Clock clock;
   private final TransactionRunner transactions;
   private final AuditPort auditPort;
+  private final AdminGuard adminGuard;
 
   public ProviderAdmissionService(
       CredentialRepository credentialRepository,
@@ -96,7 +98,8 @@ public final class ProviderAdmissionService {
       IdGenerator idGenerator,
       Clock clock,
       TransactionRunner transactions,
-      AuditPort auditPort) {
+      AuditPort auditPort,
+      AdminGuard adminGuard) {
     this.credentialRepository = credentialRepository;
     this.spendRepository = spendRepository;
     this.usageRepository = usageRepository;
@@ -108,6 +111,7 @@ public final class ProviderAdmissionService {
     this.clock = clock;
     this.transactions = transactions;
     this.auditPort = auditPort;
+    this.adminGuard = adminGuard;
   }
 
   public AdmissionResult admit(AdmissionRequest request) {
@@ -293,10 +297,34 @@ public final class ProviderAdmissionService {
     return spendRepository.listUncertainByUser(userId);
   }
 
+  public List<SpendReservation> adminUncertainReservations(UUID actorUserId) {
+    adminGuard.requireAdmin(actorUserId);
+    return spendRepository.listUncertain();
+  }
+
+  public void adminResolveUncertain(
+      UUID actorUserId, UUID reservationId, BigDecimal actualCost, String reason) {
+    adminGuard.requireAdmin(actorUserId);
+    transactions.inTransaction(() -> {
+      SpendReservation reservation =
+          spendRepository
+              .findByIdForUpdate(reservationId)
+              .orElseThrow(() ->
+                  ApplicationException.notFound(
+                      "RESERVATION_NOT_FOUND", "Spend reservation not found."));
+      resolveUncertainForUser(actorUserId, reservation.userId(), reservationId, actualCost, reason);
+    });
+  }
+
   /** Records an owner-attested provider charge after the provider's records have been checked. */
   public void resolveUncertain(
       UUID actorUserId, UUID userId, UUID reservationId, BigDecimal actualCost, String reason) {
     OwnerGuard.requireOwner(userId, actorUserId);
+    resolveUncertainForUser(actorUserId, userId, reservationId, actualCost, reason);
+  }
+
+  private void resolveUncertainForUser(
+      UUID actorUserId, UUID userId, UUID reservationId, BigDecimal actualCost, String reason) {
     if (actualCost == null
         || actualCost.signum() < 0
         || actualCost.compareTo(new BigDecimal("99999999.999999")) > 0

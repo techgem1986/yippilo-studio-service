@@ -22,6 +22,16 @@ import org.junit.jupiter.api.Test;
  */
 class RenderQualityGateTest {
 
+  @Test
+  void observesRuntimeModeChangesWithoutRecreatingTheGate() {
+    var mode = new java.util.concurrent.atomic.AtomicReference<>(RenderQualityGate.Mode.BLOCK);
+    var gate = new RenderQualityGate(mode::get);
+    assertThat(gate.check(renderWith(null)).allowed()).isFalse();
+    mode.set(RenderQualityGate.Mode.REPORT_ONLY);
+    assertThat(gate.check(renderWith(null)).allowed()).isTrue();
+    assertThat(gate.check(renderWith(null)).holding()).isTrue();
+  }
+
   private static final UUID RENDER_ID = new UUID(0, 9);
 
   private static Map<String, Object> passingReport(String renderId) {

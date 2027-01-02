@@ -17,6 +17,7 @@ import com.yippilo.studio.application.media.MediaGenerationService;
 import com.yippilo.studio.application.notification.NotificationService;
 import com.yippilo.studio.application.shared.ApplicationException;
 import com.yippilo.studio.application.shared.port.AuditPort;
+import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.social.PublishingJobService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.video.RenderQualityCheck;
@@ -166,6 +167,7 @@ class AutomationWorkflowServiceJourneyTest {
 
     when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
     when(runRepository.update(any())).thenAnswer(invocation -> invocation.getArgument(0));
+    when(runRepository.checkpointTopic(any(), any())).thenAnswer(invocation -> invocation.getArgument(1));
     when(configRepository.findById(CONFIG_ID)).thenReturn(Optional.of(config));
     when(admissionService.check(config)).thenReturn(AutomationAdmissionService.Decision.permit());
     when(seriesRepository.findById(SERIES_ID)).thenReturn(Optional.of(journeySeries()));
@@ -263,6 +265,12 @@ class AutomationWorkflowServiceJourneyTest {
         mock(NotificationService.class),
         gate,
         mock(AuditPort.class),
+        new TransactionRunner() {
+          @Override
+          public <T> T inTransaction(java.util.function.Supplier<T> work) {
+            return work.get();
+          }
+        },
         Clock.fixed(NOW, ZoneOffset.UTC),
         new AutomationWorkflowService.Settings(5000, 50));
   }
@@ -404,6 +412,34 @@ class AutomationWorkflowServiceJourneyTest {
     assertThat(finished.stage()).isEqualTo(AutomationStage.VIDEO_APPROVAL);
     assertThat(finished.note()).contains("RENDER_QUALITY_BLOCKED").contains("CAPTION_OVERLAP");
     verify(publishingJobService, Mockito.never()).create(any(), any(), any());
+  }
+
+  @Test
+  void usesCheckpointedTopicInsteadOfSelectingANewerIdea() {
+    when(runRepository.findCheckpointTopic(RUN_ID)).thenReturn(Optional.of(TOPIC_ID));
+
+    AutomationRun finished = service.executeRun(RUN_ID);
+
+    assertThat(finished.outcome()).isEqualTo(RunOutcome.SUCCEEDED);
+    verify(topicService, Mockito.never()).generate(any(), any(), any(), any(), any(), any());
+    verify(topicService, Mockito.never()).list(any(), any(), any());
+    verify(topicService).select(ACTOR_ID, USER_ID, TOPIC_ID);
+    verify(scriptService).generate(eq(ACTOR_ID), eq(USER_ID), eq(TOPIC_ID), any(), any());
+  }
+
+  @Test
+  void retainsCreatedProjectWhenApplyingCaptionSettingsFails() {
+    when(videoProjectService.updateSettings(eq(ACTOR_ID), eq(USER_ID), eq(PROJECT_ID), any()))
+        .thenThrow(
+            ApplicationException.serviceUnavailable("SETTINGS_FAILED", "Settings unavailable"));
+
+    AutomationRun failed = service.executeRun(RUN_ID);
+
+    assertThat(failed.outcome()).isEqualTo(RunOutcome.FAILED);
+    assertThat(failed.stage()).isEqualTo(AutomationStage.VIDEO_PROJECT);
+    assertThat(failed.producedScriptId()).isEqualTo(SCRIPT_ID);
+    assertThat(failed.producedVideoId()).isEqualTo(PROJECT_ID);
+    verify(mediaGenerationService, Mockito.never()).generateImage(any(), any(), any());
   }
 
   @Test

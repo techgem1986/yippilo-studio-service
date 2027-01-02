@@ -10,8 +10,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.util.Optional;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -49,9 +49,23 @@ public class JdbcSpendReservationRepository implements SpendReservationRepositor
 
   @Override
   public List<SpendReservation> listUncertainByUser(UUID userId) {
-    return jdbc.sql("SELECT " + COLUMNS + " FROM spend_reservations"
-            + " WHERE user_id = ? AND state = 'UNCERTAIN' ORDER BY created_at DESC LIMIT 100")
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM spend_reservations"
+                + " WHERE user_id = ? AND state = 'UNCERTAIN' ORDER BY created_at DESC LIMIT 100")
         .param(userId)
+        .query(this::map)
+        .list();
+  }
+
+  @Override
+  public List<SpendReservation> listUncertain() {
+    return jdbc.sql(
+            "SELECT "
+                + COLUMNS
+                + " FROM spend_reservations"
+                + " WHERE state = 'UNCERTAIN' ORDER BY created_at DESC LIMIT 100")
         .query(this::map)
         .list();
   }

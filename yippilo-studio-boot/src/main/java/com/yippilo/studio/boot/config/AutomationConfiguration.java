@@ -80,6 +80,7 @@ public class AutomationConfiguration {
       NotificationService notificationService,
       RenderQualityGate qualityGate,
       AuditPort auditPort,
+      TransactionRunner transactions,
       Clock clock,
       @Value("${yippilo.automation.render-timeout-ms:600000}") long renderTimeoutMs,
       @Value("${yippilo.automation.render-poll-interval-ms:1000}") long renderPollIntervalMs) {
@@ -99,6 +100,7 @@ public class AutomationConfiguration {
         notificationService,
         qualityGate,
         auditPort,
+        transactions,
         clock,
         new AutomationWorkflowService.Settings(renderTimeoutMs, renderPollIntervalMs));
   }

@@ -18,6 +18,15 @@ public interface AutomationRunRepository {
 
   Optional<AutomationRun> findBySlot(UUID configId, Instant scheduledFor);
 
+  /** Records the first selected topic for a run and returns the persisted choice. */
+  UUID checkpointTopic(UUID runId, UUID topicId);
+
+  /** Returns the topic checkpoint, if one was recorded. */
+  Optional<UUID> findCheckpointTopic(UUID runId);
+
+  /** Atomically requeues a finished run rejected before any workflow side effects. */
+  Optional<AutomationRun> retryAdmissionFailure(UUID runId, UUID userId);
+
   /** Newest-first runs for a user, optionally filtered by series. */
   List<AutomationRun> listByUser(UUID userId, UUID seriesId, int limit);
 

@@ -29,7 +29,8 @@ public class SettingsController {
       String aiBillingMode,
       String videoRenderer,
       String storageBucket,
-      String apiMode) {
+      String apiMode,
+      boolean qualityGateEnabled) {
 
     public static SettingsResponse from(SystemSettingsService.SettingsView view) {
       return new SettingsResponse(
@@ -38,11 +39,14 @@ public class SettingsController {
           view.aiBillingMode(),
           view.videoRenderer(),
           view.storageBucket(),
-          view.apiMode());
+          view.apiMode(),
+          view.qualityGateEnabled());
     }
   }
 
   public record SettingsRequest(String aiBillingMode) {}
+
+  public record QualityGateRequest(Boolean enabled) {}
 
   private final SystemSettingsService settingsService;
   private final DevelopmentResetService resetService;
@@ -74,6 +78,21 @@ public class SettingsController {
     return SettingsResponse.from(
         settingsService.updateAiBillingMode(
             context.userId(), context.userId(), body.aiBillingMode()));
+  }
+
+  @PutMapping("/quality-gate")
+  @Operation(summary = "Enable or disable publication quality enforcement")
+  public SettingsResponse updateQualityGate(
+      @RequestBody QualityGateRequest body,
+      Authentication authentication,
+      HttpServletRequest request) {
+    UserContext context = contextResolver.resolve(authentication, request);
+    if (body.enabled() == null) {
+      throw com.yippilo.studio.application.shared.ApplicationException.validation(
+          "INVALID_QUALITY_GATE_SETTING", "enabled is required.");
+    }
+    return SettingsResponse.from(
+        settingsService.updateQualityGate(context.userId(), body.enabled()));
   }
 
   @PostMapping("/reset")
