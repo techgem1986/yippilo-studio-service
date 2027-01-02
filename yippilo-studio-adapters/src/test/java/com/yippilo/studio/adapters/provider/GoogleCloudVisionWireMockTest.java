@@ -15,6 +15,7 @@ import com.yippilo.studio.application.provider.ai.ImageAnalysisProvider;
 import com.yippilo.studio.application.provider.ai.ProviderCallException;
 import com.yippilo.studio.application.provider.ai.ProviderFailureType;
 import com.yippilo.studio.domain.provider.Capability;
+import com.yippilo.studio.domain.provider.HealthStatus;
 import com.yippilo.studio.domain.provider.ValidationStatus;
 import java.net.URI;
 import org.junit.jupiter.api.AfterAll;
@@ -121,7 +122,13 @@ class GoogleCloudVisionWireMockTest {
   void aRejectedKeyIsAnAuthenticationFailureAndCredentialValidationSaysSo() {
     server.stubFor(
         post(urlPathEqualTo("/v1/images:annotate"))
-            .willReturn(aResponse().withStatus(403).withBody("{\"error\":{\"code\":403}}")));
+            .willReturn(
+                aResponse()
+                    .withStatus(403)
+                    .withBody(
+                        """
+                        {"error":{"code":403,"details":[{"reason":"API_KEY_INVALID"}]}}
+                        """)));
 
     assertThatThrownBy(() ->
             adapter.analyse(
@@ -138,6 +145,30 @@ class GoogleCloudVisionWireMockTest {
                 .isEqualTo(ProviderFailureType.AUTHENTICATION));
 
     assertThat(adapter.validate(context()).status()).isEqualTo(ValidationStatus.INVALID);
+    assertThat(adapter.health(context()).status()).isEqualTo(HealthStatus.DOWN);
+  }
+
+  @Test
+  void serviceDisabled403ExplainsTheProjectConfigurationInsteadOfRejectingTheKey() {
+    server.stubFor(
+        post(urlPathEqualTo("/v1/images:annotate"))
+            .willReturn(
+                aResponse()
+                    .withStatus(403)
+                    .withBody(
+                        """
+                        {"error":{"code":403,"status":"PERMISSION_DENIED","details":[
+                          {"reason":"SERVICE_DISABLED"}
+                        ]}}
+                        """)));
+
+    var validation = adapter.validate(context());
+    assertThat(validation.status()).isEqualTo(ValidationStatus.UNVALIDATED);
+    assertThat(validation.detail()).contains("Enable the Cloud Vision API");
+
+    var health = adapter.health(context());
+    assertThat(health.status()).isEqualTo(HealthStatus.DOWN);
+    assertThat(health.detail()).contains("Enable the Cloud Vision API");
   }
 
   @Test

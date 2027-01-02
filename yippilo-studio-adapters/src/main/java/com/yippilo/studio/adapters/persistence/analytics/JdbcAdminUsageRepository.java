@@ -54,83 +54,53 @@ public class JdbcAdminUsageRepository implements AdminUsageRepository {
   }
 
   @Override
-  public UsageTotals usageTotals(Instant from, Instant to) {
+  public List<UsageSlice> usageSlices(Instant from, Instant to) {
+    // Calls with no unit recorded are text calls, measured in tokens.
     return jdbc.sql(
-            "SELECT count(*) AS calls,"
-                + " COALESCE(SUM(input_tokens), 0) AS input_tokens,"
-                + " COALESCE(SUM(output_tokens), 0) AS output_tokens,"
-                + " COALESCE(SUM(estimated_cost), 0) AS estimated_cost,"
-                + " COALESCE(SUM(COALESCE(actual_cost, 0)), 0) AS actual_cost,"
-                + " COALESCE(SUM(COALESCE(actual_cost, estimated_cost)), 0) AS total_cost,"
-                + " count(actual_cost) AS actual_rows"
-                + " FROM generation_usage"
-                + " WHERE created_at >= ?::timestamptz AND created_at < ?::timestamptz")
-        .params(JsonCodec.toDb(from), JsonCodec.toDb(to))
-        .query((rs, rowNum) ->
-            new UsageTotals(
-                rs.getLong("calls"),
-                rs.getLong("input_tokens"),
-                rs.getLong("output_tokens"),
-                money(rs, "estimated_cost"),
-                money(rs, "actual_cost"),
-                money(rs, "total_cost"),
-                rs.getLong("actual_rows")))
-        .single();
-  }
-
-  @Override
-  public List<BreakdownRow> usageByProvider(Instant from, Instant to) {
-    return jdbc.sql(
-            "SELECT COALESCE(g.provider_id::text, 'unrouted') AS key,"
-                + " COALESCE(p.provider_name, p.provider_code, 'Unknown provider') AS label,"
-                + " count(*) AS calls,"
-                + " COALESCE(SUM(g.input_tokens), 0) AS input_tokens,"
-                + " COALESCE(SUM(g.output_tokens), 0) AS output_tokens,"
-                + " COALESCE(SUM(g.estimated_cost), 0) AS estimated_cost,"
-                + " COALESCE(SUM(COALESCE(g.actual_cost, g.estimated_cost)), 0) AS total_cost"
+            "SELECT COALESCE(g.provider_id::text, 'unrouted') AS provider_key,"
+                + " COALESCE(p.provider_name, p.provider_code, 'Unknown provider')"
+                + " AS provider_label,"
+                + " g.task,"
+                + " COALESCE(g.model_id::text, 'unrouted') AS model_key,"
+                + " COALESCE(m.display_name, m.external_model_id, 'Unrouted model')"
+                + " AS model_label,"
+                + " CASE WHEN g.unit IS NOT NULL THEN g.unit"
+                + " WHEN COALESCE(g.input_tokens, g.output_tokens) IS NOT NULL THEN 'token' END"
+                + " AS measure,"
+                + " g.usage_source IN ('PROVIDER_REPORTED', 'MEASURED') AS measured,"
+                + " g.status = 'SUCCEEDED' AS succeeded,"
+                + " g.cost_known,"
+                + " g.actual_cost IS NOT NULL AS cost_reported,"
+                + " count(*) AS row_count,"
+                + " SUM(g.attempts) AS attempts,"
+                + " SUM(CASE WHEN g.unit IS NOT NULL THEN COALESCE(g.quantity, 0)"
+                + " ELSE COALESCE(g.input_tokens, 0) + COALESCE(g.output_tokens, 0) END)"
+                + " AS quantity,"
+                + " SUM(g.estimated_cost) AS estimated_cost,"
+                + " SUM(g.actual_cost) AS actual_cost"
                 + " FROM generation_usage g"
                 + " LEFT JOIN ai_providers p ON p.id = g.provider_id"
-                + " WHERE g.created_at >= ?::timestamptz AND g.created_at < ?::timestamptz"
-                + " GROUP BY g.provider_id, p.provider_name, p.provider_code"
-                + " ORDER BY total_cost DESC, label")
-        .params(JsonCodec.toDb(from), JsonCodec.toDb(to))
-        .query(this::mapBreakdown)
-        .list();
-  }
-
-  @Override
-  public List<BreakdownRow> usageByTask(Instant from, Instant to) {
-    return jdbc.sql(
-            "SELECT g.task AS key, g.task AS label, count(*) AS calls,"
-                + " COALESCE(SUM(g.input_tokens), 0) AS input_tokens,"
-                + " COALESCE(SUM(g.output_tokens), 0) AS output_tokens,"
-                + " COALESCE(SUM(g.estimated_cost), 0) AS estimated_cost,"
-                + " COALESCE(SUM(COALESCE(g.actual_cost, g.estimated_cost)), 0) AS total_cost"
-                + " FROM generation_usage g"
-                + " WHERE g.created_at >= ?::timestamptz AND g.created_at < ?::timestamptz"
-                + " GROUP BY g.task ORDER BY total_cost DESC, g.task")
-        .params(JsonCodec.toDb(from), JsonCodec.toDb(to))
-        .query(this::mapBreakdown)
-        .list();
-  }
-
-  @Override
-  public List<BreakdownRow> usageByModel(Instant from, Instant to) {
-    return jdbc.sql(
-            "SELECT COALESCE(g.model_id::text, 'unrouted') AS key,"
-                + " COALESCE(m.display_name, m.external_model_id, 'Unrouted model') AS label,"
-                + " count(*) AS calls,"
-                + " COALESCE(SUM(g.input_tokens), 0) AS input_tokens,"
-                + " COALESCE(SUM(g.output_tokens), 0) AS output_tokens,"
-                + " COALESCE(SUM(g.estimated_cost), 0) AS estimated_cost,"
-                + " COALESCE(SUM(COALESCE(g.actual_cost, g.estimated_cost)), 0) AS total_cost"
-                + " FROM generation_usage g"
                 + " LEFT JOIN provider_models m ON m.id = g.model_id"
                 + " WHERE g.created_at >= ?::timestamptz AND g.created_at < ?::timestamptz"
-                + " GROUP BY g.model_id, m.display_name, m.external_model_id"
-                + " ORDER BY total_cost DESC, label")
+                + " GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10")
         .params(JsonCodec.toDb(from), JsonCodec.toDb(to))
-        .query(this::mapBreakdown)
+        .query((rs, rowNum) ->
+            new UsageSlice(
+                rs.getString("provider_key"),
+                rs.getString("provider_label"),
+                rs.getString("task"),
+                rs.getString("model_key"),
+                rs.getString("model_label"),
+                rs.getString("measure"),
+                rs.getBoolean("measured"),
+                rs.getBoolean("succeeded"),
+                rs.getBoolean("cost_known"),
+                rs.getBoolean("cost_reported"),
+                rs.getLong("row_count"),
+                rs.getLong("attempts"),
+                money(rs, "quantity"),
+                money(rs, "estimated_cost"),
+                money(rs, "actual_cost")))
         .list();
   }
 
@@ -140,8 +110,8 @@ public class JdbcAdminUsageRepository implements AdminUsageRepository {
     return jdbc.sql(
             "SELECT date_trunc('"
                 + safeUnit
-                + "', created_at) AS bucket, count(*) AS calls,"
-                + " COALESCE(SUM(COALESCE(actual_cost, estimated_cost)), 0) AS spend"
+                + "', created_at) AS bucket, SUM(attempts) AS calls,"
+                + " COALESCE(SUM(estimated_cost) FILTER (WHERE actual_cost IS NULL), 0) AS spend"
                 + " FROM generation_usage"
                 + " WHERE created_at >= ?::timestamptz AND created_at < ?::timestamptz"
                 + " GROUP BY bucket ORDER BY bucket")
@@ -196,16 +166,5 @@ public class JdbcAdminUsageRepository implements AdminUsageRepository {
   private static BigDecimal money(ResultSet rs, String column) throws SQLException {
     BigDecimal value = rs.getBigDecimal(column);
     return value == null ? BigDecimal.ZERO : value;
-  }
-
-  private BreakdownRow mapBreakdown(ResultSet rs, int rowNum) throws SQLException {
-    return new BreakdownRow(
-        rs.getString("key"),
-        rs.getString("label"),
-        rs.getLong("calls"),
-        rs.getLong("input_tokens"),
-        rs.getLong("output_tokens"),
-        money(rs, "estimated_cost"),
-        money(rs, "total_cost"));
   }
 }

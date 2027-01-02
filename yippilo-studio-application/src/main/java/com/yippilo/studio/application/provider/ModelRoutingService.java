@@ -17,12 +17,14 @@ import com.yippilo.studio.domain.provider.Provider;
 import com.yippilo.studio.domain.provider.ProviderModel;
 import com.yippilo.studio.domain.provider.TaskMapping;
 import com.yippilo.studio.domain.provider.TaskType;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -33,6 +35,10 @@ import java.util.UUID;
  * explicit and are never applied silently.
  */
 public final class ModelRoutingService {
+
+  private static final Set<String> PRICE_KEYS =
+      Set.of("inputPer1k", "outputPer1k", "perImage", "perSecond", "per1kChars", "perMinute");
+  private static final BigDecimal MAX_PRICE = BigDecimal.valueOf(1000);
 
   /** A resolved model/provider pair for a task. */
   public record RouteTarget(ProviderModel model, Provider provider) {}
@@ -165,6 +171,46 @@ public final class ModelRoutingService {
         model.enabled(),
         model.latencyMs(),
         model.discoveredAt());
+  }
+
+  /**
+   * Admin-entered USD prices used for cost estimates. They replace the discovered prices and survive
+   * re-discovery; an empty map restores the discovered ones.
+   */
+  public ProviderModel setModelPricing(
+      UUID actorUserId, UUID userId, UUID modelId, Map<String, BigDecimal> prices) {
+    adminGuard.requireAdmin(actorUserId);
+    ProviderModel model = requireModel(userId, modelId);
+    Map<String, Object> override = new HashMap<>();
+    for (var entry : (prices == null ? Map.<String, BigDecimal>of() : prices).entrySet()) {
+      BigDecimal value = entry.getValue();
+      if (!PRICE_KEYS.contains(entry.getKey())
+          || value == null
+          || value.signum() < 0
+          || value.compareTo(MAX_PRICE) > 0) {
+        throw ApplicationException.validation(
+            "INVALID_PRICE",
+            "Prices must be between 0 and " + MAX_PRICE + " for one of " + PRICE_KEYS + ".");
+      }
+      override.put(entry.getKey(), value);
+    }
+    if (!override.isEmpty()) {
+      override.put("currency", "USD");
+      override.put("source", "manual");
+    }
+    transactions.inTransaction(() -> {
+      modelRepository.updatePriceOverride(
+          modelId, override.isEmpty() ? null : override, clock.instant());
+      auditPort.record(
+          new AuditEntry(
+              userId,
+              actorUserId,
+              "MODEL_PRICING_UPDATED",
+              "provider_model",
+              modelId.toString(),
+              Map.of("externalModelId", model.externalModelId(), "pricing", override)));
+    });
+    return requireModel(userId, modelId);
   }
 
   public List<TaskMapping> listMappings(UUID userId) {

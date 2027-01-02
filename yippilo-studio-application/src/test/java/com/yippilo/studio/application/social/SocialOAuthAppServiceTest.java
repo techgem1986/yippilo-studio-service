@@ -4,8 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.yippilo.studio.application.identity.AdminGuard;
@@ -16,7 +14,6 @@ import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.social.port.OAuthAppCredentials;
 import com.yippilo.studio.application.social.port.SocialOAuthApp;
 import com.yippilo.studio.application.social.port.SocialOAuthAppRepository;
-import com.yippilo.studio.application.social.port.SocialOAuthCredentialSource;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -32,8 +29,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * FR-SOC-001/004/007: one platform-owned Google/Meta app serves every tenant. An ADMIN stores it
- * in-app (encrypted at rest, secret never returned); deployment environment configuration wins when
- * present so a hosted deployment can lock the platform app.
+ * in-app (encrypted at rest, secret never returned) and remains configurable by an administrator.
  */
 class SocialOAuthAppServiceTest {
 
@@ -43,7 +39,6 @@ class SocialOAuthAppServiceTest {
 
   private final Map<String, SocialOAuthApp> rows = new HashMap<>();
   private SocialOAuthAppRepository repository;
-  private SocialOAuthCredentialSource environment;
   private AdminGuard adminGuard;
   private SocialOAuthAppService service;
 
@@ -82,10 +77,9 @@ class SocialOAuthAppServiceTest {
     };
   }
 
-  private SocialOAuthAppService serviceWith(SocialOAuthCredentialSource credentialSource) {
+  private SocialOAuthAppService service() {
     return new SocialOAuthAppService(
         repository,
-        credentialSource,
         new FakeCipher(),
         adminGuard,
         directTransactions(),
@@ -105,8 +99,6 @@ class SocialOAuthAppServiceTest {
           rows.put(app.provider(), app);
           return app;
         });
-    environment = provider -> Optional.empty();
-
     org.mockito.Mockito.doAnswer(
             invocation -> {
               rows.remove(invocation.getArgument(0));
@@ -116,7 +108,7 @@ class SocialOAuthAppServiceTest {
         .deleteByProvider(any());
 
     adminGuard = mock(AdminGuard.class);
-    service = serviceWith(environment);
+    service = service();
   }
 
   @Test
@@ -146,23 +138,6 @@ class SocialOAuthAppServiceTest {
   }
 
   @Test
-  void environmentCredentialsWinSoAHostedDeploymentCanLockTheApp() {
-    SocialOAuthAppService locked =
-        serviceWith(provider -> Optional.of(new OAuthAppCredentials("env-client", "env-secret")));
-
-    assertThat(locked.effectiveCredentials("google"))
-        .contains(new OAuthAppCredentials("env-client", "env-secret"));
-    assertThat(locked.credentialSource("google"))
-        .isEqualTo(SocialOAuthAppService.SOURCE_ENVIRONMENT);
-
-    assertThatThrownBy(() -> locked.save(ADMIN, USER, "google", "client-1", "secret-1"))
-        .isInstanceOf(ApplicationException.class)
-        .extracting(error -> ((ApplicationException) error).code())
-        .isEqualTo("OAUTH_APP_LOCKED_BY_ENVIRONMENT");
-    verify(repository, never()).upsert(any());
-  }
-
-  @Test
   void clearRemovesTheStoredAppAndValidationRejectsBadInput() {
     service.save(ADMIN, USER, "meta", "client-2", "secret-2");
 
@@ -186,4 +161,21 @@ class SocialOAuthAppServiceTest {
         .extracting(error -> ((ApplicationException) error).code())
         .isEqualTo("INVALID_OAUTH_APP");
   }
+
+  @Test
+  void updatingClientIdWithBlankSecretPreservesTheEncryptedSecret() {
+    service.save(ADMIN, USER, "google", "client-1", "secret-1");
+    byte[] encryptedSecret = rows.get("google").encryptedClientSecret();
+    String keyVersion = rows.get("google").secretKeyVersion();
+
+    SocialOAuthAppService.OAuthAppView updated =
+        service.save(ADMIN, USER, "google", "client-2", "");
+
+    assertThat(updated.clientId()).isEqualTo("client-2");
+    assertThat(rows.get("google").encryptedClientSecret()).containsExactly(encryptedSecret);
+    assertThat(rows.get("google").secretKeyVersion()).isEqualTo(keyVersion);
+    assertThat(service.effectiveCredentials("google"))
+        .contains(new OAuthAppCredentials("client-2", "secret-1"));
+  }
+
 }

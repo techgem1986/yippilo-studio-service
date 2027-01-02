@@ -58,11 +58,9 @@ overridable by environment variables; `.env.example` documents the full set.
 
 1. Enable Email/Password and Google in Firebase Authentication and authorize the frontend domain.
    Yippilo sends a verification email to password users and requires a verified email on sign-in.
-2. Set `FIREBASE_ENABLED=true`, `FIREBASE_PROJECT_ID`, and either
-   `FIREBASE_SERVICE_ACCOUNT_JSON` or `FIREBASE_SERVICE_ACCOUNT_PATH`. With Compose, set
-   `FIREBASE_SERVICE_ACCOUNT_FILE` to the host key path and `FIREBASE_SERVICE_ACCOUNT_PATH` to
-   `/run/secrets/firebase-admin.json`; Compose mounts the key read-only in both service containers.
-   Keep the key outside the repository and restrict its permissions. Never commit it.
+2. Set `FIREBASE_ENABLED=true` and `FIREBASE_PROJECT_ID`. Sign-in verifies ID tokens with Google's
+   public certificates, so no service account key is needed. The Firebase Storage and Google Cloud
+   billing keys are entered in Admin Settings and stored encrypted; no key is read from a file.
 3. Set the `VITE_FIREBASE_*` web configuration values in `.env` (see `.env.example`), then rebuild
    the frontend image. The web configuration is public and is embedded at build time; it must
    refer to the same Firebase project as the backend.
@@ -72,8 +70,9 @@ overridable by environment variables; `.env.example` documents the full set.
 Firebase mode disables local password endpoints and local administrator bootstrap. New Firebase
 identities create MEMBER accounts irrespective of `YIPPILO_ALLOW_REGISTRATION`; existing accounts
 are not automatically linked by email. Existing local sessions are invalidated in Firebase mode.
-Yippilo keeps its own session cookie and role-based authorization. Firebase token revocation is
-checked when a session is created, not continuously during an existing Yippilo session. Firebase
+Yippilo keeps its own session cookie and role-based authorization. Firebase token revocation is not
+checked: a user disabled only in Firebase can use an already issued ID token for up to an hour, while
+disabling the user in Yippilo takes effect immediately. Firebase
 account deletion in Settings is not yet supported; do not enable this integration for production
 until those workflows and end-to-end Firebase configuration have been validated.
 

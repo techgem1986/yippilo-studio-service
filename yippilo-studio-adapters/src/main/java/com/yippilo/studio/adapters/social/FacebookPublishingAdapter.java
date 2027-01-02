@@ -1,6 +1,6 @@
 package com.yippilo.studio.adapters.social;
 
-import static com.yippilo.studio.adapters.social.PublishingAdapterSupport.classify;
+import static com.yippilo.studio.adapters.social.PublishingAdapterSupport.classifyGraph;
 import static com.yippilo.studio.adapters.social.PublishingAdapterSupport.requireUnexpired;
 
 import com.yippilo.studio.application.social.port.SocialPublishingProvider;
@@ -20,8 +20,11 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public class FacebookPublishingAdapter implements SocialPublishingProvider {
 
-  /** Graph API base URL and version. */
-  public record Settings(String graphBaseUrl, String apiVersion) {
+  /**
+   * Graph API base URL and version, plus how long to wait for Facebook to download the video.
+   */
+  public record Settings(
+      String graphBaseUrl, String apiVersion, int statusPolls, long pollDelayMs) {
     public Settings {
       String base =
           graphBaseUrl == null || graphBaseUrl.isBlank()
@@ -78,6 +81,7 @@ public class FacebookPublishingAdapter implements SocialPublishingProvider {
       PublishingMetadata metadata,
       MediaUrl media) {
     requireUnexpired(media);
+    SocialAccountCredentials page = asPage(credentials);
     Map<String, String> form = new java.util.LinkedHashMap<>();
     form.put("file_url", media.url());
     form.put("description", metadata.caption() == null ? "" : metadata.caption());
@@ -91,7 +95,7 @@ public class FacebookPublishingAdapter implements SocialPublishingProvider {
               URI.create(session.uploadUrl()),
               Map.of(
                   "Authorization",
-                  "Bearer " + credentials.accessToken(),
+                  "Bearer " + page.accessToken(),
                   "Accept",
                   "application/json"),
               form(form),
@@ -101,7 +105,7 @@ public class FacebookPublishingAdapter implements SocialPublishingProvider {
           exception.code(), exception.retryable(), exception.authFailure(), exception.getMessage());
     }
     if (!response.success()) {
-      throw classify("Facebook Page video upload", response.status());
+      throw classifyGraph("Facebook Page video upload", response);
     }
     String postId = null;
     try {
@@ -117,7 +121,94 @@ public class FacebookPublishingAdapter implements SocialPublishingProvider {
           false,
           "Facebook accepted the upload but did not return a post id.");
     }
-    return new PublishResult(postId, "Published to Facebook Page as " + postId);
+    boolean fetched = awaitVideoFetched(page, postId);
+    return new PublishResult(postId, "Published to Facebook Page as " + postId, !fetched);
+  }
+
+  /**
+   * The connected account holds the person's token, but Facebook only lets the Page's own token
+   * post to it, so that is looked up before each call.
+   */
+  private SocialAccountCredentials asPage(SocialAccountCredentials credentials) {
+    String token = null;
+    try {
+      SocialHttpTransport.Response response =
+          transport.get(
+              URI.create(
+                  graph(
+                      URLEncoder.encode(credentials.externalAccountId(), StandardCharsets.UTF_8)
+                          + "?fields=access_token")),
+              PublishingAdapterSupport.bearer(credentials.accessToken()),
+              PublishingAdapterSupport.TIMEOUT);
+      if (response.success()) {
+        token = text(JSON.readTree(response.text()), "access_token");
+      } else {
+        PublishingProviderException failure = classifyGraph("Facebook Page access", response);
+        if (failure.authenticationFailure()) {
+          throw failure;
+        }
+      }
+    } catch (PublishingProviderException exception) {
+      throw exception;
+    } catch (RuntimeException ignored) {
+      // Reported below; nothing has been posted yet.
+    }
+    if (token == null || token.isBlank()) {
+      throw new PublishingProviderException(
+          "FACEBOOK_PAGE_TOKEN_UNAVAILABLE",
+          true,
+          false,
+          "Facebook did not give access to the Page. Reconnect Facebook, then retry.");
+    }
+    return new SocialAccountCredentials(
+        token, credentials.refreshToken(), credentials.externalAccountId());
+  }
+
+  /**
+   * Facebook downloads {@code file_url} after accepting the post. Returns false when it could not
+   * be confirmed in time, so the staged file is kept.
+   */
+  private boolean awaitVideoFetched(SocialAccountCredentials credentials, String videoId) {
+    for (int attempt = 0; attempt < settings.statusPolls(); attempt++) {
+      String videoStatus = null;
+      String uploadStatus = null;
+      try {
+        SocialHttpTransport.Response response =
+            transport.get(
+                URI.create(
+                    graph(URLEncoder.encode(videoId, StandardCharsets.UTF_8) + "?fields=status")),
+                Map.of(
+                    "Authorization",
+                    "Bearer " + credentials.accessToken(),
+                    "Accept",
+                    "application/json"),
+                PublishingAdapterSupport.TIMEOUT);
+        if (response.success()) {
+          JsonNode status = JSON.readTree(response.text()).get("status");
+          videoStatus = text(status, "video_status");
+          uploadStatus = text(status == null ? null : status.get("uploading_phase"), "status");
+        }
+      } catch (RuntimeException ignored) {
+        // The post already exists, so a failed status check must not fail the publish.
+      }
+      if ("error".equalsIgnoreCase(videoStatus)) {
+        throw new PublishingProviderException(
+            "FACEBOOK_VIDEO_PROCESSING_FAILED",
+            false,
+            false,
+            "Facebook could not process the video (post " + videoId + ").");
+      }
+      if ("ready".equalsIgnoreCase(videoStatus) || "complete".equalsIgnoreCase(uploadStatus)) {
+        return true;
+      }
+      try {
+        Thread.sleep(Math.max(0, settings.pollDelayMs()));
+      } catch (InterruptedException exception) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
+    }
+    return false;
   }
 
   @Override
@@ -141,7 +232,7 @@ public class FacebookPublishingAdapter implements SocialPublishingProvider {
                           + "?fields=likes.summary(true),comments.summary(true),shares")),
               Map.of(
                   "Authorization",
-                  "Bearer " + credentials.accessToken(),
+                  "Bearer " + asPage(credentials).accessToken(),
                   "Accept",
                   "application/json"),
               PublishingAdapterSupport.TIMEOUT);

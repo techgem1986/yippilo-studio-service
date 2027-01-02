@@ -193,7 +193,7 @@ public class MetaOAuthProvider implements SocialOAuthProvider {
             new OAuthProviderException(
                 "OAUTH_PROVIDER_NOT_CONFIGURED",
                 "Meta OAuth is not configured. Add the Meta OAuth app in Social accounts"
-                    + " (or set YIPPILO_SOCIAL_META_CLIENT_ID/SECRET)."));
+                    + " Admin Settings, Social OAuth Apps."));
   }
 
   private OAuthTokenResponse token(Map<String, String> params) {

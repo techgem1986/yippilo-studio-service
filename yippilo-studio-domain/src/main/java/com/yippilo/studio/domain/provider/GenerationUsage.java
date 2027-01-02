@@ -32,9 +32,42 @@ public record GenerationUsage(
     String idempotencyKey,
     UUID reservationId,
     String requestId,
-    Instant createdAt) {
+    Instant createdAt,
+    boolean costKnown,
+    int attempts) {
+
+  /** A single-attempt record whose cost is known. */
+  public GenerationUsage(
+      UUID id,
+      UUID userId,
+      UUID credentialId,
+      UUID providerId,
+      UUID modelId,
+      TaskType task,
+      BillingMode billingMode,
+      UsageStatus status,
+      String failureClass,
+      Integer inputTokens,
+      Integer outputTokens,
+      BigDecimal quantity,
+      String unit,
+      BigDecimal estimatedCost,
+      BigDecimal actualCost,
+      CostType costType,
+      UsageSource usageSource,
+      String currency,
+      String idempotencyKey,
+      UUID reservationId,
+      String requestId,
+      Instant createdAt) {
+    this(
+        id, userId, credentialId, providerId, modelId, task, billingMode, status, failureClass,
+        inputTokens, outputTokens, quantity, unit, estimatedCost, actualCost, costType,
+        usageSource, currency, idempotencyKey, reservationId, requestId, createdAt, true, 1);
+  }
 
   public GenerationUsage {
+    attempts = Math.max(1, attempts);
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(userId, "userId");
     Objects.requireNonNull(providerId, "providerId");

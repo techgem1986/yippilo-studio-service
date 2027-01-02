@@ -39,6 +39,7 @@
     <wiremock.version>3.13.3</wiremock.version>
     <aws.sdk.version>2.61.7</aws.sdk.version>
     <firebase-admin.version>9.3.0</firebase-admin.version>
+    <google-cloud-libraries.version>26.97.0</google-cloud-libraries.version>
 
     <!-- Plugin versions (the Spring Boot parent manages the remainder). -->
     <spotless.version>3.12.0</spotless.version>
@@ -105,6 +106,13 @@
         <groupId>org.wiremock</groupId>
         <artifactId>wiremock-standalone</artifactId>
         <version>${wiremock.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.google.cloud</groupId>
+        <artifactId>libraries-bom</artifactId>
+        <version>${google-cloud-libraries.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
       </dependency>
       <dependency>
         <groupId>software.amazon.awssdk</groupId>

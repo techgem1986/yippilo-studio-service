@@ -89,14 +89,9 @@ springdoc:
     path: /v3/api-docs
 
 firebase:
-  # Set enabled=true to allow Firebase ID token login. Requires either service-account-path or
-  # service-account-json to be configured.
+  # Set enabled=true to allow Firebase ID token login. Only the project ID is needed.
   enabled: ${FIREBASE_ENABLED:false}
   project-id: ${FIREBASE_PROJECT_ID:}
-  # Path to a Firebase service-account JSON key file. Mutually exclusive with service-account-json.
-  service-account-path: ${FIREBASE_SERVICE_ACCOUNT_PATH:}
-  # Inline service-account JSON (useful when injecting via environment variable).
-  service-account-json: ${FIREBASE_SERVICE_ACCOUNT_JSON:}
 
 yippilo:
   build:
@@ -171,28 +166,21 @@ yippilo:
   social:
     frontend-base-url: ${YIPPILO_FRONTEND_BASE_URL:http://localhost:3000}
     oauth-callback-base-url: ${YIPPILO_OAUTH_CALLBACK_BASE_URL:http://localhost:8080}
-    # Public origin of this API used for HOSTED_RELAY media links. When blank the OAuth callback base
-    # URL is used, because that address is already the API's public origin (one exposure of the API
-    # then covers both OAuth callbacks and the signed media relay the social platforms fetch from).
-    relay-base-url: ${YIPPILO_SOCIAL_RELAY_BASE_URL:}
     publish-poll-interval-ms: ${YIPPILO_PUBLISH_POLL_INTERVAL_MS:30000}
     google:
       auth-base-url: ${YIPPILO_SOCIAL_GOOGLE_AUTH_BASE_URL:https://accounts.google.com}
       token-base-url: ${YIPPILO_SOCIAL_GOOGLE_TOKEN_BASE_URL:https://oauth2.googleapis.com}
       api-base-url: ${YIPPILO_SOCIAL_GOOGLE_API_BASE_URL:https://www.googleapis.com}
-      client-id: ${YIPPILO_SOCIAL_GOOGLE_CLIENT_ID:}
-      client-secret: ${YIPPILO_SOCIAL_GOOGLE_CLIENT_SECRET:}
     meta:
       auth-base-url: ${YIPPILO_SOCIAL_META_AUTH_BASE_URL:https://www.facebook.com}
       graph-base-url: ${YIPPILO_SOCIAL_META_GRAPH_BASE_URL:https://graph.facebook.com}
       api-version: ${YIPPILO_SOCIAL_META_API_VERSION:v23.0}
       # Request instagram_manage_insights on Instagram connect (only if your Meta app has it added).
       instagram-insights: ${YIPPILO_SOCIAL_META_INSTAGRAM_INSIGHTS:false}
-      client-id: ${YIPPILO_SOCIAL_META_CLIENT_ID:}
-      client-secret: ${YIPPILO_SOCIAL_META_CLIENT_SECRET:}
     instagram:
-      status-polls: ${YIPPILO_SOCIAL_INSTAGRAM_STATUS_POLLS:10}
-      poll-delay-ms: ${YIPPILO_SOCIAL_INSTAGRAM_POLL_DELAY_MS:2000}
+      # Instagram and Facebook can take minutes to process a video before it can be published.
+      status-polls: ${YIPPILO_SOCIAL_INSTAGRAM_STATUS_POLLS:60}
+      poll-delay-ms: ${YIPPILO_SOCIAL_INSTAGRAM_POLL_DELAY_MS:5000}
   automation:
     # Due-work scan interval for the worker/local role (api/test roles never poll).
     poll-interval-ms: ${YIPPILO_AUTOMATION_POLL_INTERVAL_MS:30000}

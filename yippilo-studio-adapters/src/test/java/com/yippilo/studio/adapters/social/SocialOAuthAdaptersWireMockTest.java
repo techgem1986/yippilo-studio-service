@@ -79,7 +79,7 @@ class SocialOAuthAdaptersWireMockTest {
                 base() + "/google-api",
                 List.of(),
                 () -> Optional.of(new OAuthAppCredentials("client-1", "secret-1")),
-                () -> "ENVIRONMENT"),
+                () -> "APP_SETTINGS"),
             TRANSPORT);
     String url =
         provider.authorizationUrl(
@@ -139,7 +139,7 @@ class SocialOAuthAdaptersWireMockTest {
                 base() + "/meta",
                 "v23.0",
                 () -> Optional.of(new OAuthAppCredentials("client-2", "secret-2")),
-                () -> "ENVIRONMENT"),
+                () -> "APP_SETTINGS"),
             TRANSPORT);
     MetaOAuthProvider metaUnconfigured =
         new MetaOAuthProvider(
@@ -170,7 +170,7 @@ class SocialOAuthAdaptersWireMockTest {
                 base() + "/meta",
                 "v23.0",
                 () -> Optional.of(new OAuthAppCredentials("meta-client", "meta-secret")),
-                () -> "ENVIRONMENT"),
+                () -> "APP_SETTINGS"),
             TRANSPORT);
 
     assertThatThrownBy(() -> provider.fetchAccount(SocialPlatform.FACEBOOK, "EAAG.page"))
@@ -223,7 +223,7 @@ class SocialOAuthAdaptersWireMockTest {
                 base() + "/meta",
                 "v23.0",
                 () -> Optional.of(new OAuthAppCredentials("meta-client", "meta-secret")),
-                () -> "ENVIRONMENT"),
+                () -> "APP_SETTINGS"),
             TRANSPORT);
 
     SocialOAuthProvider.OAuthAccountInfo instagram =
@@ -283,7 +283,7 @@ class SocialOAuthAdaptersWireMockTest {
             provider.authorizationUrl(
                 SocialPlatform.YOUTUBE, "state-1", null, "http://localhost:8080/cb"))
         .isInstanceOf(SocialOAuthProvider.OAuthProviderException.class)
-        .hasMessageContaining("YIPPILO_SOCIAL_GOOGLE_CLIENT_ID");
+        .hasMessageContaining("Admin Settings, Social OAuth Apps");
 
     // An administrator stores the app in-app: the very next connect uses it, no restart.
     current.set(Optional.of(new OAuthAppCredentials("client-9", "secret-9")));
@@ -333,7 +333,7 @@ class SocialOAuthAdaptersWireMockTest {
                 base() + "/meta",
                 "v23.0",
                 () -> Optional.of(new OAuthAppCredentials("meta-client", "meta-secret")),
-                () -> "ENVIRONMENT"),
+                () -> "APP_SETTINGS"),
             TRANSPORT);
     String url =
         provider.authorizationUrl(

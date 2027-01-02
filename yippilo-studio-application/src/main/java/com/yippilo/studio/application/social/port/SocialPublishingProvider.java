@@ -54,7 +54,11 @@ public interface SocialPublishingProvider {
   record UploadSession(String sessionId, String uploadUrl, long bytesUploaded, String detail) {}
 
   /** Result of a completed upload. */
-  record PublishResult(String externalPostId, String detail) {}
+  record PublishResult(String externalPostId, String detail, boolean mediaStillNeeded) {
+    public PublishResult(String externalPostId, String detail) {
+      this(externalPostId, detail, false);
+    }
+  }
 
   /** Remote status of an upload session: UNKNOWN/IN_PROGRESS/COMPLETED/FAILED. */
   record RemoteUploadStatus(String state, String externalPostId, String detail) {}

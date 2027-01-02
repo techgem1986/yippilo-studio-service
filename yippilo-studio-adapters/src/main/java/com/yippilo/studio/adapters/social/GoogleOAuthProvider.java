@@ -158,7 +158,7 @@ public class GoogleOAuthProvider implements SocialOAuthProvider {
             new OAuthProviderException(
                 "OAUTH_PROVIDER_NOT_CONFIGURED",
                 "Google OAuth is not configured. Add the Google OAuth app in"
-                    + " Social accounts (or set YIPPILO_SOCIAL_GOOGLE_CLIENT_ID/SECRET)."));
+                    + " Admin Settings, Social OAuth Apps."));
   }
 
   private OAuthTokenResponse requestToken(Map<String, String> form) {

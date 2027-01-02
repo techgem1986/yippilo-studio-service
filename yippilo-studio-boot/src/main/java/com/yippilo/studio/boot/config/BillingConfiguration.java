@@ -1,16 +1,25 @@
 package com.yippilo.studio.boot.config;
 
 import com.yippilo.studio.application.analytics.AdminUsageService;
+import com.yippilo.studio.application.analytics.ExchangeRateService;
 import com.yippilo.studio.application.analytics.port.AdminUsageRepository;
+import com.yippilo.studio.application.analytics.port.ExchangeRateSource;
 import com.yippilo.studio.application.automation.port.AutomationConfigRepository;
 import com.yippilo.studio.application.dashboard.DashboardService;
-import com.yippilo.studio.application.identity.AdminGuard;
+import com.yippilo.studio.application.provider.ProviderBillingService;
+import com.yippilo.studio.application.provider.ProviderHubService;
 import com.yippilo.studio.application.provider.UsageExportService;
+import com.yippilo.studio.application.provider.billing.GoogleCloudBillingSettingsService;
+import com.yippilo.studio.application.provider.billing.ProviderBillingAdapter;
+import com.yippilo.studio.application.provider.billing.port.GoogleCloudBillingRepository;
+import com.yippilo.studio.application.provider.billing.port.ServiceAccountInspector;
+import com.yippilo.studio.application.provider.port.SecretCipher;
+import com.yippilo.studio.application.shared.port.AuditPort;
+import java.util.List;
 import com.yippilo.studio.application.provider.UsageQueryService;
 import com.yippilo.studio.application.provider.port.ProviderRepository;
-import com.yippilo.studio.application.settings.DevelopmentResetService;
-import com.yippilo.studio.application.settings.SystemSettingsService;
-import com.yippilo.studio.application.settings.port.DevelopmentResetPort;
+import com.yippilo.studio.application.identity.AdminGuard;
+import com.yippilo.studio.application.settings.QualityGateSettingsService;
 import com.yippilo.studio.application.settings.port.SettingsRepository;
 import com.yippilo.studio.application.shared.port.AuditQueryPort;
 import com.yippilo.studio.application.social.port.PublishingJobRepository;
@@ -19,12 +28,10 @@ import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
 
 /**
- * Phase 9 wiring (T067-T072): usage export, dashboard queries, runtime settings, the
- * development-only reset and the user export/deletion lifecycle.
+ * Phase 9 wiring (T067-T072): usage export, dashboard queries, the quality gate and the user
+ * export/deletion lifecycle.
  */
 @Configuration
 public class BillingConfiguration {
@@ -52,31 +59,42 @@ public class BillingConfiguration {
   }
 
   @Bean
-  public SystemSettingsService systemSettingsService(
+  public QualityGateSettingsService qualityGateSettingsService(
       SettingsRepository settingsRepository,
       AdminGuard adminGuard,
-      StorageProperties storageProperties,
-      @Value("${yippilo.security.encryption-key-version:k1}") String encryptionKeyVersion,
-      @Value("${yippilo.rendering.max-concurrent:2}") int renderWorkerConcurrency,
-      @Value("${yippilo.api.public-mode:http}") String apiMode,
-      @Value("${yippilo.billing.ai-billing-mode:HYBRID}") String defaultAiBillingMode,
       @Value("${yippilo.quality.gate-mode:BLOCK}") String defaultQualityGateMode) {
-    return new SystemSettingsService(
+    return new QualityGateSettingsService(
         settingsRepository,
         adminGuard,
-        encryptionKeyVersion,
-        renderWorkerConcurrency,
-        storageProperties.getBucket(),
-        apiMode,
-        defaultAiBillingMode,
         !"REPORT_ONLY".equalsIgnoreCase(defaultQualityGateMode));
   }
 
   @Bean
-  public DevelopmentResetService developmentResetService(
-      DevelopmentResetPort resetPort, AdminGuard adminGuard, Environment environment) {
-    boolean enabled = environment.acceptsProfiles(Profiles.of("dev", "local", "test"));
-    return new DevelopmentResetService(resetPort, adminGuard, enabled);
+  public GoogleCloudBillingSettingsService googleCloudBillingSettingsService(
+      GoogleCloudBillingRepository repository,
+      ServiceAccountInspector inspector,
+      SecretCipher secretCipher,
+      AdminGuard adminGuard,
+      AuditPort auditPort,
+      Clock clock) {
+    return new GoogleCloudBillingSettingsService(
+        repository, inspector, secretCipher, adminGuard, auditPort, clock);
+  }
+
+  @Bean
+  public ProviderBillingService providerBillingService(
+      ProviderHubService providerHubService,
+      GoogleCloudBillingSettingsService googleCloudBillingSettingsService,
+      List<ProviderBillingAdapter> adapters,
+      AdminGuard adminGuard,
+      Clock clock) {
+    return new ProviderBillingService(
+        providerHubService, googleCloudBillingSettingsService, adapters, adminGuard, clock);
+  }
+
+  @Bean
+  public ExchangeRateService exchangeRateService(ExchangeRateSource source, Clock clock) {
+    return new ExchangeRateService(source, clock);
   }
 
   @Bean

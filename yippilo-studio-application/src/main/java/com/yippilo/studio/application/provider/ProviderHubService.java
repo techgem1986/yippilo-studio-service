@@ -58,7 +58,7 @@ import java.util.UUID;
  */
 public final class ProviderHubService {
 
-  /** Command to register a provider entry (or a custom OpenAI-compatible endpoint). */
+  /** Command to register a provider entry backed by a registered adapter. */
   public record RegisterProviderCommand(
       String providerCode,
       String providerName,
@@ -155,7 +155,7 @@ public final class ProviderHubService {
                     "UNSUPPORTED_PROVIDER_CODE",
                     "No adapter is registered for provider code '"
                         + code
-                        + "'. Use a built-in code or openai_compatible for custom endpoints."));
+                        + "'. Use a supported provider code."));
     List<Capability> requested = parseCapabilities(command.capabilities());
     Set<Capability> supported = adapter.supportedCapabilities();
     List<Capability> capabilities;
@@ -346,9 +346,15 @@ public final class ProviderHubService {
     List<ProviderCredential> credentials = credentialRepository.listByProvider(providerId);
     Optional<ProviderCredential> credential = pickCredential(credentials);
     if (credential.isEmpty()) {
-      String detail = "No enabled credential is configured for this user.";
-      providerRepository.update(provider.withHealth(HealthStatus.DOWN, null, now, detail));
-      return new ProviderHealth(providerId, HealthStatus.DOWN, null, now, detail);
+      boolean hasEnabledCredential =
+          credentials.stream().anyMatch(ProviderCredential::enabled);
+      HealthStatus status = hasEnabledCredential ? HealthStatus.DOWN : HealthStatus.UNKNOWN;
+      String detail =
+          hasEnabledCredential
+              ? "No enabled API key is usable. Validate or replace the key."
+              : "Add an enabled API key to check provider health.";
+      providerRepository.update(provider.withHealth(status, null, now, detail));
+      return new ProviderHealth(providerId, status, null, now, detail);
     }
     HealthCheckResult result;
     try {
@@ -412,9 +418,9 @@ public final class ProviderHubService {
       throw ApplicationException.validation(
           "INVALID_CREDENTIAL_NAME", "Credential name must be 1..120 characters.");
     }
-    if (command.billingMode() == null) {
+    if (command.billingMode() != BillingMode.BYOK) {
       throw ApplicationException.validation(
-          "INVALID_BILLING_MODE", "Billing mode must be BYOK or MANAGED.");
+          "INVALID_BILLING_MODE", "AI provider credentials must use BYOK.");
     }
     String apiKey = validateApiKey(command.apiKey());
     if (command.monthlyBudgetUsd() != null && command.monthlyBudgetUsd().signum() < 0) {
@@ -561,9 +567,8 @@ public final class ProviderHubService {
   }
 
   /**
-   * True for the built-in adapter catalog entries (as opposed to a custom OpenAI-compatible
-   * endpoint registered by a user admin). Built-in removals are tombstoned per user so catalog
-   * seeding does not recreate them.
+   * True for the built-in adapter catalog entries. Built-in removals are tombstoned per user so
+   * catalog seeding does not recreate them.
    */
   private ProviderAdapter requireAdapter(Provider provider) {
     return adapterRegistry
@@ -580,6 +585,16 @@ public final class ProviderHubService {
             ApplicationException.validation(
                 "CREDENTIAL_REQUIRED",
                 "Add and validate an enabled credential for this provider first."));
+  }
+
+  /** The provider's active API key for billing reports; empty when none is usable. */
+  Optional<CredentialContext> billingCredential(Provider provider) {
+    return pickCredential(credentialRepository.listByProvider(provider.id()))
+        .map(credential -> {
+          CredentialContext context = credentialContext(provider, credential);
+          endpointGuard.validateForCall(context.baseUrl());
+          return context;
+        });
   }
 
   private Optional<ProviderCredential> pickCredential(List<ProviderCredential> credentials) {

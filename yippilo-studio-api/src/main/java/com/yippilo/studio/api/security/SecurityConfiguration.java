@@ -66,10 +66,7 @@ public class SecurityConfiguration {
                     HttpMethod.GET,
                     "/api/v1/system/info",
                     "/api/v1/auth/session",
-                    "/api/v1/social/*/callback",
-                    // Token-gated media relay for publishing platforms (mirrors/Instagram fetch the
-                    // video themselves; the signed token is the credential and expires).
-                    "/api/v1/public/media/*")
+                    "/api/v1/social/*/callback")
                 .permitAll()
                 .requestMatchers(
                     HttpMethod.POST,

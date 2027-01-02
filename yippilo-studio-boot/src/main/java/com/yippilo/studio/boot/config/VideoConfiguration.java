@@ -52,7 +52,7 @@ public class VideoConfiguration {
    */
   @Bean
   public RenderQualityGate renderQualityGate(
-      com.yippilo.studio.application.settings.SystemSettingsService settings,
+      com.yippilo.studio.application.settings.QualityGateSettingsService settings,
       @Value("${yippilo.quality.gate-mode:BLOCK}") String mode) {
     RenderQualityGate.Mode parsed;
     try {

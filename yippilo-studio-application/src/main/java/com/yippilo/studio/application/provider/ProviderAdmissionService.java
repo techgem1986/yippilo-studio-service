@@ -72,7 +72,25 @@ public final class ProviderAdmissionService {
       BigDecimal estimatedCost,
       BigDecimal actualCost,
       CostType costType,
-      UsageSource usageSource) {}
+      UsageSource usageSource,
+      boolean costKnown,
+      int attempts) {
+
+    public SettlementCommand(
+        UUID reservationId,
+        Integer inputTokens,
+        Integer outputTokens,
+        BigDecimal quantity,
+        String unit,
+        BigDecimal estimatedCost,
+        BigDecimal actualCost,
+        CostType costType,
+        UsageSource usageSource) {
+      this(
+          reservationId, inputTokens, outputTokens, quantity, unit, estimatedCost, actualCost,
+          costType, usageSource, true, 1);
+    }
+  }
 
   private final CredentialRepository credentialRepository;
   private final SpendReservationRepository spendRepository;
@@ -524,12 +542,18 @@ public final class ProviderAdmissionService {
                 reservation.idempotencyKey(),
                 reservation.id(),
                 null,
-                now));
+                now,
+                command.costKnown(),
+                command.attempts()));
       }
     });
   }
 
   public void release(UUID reservationId, String failureClass) {
+    release(reservationId, failureClass, 1);
+  }
+
+  public void release(UUID reservationId, String failureClass, int attempts) {
     if (reservationId == null) {
       return;
     }
@@ -598,7 +622,9 @@ public final class ProviderAdmissionService {
                 reservation.idempotencyKey(),
                 reservation.id(),
                 null,
-                now));
+                now,
+                true,
+                attempts));
       }
     });
   }

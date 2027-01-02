@@ -229,7 +229,7 @@ class PublishingJobServiceQualityGateTest {
         .thenReturn(Optional.of(job()), Optional.of(inFlight), Optional.of(inFlight));
     when(accountService.ensureUsable(any())).thenReturn(account());
     when(accountService.accessToken(any())).thenReturn("token");
-    when(mediaDeliveryService.deliverReachable(any(), any(), any(), any()))
+    when(mediaDeliveryService.deliverReachable(any(), any(), any()))
         .thenReturn(new MediaDeliveryPort.DeliveredMedia("https://example.invalid/video", "TEST",
             NOW.plusSeconds(60), null, "object"));
 
@@ -240,6 +240,27 @@ class PublishingJobServiceQualityGateTest {
     org.mockito.InOrder order = org.mockito.Mockito.inOrder(jobRepository, provider);
     order.verify(jobRepository).updateUploadOutcome(JOB_ID, "UPLOAD_STARTED");
     order.verify(provider).beginUpload(any(), any());
+  }
+
+  @Test
+  void allowsRetryOnlyAfterAClearRefusalFromThePlatform() {
+    SocialPublishingProvider provider = mock(SocialPublishingProvider.class);
+    when(provider.platform()).thenReturn(SocialPlatform.YOUTUBE);
+    when(provider.upload(any(), any(), any(), any()))
+        .thenThrow(new SocialPublishingProvider.PublishingProviderException(
+            "PUBLISHER_INVALID_REQUEST", false, false, "HTTP 400"));
+    PublishingJob inFlight = job().withStatus(PublishingStatus.PUBLISHING, NOW);
+    when(jobRepository.findByIdForUpdate(JOB_ID))
+        .thenReturn(Optional.of(job()), Optional.of(inFlight), Optional.of(inFlight));
+    when(accountService.ensureUsable(any())).thenReturn(account());
+    when(accountService.accessToken(any())).thenReturn("token");
+    when(mediaDeliveryService.deliverReachable(any(), any(), any()))
+        .thenReturn(new MediaDeliveryPort.DeliveredMedia("https://example.invalid/video", "TEST",
+            NOW.plusSeconds(60), null, "object"));
+
+    service(RenderQualityGate.reportOnly(), List.of(provider)).publishJob(JOB_ID);
+
+    verify(jobRepository).updateUploadOutcome(JOB_ID, "NOT_PUBLISHED");
   }
 
   @Test
@@ -467,7 +488,7 @@ class PublishingJobServiceQualityGateTest {
     assertThat(outcome.published()).isFalse();
     assertThat(outcome.detail()).contains("CAPTION_OVERLAP");
     // Nothing was delivered to the platform: the gate stops the upload before media delivery.
-    verify(mediaDeliveryService, never()).deliverReachable(any(), any(), any(), any());
+    verify(mediaDeliveryService, never()).deliverReachable(any(), any(), any());
     verify(attemptRepository).complete(any(), any(), any(), any(), any());
   }
 }

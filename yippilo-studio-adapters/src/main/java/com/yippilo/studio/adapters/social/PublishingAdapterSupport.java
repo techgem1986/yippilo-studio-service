@@ -5,6 +5,8 @@ import com.yippilo.studio.application.social.port.SocialPublishingProvider.Publi
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Shared helpers for publishing adapters: session encoding (JSON in the session id so resumable
@@ -14,6 +16,7 @@ import java.util.Map;
 final class PublishingAdapterSupport {
 
   static final Duration TIMEOUT = Duration.ofSeconds(60);
+  private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private PublishingAdapterSupport() {}
 
@@ -56,6 +59,43 @@ final class PublishingAdapterSupport {
         false,
         false,
         "The provider returned HTTP " + status + " during " + operation + ".");
+  }
+
+  /** Same classification, plus the reason Meta's Graph API gave in its error body. */
+  static PublishingProviderException classifyGraph(
+      String operation, SocialHttpTransport.Response response) {
+    PublishingProviderException base = classify(operation, response.status());
+    String reason = graphError(response.text());
+    return reason == null
+        ? base
+        : new PublishingProviderException(
+            base.failureCode(),
+            base.retryable(),
+            base.authenticationFailure(),
+            base.getMessage() + " " + reason);
+  }
+
+  private static String graphError(String body) {
+    try {
+      JsonNode error = JSON.readTree(body).get("error");
+      JsonNode message = error.get("error_user_msg");
+      if (message == null) {
+        message = error.get("message");
+      }
+      String text = message.asString();
+      if (text.length() > 300) {
+        text = text.substring(0, 300);
+      }
+      JsonNode subcode = error.get("error_subcode");
+      return "Meta says: "
+          + text
+          + " (code "
+          + error.get("code").asInt()
+          + (subcode == null ? "" : "/" + subcode.asInt())
+          + ")";
+    } catch (RuntimeException ignored) {
+      return null;
+    }
   }
 
   static Map<String, String> bearer(String token) {

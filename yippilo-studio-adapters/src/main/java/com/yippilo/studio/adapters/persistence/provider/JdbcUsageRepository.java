@@ -26,7 +26,7 @@ public class JdbcUsageRepository implements UsageRepository {
       "id, user_id, credential_id, provider_id, model_id, task, billing_mode, status,"
           + " failure_class, input_tokens, output_tokens, quantity, unit, estimated_cost,"
           + " actual_cost, cost_type, usage_source, currency, idempotency_key, reservation_id,"
-          + " request_id, created_at";
+          + " request_id, created_at, cost_known, attempts";
 
   private final JdbcClient jdbc;
 
@@ -40,9 +40,9 @@ public class JdbcUsageRepository implements UsageRepository {
             "INSERT INTO generation_usage (id, user_id, credential_id, provider_id, model_id,"
                 + " task, billing_mode, status, failure_class, input_tokens, output_tokens,"
                 + " quantity, unit, estimated_cost, actual_cost, cost_type, usage_source, currency,"
-                + " idempotency_key, reservation_id, request_id, created_at)"
+                + " idempotency_key, reservation_id, request_id, created_at, cost_known, attempts)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                + " ?::timestamptz)")
+                + " ?::timestamptz, ?, ?)")
         .params(
             usage.id(),
             usage.userId(),
@@ -65,7 +65,9 @@ public class JdbcUsageRepository implements UsageRepository {
             usage.idempotencyKey(),
             usage.reservationId(),
             usage.requestId(),
-            JsonCodec.toDb(usage.createdAt()))
+            JsonCodec.toDb(usage.createdAt()),
+            usage.costKnown(),
+            usage.attempts())
         .update();
   }
 
@@ -156,6 +158,8 @@ public class JdbcUsageRepository implements UsageRepository {
         rs.getString("idempotency_key"),
         rs.getObject("reservation_id", UUID.class),
         rs.getString("request_id"),
-        JsonCodec.toInstant(rs.getObject("created_at", OffsetDateTime.class)));
+        JsonCodec.toInstant(rs.getObject("created_at", OffsetDateTime.class)),
+        rs.getBoolean("cost_known"),
+        rs.getInt("attempts"));
   }
 }

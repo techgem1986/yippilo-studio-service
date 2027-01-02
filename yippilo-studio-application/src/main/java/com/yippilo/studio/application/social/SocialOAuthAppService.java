@@ -11,7 +11,6 @@ import com.yippilo.studio.application.shared.port.TransactionRunner;
 import com.yippilo.studio.application.social.port.OAuthAppCredentials;
 import com.yippilo.studio.application.social.port.SocialOAuthApp;
 import com.yippilo.studio.application.social.port.SocialOAuthAppRepository;
-import com.yippilo.studio.application.social.port.SocialOAuthCredentialSource;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -22,16 +21,14 @@ import java.util.UUID;
 
 /**
  * Platform-level OAuth developer app credentials (FR-SOC-001/004/007). In a multi-tenant deployment
- * one Google/Meta app serves every user: the operator configures it once (environment variables) or
- * a user administrator stores it in-app, encrypted at rest, so end users only ever click "Connect".
- * Secrets are never returned — callers see a masked view.
+ * one Google/Meta app serves every user: an administrator stores it in-app, encrypted at rest, so
+ * end users only ever click "Connect". Secrets are never returned — callers see a masked view.
  */
 public final class SocialOAuthAppService {
 
   /** Providers an app can be configured for (Google covers YouTube, Meta covers FB + Instagram). */
   public static final List<String> PROVIDERS = List.of("google", "meta");
 
-  public static final String SOURCE_ENVIRONMENT = "ENVIRONMENT";
   public static final String SOURCE_APP_SETTINGS = "APP_SETTINGS";
   public static final String SOURCE_NONE = "NONE";
 
@@ -44,7 +41,6 @@ public final class SocialOAuthAppService {
       Instant updatedAt) {}
 
   private final SocialOAuthAppRepository repository;
-  private final SocialOAuthCredentialSource environment;
   private final SecretCipher secretCipher;
   private final AdminGuard adminGuard;
   private final TransactionRunner transactions;
@@ -53,14 +49,12 @@ public final class SocialOAuthAppService {
 
   public SocialOAuthAppService(
       SocialOAuthAppRepository repository,
-      SocialOAuthCredentialSource environment,
       SecretCipher secretCipher,
       AdminGuard adminGuard,
       TransactionRunner transactions,
       AuditPort auditPort,
       Clock clock) {
     this.repository = repository;
-    this.environment = environment;
     this.secretCipher = secretCipher;
     this.adminGuard = adminGuard;
     this.transactions = transactions;
@@ -74,32 +68,32 @@ public final class SocialOAuthAppService {
     return PROVIDERS.stream().map(this::view).toList();
   }
 
-  /** Stores (or replaces) the app credentials for a provider; requires a user ADMIN. */
+  /** Stores (or replaces) the app credentials; a blank secret preserves an existing one. */
   public OAuthAppView save(
       UUID actorUserId, UUID userId, String provider, String clientId, String clientSecret) {
     adminGuard.requireAdmin(actorUserId);
     String normalized = normalizeProvider(provider);
-    if (environment.resolve(normalized).isPresent()) {
-      throw ApplicationException.conflict(
-          "OAUTH_APP_LOCKED_BY_ENVIRONMENT",
-          "This deployment configures the "
-              + normalized
-              + " OAuth app through environment variables; in-app app settings are disabled.");
-    }
     String id = clientId == null ? "" : clientId.trim();
     String secret = clientSecret == null ? "" : clientSecret.trim();
     if (id.isEmpty() || id.length() > 255) {
       throw ApplicationException.validation(
           "INVALID_OAUTH_APP", "clientId is required and must be at most 255 characters.");
     }
-    if (secret.isEmpty()) {
-      throw ApplicationException.validation(
-          "INVALID_OAUTH_APP", "clientSecret is required to store the " + normalized + " app.");
-    }
-    SecretCipher.EncryptedSecret encrypted = encrypt(normalized, secret);
     Instant now = clock.instant();
     SocialOAuthApp stored =
         transactions.inTransaction(() -> {
+          SocialOAuthApp existing =
+              secret.isEmpty() ? repository.findByProvider(normalized).orElse(null) : null;
+          if (secret.isEmpty() && existing == null) {
+            throw ApplicationException.validation(
+                "INVALID_OAUTH_APP",
+                "clientSecret is required when configuring an app for the first time.");
+          }
+          SecretCipher.EncryptedSecret encrypted =
+              secret.isEmpty()
+                  ? new SecretCipher.EncryptedSecret(
+                      existing.encryptedClientSecret(), existing.secretKeyVersion())
+                  : encrypt(normalized, secret);
           SocialOAuthApp saved =
               repository.upsert(
                   new SocialOAuthApp(
@@ -122,7 +116,7 @@ public final class SocialOAuthAppService {
     return viewOf(stored);
   }
 
-  /** Removes the stored app credentials for a provider (falls back to the environment, if any). */
+  /** Removes the stored app credentials for a provider. */
   public List<OAuthAppView> clear(UUID actorUserId, UUID userId, String provider) {
     adminGuard.requireAdmin(actorUserId);
     String normalized = normalizeProvider(provider);
@@ -141,19 +135,11 @@ public final class SocialOAuthAppService {
     return list(actorUserId, userId);
   }
 
-  /**
-   * Effective credentials used to build authorization URLs and exchange codes: environment first,
-   * then the stored app settings. Never logged or returned to clients.
-   */
+  /** Effective credentials used to build authorization URLs and exchange codes. */
   public Optional<OAuthAppCredentials> effectiveCredentials(String provider) {
     String normalized = normalizeProviderOrNull(provider);
     if (normalized == null) {
       return Optional.empty();
-    }
-    Optional<OAuthAppCredentials> fromEnvironment =
-        environment.resolve(normalized).filter(OAuthAppCredentials::complete);
-    if (fromEnvironment.isPresent()) {
-      return fromEnvironment;
     }
     return repository
         .findByProvider(normalized)
@@ -161,14 +147,11 @@ public final class SocialOAuthAppService {
         .filter(OAuthAppCredentials::complete);
   }
 
-  /** Where the effective credentials come from: ENVIRONMENT, APP_SETTINGS or NONE. */
+  /** Where the effective credentials come from: APP_SETTINGS or NONE. */
   public String credentialSource(String provider) {
     String normalized = normalizeProviderOrNull(provider);
     if (normalized == null) {
       return SOURCE_NONE;
-    }
-    if (environment.resolve(normalized).filter(OAuthAppCredentials::complete).isPresent()) {
-      return SOURCE_ENVIRONMENT;
     }
     boolean stored =
         repository
@@ -180,17 +163,7 @@ public final class SocialOAuthAppService {
   }
 
   private OAuthAppView view(String provider) {
-    Optional<OAuthAppCredentials> fromEnvironment =
-        environment.resolve(provider).filter(OAuthAppCredentials::complete);
     Optional<SocialOAuthApp> stored = repository.findByProvider(provider);
-    if (fromEnvironment.isPresent()) {
-      return new OAuthAppView(
-          provider,
-          fromEnvironment.get().clientId(),
-          true,
-          SOURCE_ENVIRONMENT,
-          stored.map(SocialOAuthApp::updatedAt).orElse(null));
-    }
     return stored
         .map(this::viewOf)
         .orElseGet(() -> new OAuthAppView(provider, null, false, SOURCE_NONE, null));

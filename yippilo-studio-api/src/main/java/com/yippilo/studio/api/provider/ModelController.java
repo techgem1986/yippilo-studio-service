@@ -89,6 +89,19 @@ public class ModelController {
         routingService.setModelCapabilities(context.userId(), context.userId(), id, capabilities));
   }
 
+  @PutMapping("/{id}/pricing")
+  @Operation(summary = "Set the USD prices used to estimate a model's cost; empty restores defaults")
+  public ProviderModelResponse setPricing(
+      @PathVariable UUID id,
+      @RequestBody java.util.Map<String, java.math.BigDecimal> prices,
+      Authentication authentication,
+      HttpServletRequest request) {
+    UserContext context = contextResolver.resolve(authentication, request);
+    context.requireAdmin();
+    return ProviderModelResponse.from(
+        routingService.setModelPricing(context.userId(), context.userId(), id, prices));
+  }
+
   @GetMapping("/task-mapping")
   @Operation(summary = "Task-to-model routing with explicit fallback, timeout and retry policies")
   public List<TaskMappingResponse> listTaskMappings(

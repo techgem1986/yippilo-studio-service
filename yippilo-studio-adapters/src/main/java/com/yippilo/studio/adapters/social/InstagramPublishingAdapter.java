@@ -1,6 +1,6 @@
 package com.yippilo.studio.adapters.social;
 
-import static com.yippilo.studio.adapters.social.PublishingAdapterSupport.classify;
+import static com.yippilo.studio.adapters.social.PublishingAdapterSupport.classifyGraph;
 import static com.yippilo.studio.adapters.social.PublishingAdapterSupport.requireUnexpired;
 
 import com.yippilo.studio.application.social.port.SocialPublishingProvider;
@@ -112,7 +112,7 @@ public class InstagramPublishingAdapter implements SocialPublishingProvider {
               form(createForm),
               PublishingAdapterSupport.TIMEOUT);
       if (!created.success()) {
-        throw classify("Instagram container creation", created.status());
+        throw classifyGraph("Instagram container creation", created);
       }
       containerId = text(JSON.readTree(created.text()), "id");
     } catch (SocialHttpTransport.SocialHttpException exception) {
@@ -140,7 +140,7 @@ public class InstagramPublishingAdapter implements SocialPublishingProvider {
               form(Map.of("creation_id", containerId)),
               PublishingAdapterSupport.TIMEOUT);
       if (!published.success()) {
-        throw classify("Instagram container publish", published.status());
+        throw classifyGraph("Instagram container publish", published);
       }
       mediaId = text(JSON.readTree(published.text()), "id");
     } catch (SocialHttpTransport.SocialHttpException exception) {

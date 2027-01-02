@@ -113,7 +113,7 @@ class SocialAccountServiceTest {
         .thenThrow(
             new OAuthProviderException(
                 "OAUTH_PROVIDER_NOT_CONFIGURED",
-                "Google OAuth is not configured (set YIPPILO_SOCIAL_GOOGLE_CLIENT_ID/SECRET)."));
+                "Google OAuth is not configured. Configure it under Admin Settings, Social OAuth Apps."));
 
     assertThatThrownBy(() -> service.startConnect(USER, USER, SocialPlatform.YOUTUBE, null))
         .isInstanceOf(ApplicationException.class)
@@ -121,7 +121,7 @@ class SocialAccountServiceTest {
           ApplicationException exception = (ApplicationException) thrown;
           assertThat(exception.code()).isEqualTo("OAUTH_PROVIDER_NOT_CONFIGURED");
           assertThat(exception.category()).isEqualTo(ErrorCategory.SERVICE_UNAVAILABLE);
-          assertThat(exception.getMessage()).contains("YIPPILO_SOCIAL_GOOGLE_CLIENT_ID");
+          assertThat(exception.getMessage()).contains("Admin Settings, Social OAuth Apps");
         });
   }
 

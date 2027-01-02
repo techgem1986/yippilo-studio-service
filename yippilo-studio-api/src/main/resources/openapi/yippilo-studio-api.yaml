@@ -222,7 +222,7 @@ paths:
                 items: { $ref: '#/components/schemas/Provider' }
     post:
       tags: [Providers]
-      summary: Register a provider, including custom OpenAI-compatible endpoints (FR-AI-001, FR-AI-015)
+      summary: Register a provider from the supported adapter catalog (FR-AI-001)
       requestBody:
         required: true
         content:
@@ -310,7 +310,7 @@ paths:
                 items: { $ref: '#/components/schemas/Credential' }
     post:
       tags: [Providers]
-      summary: Add an encrypted credential (BYOK or MANAGED; FR-BILL-001, FR-BILL-002)
+      summary: Add an encrypted BYOK credential
       requestBody:
         required: true
         content:
@@ -796,23 +796,6 @@ paths:
       tags: [Social]
       summary: Disconnect an account and revoke stored tokens
       responses: { '204': { description: Disconnected } }
-  /api/v1/social/media-delivery:
-    get:
-      tags: [Social]
-      summary: Current media-delivery configuration and readiness
-      responses: { '200': { description: Delivery mode, content: { application/json: { schema: { $ref: '#/components/schemas/MediaDeliveryConfig' } } } } }
-    put:
-      tags: [Social]
-      summary: Configure direct public HTTPS, temporary signed hosting or hosted relay
-      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MediaDeliveryConfig' } } } }
-      responses: { '200': { description: Updated mode, content: { application/json: { schema: { $ref: '#/components/schemas/MediaDeliveryConfig' } } } } }
-  /api/v1/public/media/{token}:
-    get:
-      tags: [Social]
-      summary: Public, token-gated relay serving a rendered video to a publishing platform (HOSTED_RELAY)
-      description: No session; the expiring signed token is the credential. Honours Range requests (206).
-      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
-      responses: { '200': { description: Video, content: { video/mp4: { schema: { type: string, format: binary } } } }, '206': { description: Partial content }, '404': { $ref: '#/components/responses/Problem' } }
   /api/v1/publishing/jobs:
     get:
       tags: [Publishing]
@@ -989,7 +972,7 @@ paths:
   /api/v1/billing/accounts:
     get:
       tags: [Billing]
-      summary: Separate BYOK and managed billing accounts (FR-AI-013, FR-BILL-001, FR-BILL-002)
+      summary: Billing accounts grouped by credential mode
       responses: { '200': { description: Accounts, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/BillingAccount' } } } } } }
   /api/v1/billing/credits:
     get:
@@ -1092,26 +1075,11 @@ paths:
       tags: [System]
       summary: Recent account activity feed
       responses: { '200': { description: Activity, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ActivityEvent' } } } } } }
-  /api/v1/settings:
-    get:
-      tags: [Settings]
-      summary: Runtime settings (renderer, billing mode, storage bucket, key version)
-      responses: { '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } } }
-    put:
-      tags: [Settings]
-      summary: Update runtime settings (no secrets)
-      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
-      responses: { '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } } }
   /api/v1/settings/encryption/rotate:
     post:
       tags: [Settings]
       summary: Transactionally re-encrypt credentials and tokens under a new key version (FR-AUTH-004)
       responses: { '200': { description: New key version, content: { application/json: { schema: { $ref: '#/components/schemas/KeyRotationResponse' } } } }, '409': { $ref: '#/components/responses/Problem' } }
-  /api/v1/settings/reset:
-    post:
-      tags: [Settings]
-      summary: Reset seeded data (development/test profiles only; 404 in production profiles)
-      responses: { '204': { description: Reset }, '403': { $ref: '#/components/responses/Problem' } }
   /api/v1/videos/library:
     get:
       tags: [Videos]
@@ -1146,21 +1114,102 @@ paths:
         '200': { description: Usage overview, content: { application/json: { schema: { $ref: '#/components/schemas/AdminUsageOverview' } } } }
         '400': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
-  /api/v1/admin/settings:
+  /api/v1/admin/usage/exchange-rate:
     get:
-      tags: [Settings]
-      summary: Admin runtime settings (alias of /api/v1/settings; ADMIN)
+      tags: [Admin]
+      summary: USD to INR rate used to display costs (ADMIN), refreshed every 12 hours
       responses:
-        '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+        '200':
+          description: Rate; rate and asOf are null while no rate is available
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [base, quote]
+                properties:
+                  base: { type: string }
+                  quote: { type: string }
+                  rate: { type: number, nullable: true }
+                  asOf: { type: string, format: date, nullable: true }
+        '403': { $ref: '#/components/responses/Problem' }
+  /api/v1/admin/usage/billing:
+    get:
+      tags: [Admin]
+      summary: Billing and usage reported by each configured AI provider (ADMIN), cached for 15 minutes
+      parameters:
+        - { name: range, in: query, schema: { type: string, enum: [LAST_24_HOURS, LAST_7_DAYS, LAST_30_DAYS, LAST_2_MONTHS], default: LAST_7_DAYS } }
+        - { name: refresh, in: query, schema: { type: boolean, default: false } }
+      responses:
+        '200': { description: One report per configured provider, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ProviderBilling' } } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /api/v1/admin/firebase-storage:
+    get:
+      tags: [Admin]
+      summary: Masked Firebase Storage setting used to stage Instagram/Facebook videos (ADMIN)
+      responses:
+        '200': { description: Setting }
         '403': { $ref: '#/components/responses/Problem' }
     put:
-      tags: [Settings]
-      summary: Update runtime settings (no secrets; ADMIN)
-      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+      tags: [Admin]
+      summary: Verify and save the service account key and bucket (ADMIN); a blank key keeps the stored one
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bucket]
+              properties:
+                serviceAccountJson: { type: string, writeOnly: true }
+                bucket: { type: string }
       responses:
-        '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+        '200': { description: Saved }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [Admin]
+      summary: Remove the Firebase Storage setting (ADMIN)
+      responses:
+        '204': { description: Removed }
+        '403': { $ref: '#/components/responses/Problem' }
+  /api/v1/admin/google-cloud-billing:
+    get:
+      tags: [Admin]
+      summary: Masked Google Cloud billing setting (ADMIN)
+      responses:
+        '200': { description: Setting, content: { application/json: { schema: { $ref: '#/components/schemas/GoogleCloudBilling' } } } }
+        '403': { $ref: '#/components/responses/Problem' }
+    put:
+      tags: [Admin]
+      summary: Save the service account key and billing export table (ADMIN); a blank key keeps the stored one
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [exportTable]
+              properties:
+                serviceAccountJson: { type: string, writeOnly: true }
+                exportTable: { type: string, example: my-project.billing_export.gcp_billing_export_v1_000000 }
+      responses:
+        '200': { description: Saved setting, content: { application/json: { schema: { $ref: '#/components/schemas/GoogleCloudBilling' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [Admin]
+      summary: Remove the Google Cloud billing setting (ADMIN)
+      responses:
+        '204': { description: Removed }
         '403': { $ref: '#/components/responses/Problem' }
   /api/v1/admin/settings/quality-gate:
+    get:
+      tags: [Settings]
+      summary: Current publication quality enforcement setting (ADMIN)
+      responses:
+        '200': { description: Quality gate setting, content: { application/json: { schema: { $ref: '#/components/schemas/QualityGateSettings' } } } }
+        '403': { $ref: '#/components/responses/Problem' }
     put:
       tags: [Settings]
       summary: Enable or disable quality gate enforcement (ADMIN)
@@ -1173,7 +1222,7 @@ paths:
               required: [enabled]
               properties: { enabled: { type: boolean } }
       responses:
-        '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/SystemSettings' } } } }
+        '200': { description: Quality gate setting, content: { application/json: { schema: { $ref: '#/components/schemas/QualityGateSettings' } } } }
         '403': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
@@ -1358,7 +1407,7 @@ components:
       properties:
         providerId: { type: string, format: uuid }
         credentialName: { type: string, maxLength: 120 }
-        billingMode: { type: string, enum: [BYOK, MANAGED] }
+        billingMode: { type: string, enum: [BYOK] }
         apiKey: { type: string, writeOnly: true }
         monthlyBudgetUsd: { type: number, minimum: 0 }
     BudgetRequest:
@@ -1690,17 +1739,16 @@ components:
       properties: { platform: { type: string }, authorizationUrl: { type: string, format: uri }, stateExpiresAt: { type: string, format: date-time }, scopes: { type: array, items: { type: string } } }
     PlatformReadiness:
       type: object
-      properties: { platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, provider: { type: string, nullable: true }, configured: { type: boolean }, credentialSource: { type: string, enum: [ENVIRONMENT, APP_SETTINGS, NONE] }, redirectUri: { type: string, format: uri }, authorizationEndpoint: { type: string, format: uri, nullable: true }, scopes: { type: array, items: { type: string } } }
+      properties: { platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, provider: { type: string, nullable: true }, configured: { type: boolean }, credentialSource: { type: string, enum: [APP_SETTINGS, NONE] }, redirectUri: { type: string, format: uri }, authorizationEndpoint: { type: string, format: uri, nullable: true }, scopes: { type: array, items: { type: string } } }
     SocialOAuthApp:
       type: object
-      properties: { provider: { type: string, enum: [google, meta] }, clientId: { type: string, nullable: true }, secretConfigured: { type: boolean }, source: { type: string, enum: [ENVIRONMENT, APP_SETTINGS, NONE] }, updatedAt: { type: string, format: date-time, nullable: true } }
+      properties: { provider: { type: string, enum: [google, meta] }, clientId: { type: string, nullable: true }, secretConfigured: { type: boolean }, source: { type: string, enum: [APP_SETTINGS, NONE] }, updatedAt: { type: string, format: date-time, nullable: true } }
     SocialOAuthAppRequest:
       type: object
       required: [clientId, clientSecret]
-      properties: { clientId: { type: string, maxLength: 255 }, clientSecret: { type: string, writeOnly: true } }
-    MediaDeliveryConfig:
-      type: object
-      properties: { mode: { type: string, enum: [DIRECT_PUBLIC_HTTPS, TEMPORARY_SIGNED_HOSTING, HOSTED_RELAY] }, publicBaseUrl: { type: string, format: uri, nullable: true }, signedUrlTtlSeconds: { type: integer, minimum: 60, maximum: 86400 }, reachabilityVerifiedAt: { type: string, format: date-time, nullable: true } }
+      properties:
+        clientId: { type: string, maxLength: 255 }
+        clientSecret: { type: string, writeOnly: true, description: "Required for first configuration; blank preserves the existing encrypted secret." }
     PublishingJob:
       type: object
       properties: { id: { type: string, format: uuid }, userId: { type: string, format: uuid }, videoProjectId: { type: string, format: uuid }, socialAccountId: { type: string, format: uuid }, platform: { type: string, enum: [YOUTUBE, FACEBOOK, INSTAGRAM] }, scheduledAt: { type: string, format: date-time }, status: { type: string, enum: [DRAFT, SCHEDULED, APPROVAL_REQUIRED, PUBLISHING, PUBLISHED, FAILED, CANCELLED] }, approvalStatus: { type: string, enum: [PENDING, APPROVED, REJECTED, NOT_REQUIRED] }, externalPostId: { type: string, nullable: true }, retryCount: { type: integer }, lastError: { type: string, nullable: true }, caption: { type: string }, title: { type: string, nullable: true }, privacy: { type: string, nullable: true }, createdAt: { type: string, format: date-time } }
@@ -1771,9 +1819,10 @@ components:
     ActivityEvent:
       type: object
       properties: { id: { type: string, format: uuid }, at: { type: string, format: date-time }, kind: { type: string }, message: { type: string } }
-    SystemSettings:
+    QualityGateSettings:
       type: object
-      properties: { encryptionKeyVersion: { type: string }, renderWorkerConcurrency: { type: integer }, aiBillingMode: { type: string, enum: [HYBRID, BYOK_ONLY] }, qualityGateEnabled: { type: boolean }, videoRenderer: { type: string, enum: [FFMPEG] }, storageBucket: { type: string }, apiMode: { type: string, enum: [mock, http] } }
+      required: [qualityGateEnabled]
+      properties: { qualityGateEnabled: { type: boolean } }
     ReasonRequest:
       type: object
       properties: { reason: { type: string, maxLength: 500 } }
@@ -1802,6 +1851,50 @@ components:
         spend: { type: number }
         videosCreated: { type: integer }
         videosPublished: { type: integer }
+    ProviderBilling:
+      type: object
+      required: [providerId, providerCode, providerName, consoleUrl, fetchedAt, report]
+      properties:
+        providerId: { type: string, format: uuid }
+        providerCode: { type: string }
+        providerName: { type: string }
+        consoleUrl: { type: string, format: uri }
+        fetchedAt: { type: string, format: date-time }
+        report:
+          type: object
+          required: [status, metrics, daily]
+          properties:
+            status: { type: string, enum: [AVAILABLE, NOT_CONFIGURED, PERMISSION_REQUIRED, UNAVAILABLE] }
+            message: { type: string, nullable: true }
+            currency: { type: string, nullable: true }
+            totalCost: { type: number, nullable: true }
+            metrics:
+              type: array
+              items:
+                type: object
+                properties:
+                  label: { type: string }
+                  value: { type: string, nullable: true }
+                  amount: { type: number, nullable: true, description: Money part, shown after value }
+                  currency: { type: string, nullable: true }
+            daily:
+              type: array
+              items:
+                type: object
+                properties:
+                  date: { type: string, format: date }
+                  cost: { type: number, nullable: true }
+                  quantity: { type: number, nullable: true }
+                  unit: { type: string, nullable: true }
+    GoogleCloudBilling:
+      type: object
+      required: [configured]
+      properties:
+        configured: { type: boolean }
+        clientEmail: { type: string, nullable: true }
+        projectId: { type: string, nullable: true }
+        exportTable: { type: string, nullable: true }
+        updatedAt: { type: string, format: date-time, nullable: true }
     AdminUsageOverview:
       type: object
       properties:

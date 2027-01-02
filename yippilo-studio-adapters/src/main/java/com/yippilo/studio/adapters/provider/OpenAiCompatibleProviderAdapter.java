@@ -26,7 +26,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -35,7 +34,6 @@ import tools.jackson.databind.JsonNode;
  * /images/generations} with inline base64 responses. Capability detection for remote models is
  * conservative (TEXT unless the model name clearly indicates another modality).
  */
-@Component
 public class OpenAiCompatibleProviderAdapter
     implements ProviderAdapter, TextGenerationProvider, ImageGenerationProvider {
 

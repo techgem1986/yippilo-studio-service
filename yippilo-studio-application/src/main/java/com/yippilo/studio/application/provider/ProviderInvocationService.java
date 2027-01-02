@@ -43,6 +43,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -584,18 +585,24 @@ public final class ProviderInvocationService {
           "This idempotency key already completed. Reuse the stored result instead of calling the provider again.");
     }
     T result;
+    AtomicInteger attempts = new AtomicInteger();
     try {
       String apiKey = decrypt(provider, credential);
       endpointGuard.validateForCall(toUri(provider.baseUrl()));
       CredentialContext credentialContext =
           new CredentialContext(toUri(provider.baseUrl()), apiKey, mapping.timeoutSeconds());
       result =
-          callWithRetries(mapping.maxRetries(), () -> call.call(adapter, model, credentialContext));
+          callWithRetries(
+              mapping.maxRetries(),
+              () -> {
+                attempts.incrementAndGet();
+                return call.call(adapter, model, credentialContext);
+              });
     } catch (ProviderCallException exception) {
-      recordFailure(admission.reservationId(), exception.failureType());
+      recordFailure(admission.reservationId(), exception.failureType(), attempts.get());
       throw ProviderErrors.toApplicationException(exception);
     } catch (ApplicationException exception) {
-      admissionService.release(admission.reservationId(), exception.code());
+      admissionService.release(admission.reservationId(), exception.code(), attempts.get());
       throw exception;
     } catch (RuntimeException exception) {
       admissionService.markUncertain(admission.reservationId());
@@ -611,7 +618,12 @@ public final class ProviderInvocationService {
             plan.estimatedCost(),
             null,
             CostType.ESTIMATED,
-            UsageSource.ESTIMATED));
+            // Images and characters are counted exactly; durations are only what was asked for.
+            "image".equals(plan.unit()) || "character".equals(plan.unit())
+                ? UsageSource.MEASURED
+                : UsageSource.ESTIMATED,
+            plan.costKnown(),
+            attempts.get()));
     return new MediaInvocationOutcome<>(
         result,
         provider.id(),
@@ -743,18 +755,19 @@ public final class ProviderInvocationService {
         new CallContext(
             provider, model, credential, mapping, command, maxOutputTokens, idempotencyKey);
     TextGenerationProvider.TextGenerationResult result;
+    AtomicInteger attempts = new AtomicInteger();
     try {
-      result = callWithRetries(textProvider, context);
+      result = callWithRetries(textProvider, context, attempts);
     } catch (ProviderCallException exception) {
-      recordFailure(reservationId, exception.failureType());
+      recordFailure(reservationId, exception.failureType(), attempts.get());
       throw ProviderErrors.toApplicationException(exception);
     } catch (ManagedBillingGateway.ManagedGatewayException exception) {
-      recordFailure(reservationId, exception.failureType());
+      recordFailure(reservationId, exception.failureType(), attempts.get());
       throw ProviderErrors.toApplicationException(
           new ProviderCallException(
               exception.failureType(), exception.retryable(), exception.getMessage()));
     } catch (ApplicationException exception) {
-      admissionService.release(reservationId, exception.code());
+      admissionService.release(reservationId, exception.code(), attempts.get());
       throw exception;
     } catch (RuntimeException exception) {
       admissionService.markUncertain(reservationId);
@@ -802,7 +815,9 @@ public final class ProviderInvocationService {
             estimatedFinal,
             actualCost,
             costType,
-            usageSource));
+            usageSource,
+            CostCalculator.estimateText(model.pricing(), inputTokens, outputTokens).isPresent(),
+            attempts.get()));
     return new TextInvocationOutcome(
         result,
         provider.id(),
@@ -814,18 +829,19 @@ public final class ProviderInvocationService {
         reservationId);
   }
 
-  private void recordFailure(UUID reservationId, ProviderFailureType failureType) {
+  private void recordFailure(
+      UUID reservationId, ProviderFailureType failureType, int attempts) {
     if (ProviderErrors.outcomeUncertain(failureType)) {
       admissionService.markUncertain(reservationId);
     } else {
-      admissionService.release(reservationId, failureType.name());
+      admissionService.release(reservationId, failureType.name(), attempts);
     }
   }
 
   private TextGenerationProvider.TextGenerationResult callWithRetries(
-      TextGenerationProvider textProvider, CallContext context) {
+      TextGenerationProvider textProvider, CallContext context, AtomicInteger attempts) {
     if (context.credential().billingMode() == BillingMode.MANAGED) {
-      return callManaged(context);
+      return callManaged(context, attempts);
     }
     String apiKey = decrypt(context.provider(), context.credential());
     endpointGuard.validateForCall(toUri(context.provider().baseUrl()));
@@ -843,6 +859,7 @@ public final class ProviderInvocationService {
     int attempt = 0;
     while (true) {
       try {
+        attempts.incrementAndGet();
         return textProvider.generate(request);
       } catch (ProviderCallException exception) {
         if (ProviderErrors.safeToRetry(exception) && attempt < context.mapping().maxRetries()) {
@@ -855,7 +872,8 @@ public final class ProviderInvocationService {
     }
   }
 
-  private TextGenerationProvider.TextGenerationResult callManaged(CallContext context) {
+  private TextGenerationProvider.TextGenerationResult callManaged(
+      CallContext context, AtomicInteger attempts) {
     ManagedBillingGateway.ManagedGatewayRequest request =
         new ManagedBillingGateway.ManagedGatewayRequest(
             context.command().userId(),
@@ -872,6 +890,7 @@ public final class ProviderInvocationService {
     int attempt = 0;
     while (true) {
       try {
+        attempts.incrementAndGet();
         ManagedBillingGateway.ManagedGatewayResult response = managedBillingGateway.invoke(request);
         boolean reported = response.inputTokens() != null && response.outputTokens() != null;
         TokenUsage usage =

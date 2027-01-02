@@ -25,11 +25,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 /** Deepgram adapter for transcription (FR-MEDIA-007) and speech synthesis (FR-MEDIA-005). */
-@Component
 public class DeepgramProviderAdapter
     implements ProviderAdapter, SpeechRecognitionProvider, SpeechGenerationProvider {
 

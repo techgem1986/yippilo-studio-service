@@ -1,10 +1,8 @@
 package com.yippilo.studio.api.social;
 
-import com.yippilo.studio.application.social.MediaDeliveryService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.social.SocialAnalyticsService;
 import com.yippilo.studio.application.social.SocialOAuthAppService;
-import com.yippilo.studio.domain.social.MediaDeliveryConfig;
 import com.yippilo.studio.domain.social.SocialAccount;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -101,29 +99,6 @@ public final class SocialDtos {
           start.scopes());
     }
   }
-
-  public record MediaDeliveryConfigResponse(
-      String mode,
-      String publicBaseUrl,
-      int signedUrlTtlSeconds,
-      Instant reachabilityVerifiedAt,
-      boolean ready,
-      String detail) {
-
-    public static MediaDeliveryConfigResponse from(MediaDeliveryService.DeliveryView view) {
-      MediaDeliveryConfig config = view.config();
-      return new MediaDeliveryConfigResponse(
-          config.mode().name(),
-          config.publicBaseUrl(),
-          config.signedUrlTtlSeconds(),
-          config.reachabilityVerifiedAt(),
-          view.ready(),
-          view.detail());
-    }
-  }
-
-  public record MediaDeliveryRequest(
-      String mode, String publicBaseUrl, Integer signedUrlTtlSeconds) {}
 
   public record AnalyticsOverviewResponse(
       long totalViews,

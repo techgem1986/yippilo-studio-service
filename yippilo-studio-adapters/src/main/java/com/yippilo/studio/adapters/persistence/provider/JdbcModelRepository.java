@@ -25,7 +25,8 @@ public class JdbcModelRepository implements ModelRepository {
 
   private static final String COLUMNS =
       "id, provider_id, external_model_id, display_name, model_type, capabilities,"
-          + " capabilities_source, pricing_metadata, enabled, latency_ms, discovered_at";
+          + " capabilities_source, pricing_metadata, price_override, enabled, latency_ms,"
+          + " discovered_at";
 
   private final JdbcClient jdbc;
   private final JsonCodec json = new JsonCodec();
@@ -129,6 +130,15 @@ public class JdbcModelRepository implements ModelRepository {
         .update();
   }
 
+  @Override
+  public void updatePriceOverride(UUID id, Map<String, Object> pricing, Instant now) {
+    jdbc.sql(
+            "UPDATE provider_models SET price_override = ?::jsonb, updated_at = ?::timestamptz"
+                + " WHERE id = ?")
+        .params(pricing == null ? null : json.write(pricing), JsonCodec.toDb(now), id)
+        .update();
+  }
+
   private String capabilitiesJson(ProviderModel model) {
     return json.write(model.capabilities().stream().map(Enum::name).toList());
   }
@@ -138,7 +148,9 @@ public class JdbcModelRepository implements ModelRepository {
         json.readStringList(rs.getString("capabilities")).stream()
             .map(Capability::valueOf)
             .toList();
-    Map<String, Object> pricing = json.readMap(rs.getString("pricing_metadata"));
+    String override = rs.getString("price_override");
+    Map<String, Object> pricing =
+        json.readMap(override != null ? override : rs.getString("pricing_metadata"));
     return new ProviderModel(
         rs.getObject("id", UUID.class),
         rs.getObject("provider_id", UUID.class),

@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -46,6 +47,14 @@ import java.util.UUID;
  * reachable, and records an attempt; a completed upload is never re-sent.
  */
 public final class PublishingJobService {
+
+  /** Failures that are an HTTP refusal of the request, as opposed to an unknown outcome. */
+  private static final Set<String> DEFINITE_REFUSALS =
+      Set.of(
+          "PUBLISHER_INVALID_REQUEST",
+          "PUBLISHER_AUTH_FAILED",
+          "PUBLISHER_RATE_LIMITED",
+          "FACEBOOK_PAGE_TOKEN_UNAVAILABLE");
 
   /** Command to create a publishing job (scheduled or approval-gated). */
   public record CreatePublishingJobCommand(
@@ -475,6 +484,7 @@ public final class PublishingJobService {
    * Publishes all SCHEDULED jobs whose scheduled time has arrived (scheduler/worker entry point).
    */
   public List<PublishOutcome> publishDue() {
+    mediaDeliveryService.purgeStale();
     List<PublishOutcome> outcomes = new ArrayList<>();
     for (PublishingJob job : jobRepository.listDue(clock.instant())) {
       try {
@@ -546,7 +556,7 @@ public final class PublishingJobService {
       provider.validateMetadata(metadata);
       delivered =
           mediaDeliveryService.deliverReachable(
-              claimed.userId(), render.outputObjectKey(), "video/mp4", claimed.platform());
+              render.outputObjectKey(), "video/mp4", claimed.platform());
       MediaUrl mediaUrl =
           new MediaUrl(
               delivered.url(),
@@ -565,6 +575,10 @@ public final class PublishingJobService {
       });
       UploadSession session = provider.beginUpload(credentials, metadata);
       PublishResult result = provider.upload(credentials, session, metadata, mediaUrl);
+      if (result.mediaStillNeeded()) {
+        // The platform may still be downloading it; the stale purge removes it later.
+        delivered = null;
+      }
       PublishingJob published =
           transition(
               claimed.userId(),
@@ -577,6 +591,11 @@ public final class PublishingJobService {
       return new PublishOutcome(published, true, result.detail());
     } catch (PublishingProviderException exception) {
       String reason = exception.failureCode() + ": " + exception.getMessage();
+      if (DEFINITE_REFUSALS.contains(exception.failureCode())) {
+        // The platform refused the request, so nothing was posted and a retry is safe.
+        transactions.inTransaction(
+            () -> jobRepository.updateUploadOutcome(jobId, "NOT_PUBLISHED"));
+      }
       if (exception.authenticationFailure()) {
         accountRepository
             .findById(claimed.socialAccountId())

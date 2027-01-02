@@ -19,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -27,7 +26,6 @@ import tools.jackson.databind.JsonNode;
  * remote model discovery and pricing metadata, and exposes the credits endpoint for balance
  * snapshots (FR-AI-011).
  */
-@Component
 public class OpenRouterProviderAdapter extends OpenAiCompatibleProviderAdapter {
 
   public OpenRouterProviderAdapter(ProviderHttpTransport transport) {

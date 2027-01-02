@@ -13,9 +13,6 @@ public class SocialProperties {
   /** Base URL the OAuth providers call back to (defaults to the API's public URL). */
   private String oauthCallbackBaseUrl = "http://localhost:8080";
 
-  /** Optional hosted relay base URL for HOSTED_RELAY media delivery (empty = not configured). */
-  private String relayBaseUrl = "";
-
   private Google google = new Google();
   private Meta meta = new Meta();
   private Instagram instagram = new Instagram();
@@ -24,8 +21,6 @@ public class SocialProperties {
     private String authBaseUrl = "https://accounts.google.com";
     private String tokenBaseUrl = "https://oauth2.googleapis.com";
     private String apiBaseUrl = "https://www.googleapis.com";
-    private String clientId = "";
-    private String clientSecret = "";
     private List<String> scopes = List.of();
 
     public String getAuthBaseUrl() {
@@ -52,22 +47,6 @@ public class SocialProperties {
       this.apiBaseUrl = apiBaseUrl;
     }
 
-    public String getClientId() {
-      return clientId;
-    }
-
-    public void setClientId(String clientId) {
-      this.clientId = clientId;
-    }
-
-    public String getClientSecret() {
-      return clientSecret;
-    }
-
-    public void setClientSecret(String clientSecret) {
-      this.clientSecret = clientSecret;
-    }
-
     public List<String> getScopes() {
       return scopes;
     }
@@ -81,8 +60,6 @@ public class SocialProperties {
     private String authBaseUrl = "https://www.facebook.com";
     private String graphBaseUrl = "https://graph.facebook.com";
     private String apiVersion = "v23.0";
-    private String clientId = "";
-    private String clientSecret = "";
 
     /**
      * Request {@code instagram_manage_insights} when connecting Instagram. Off by default: Meta
@@ -123,26 +100,11 @@ public class SocialProperties {
       this.apiVersion = apiVersion;
     }
 
-    public String getClientId() {
-      return clientId;
-    }
-
-    public void setClientId(String clientId) {
-      this.clientId = clientId;
-    }
-
-    public String getClientSecret() {
-      return clientSecret;
-    }
-
-    public void setClientSecret(String clientSecret) {
-      this.clientSecret = clientSecret;
-    }
   }
 
   public static class Instagram {
-    private int statusPolls = 10;
-    private long pollDelayMs = 2000;
+    private int statusPolls = 60;
+    private long pollDelayMs = 5000;
 
     public int getStatusPolls() {
       return statusPolls;
@@ -178,14 +140,6 @@ public class SocialProperties {
 
   public void setOauthCallbackBaseUrl(String oauthCallbackBaseUrl) {
     this.oauthCallbackBaseUrl = oauthCallbackBaseUrl;
-  }
-
-  public String getRelayBaseUrl() {
-    return relayBaseUrl;
-  }
-
-  public void setRelayBaseUrl(String relayBaseUrl) {
-    this.relayBaseUrl = relayBaseUrl;
   }
 
   public Google getGoogle() {

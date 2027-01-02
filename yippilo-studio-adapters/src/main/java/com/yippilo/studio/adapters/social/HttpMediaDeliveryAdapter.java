@@ -2,102 +2,79 @@ package com.yippilo.studio.adapters.social;
 
 import com.yippilo.studio.application.media.port.ObjectStorageException;
 import com.yippilo.studio.application.media.port.ObjectStoragePort;
-import com.yippilo.studio.application.social.MediaRelayService;
 import com.yippilo.studio.application.social.port.MediaDeliveryPort;
-import com.yippilo.studio.domain.social.MediaDeliveryConfig;
-import com.yippilo.studio.domain.social.MediaDeliveryMode;
+import com.yippilo.studio.application.social.port.StagingBucketPort;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * Media-delivery adapter (SRS §3.2, T052/T053). {@code TEMPORARY_SIGNED_HOSTING} issues a
- * short-lived presigned object-storage URL (signed for the configured public endpoint); {@code
- * DIRECT_PUBLIC_HTTPS} maps the object key under a configured public HTTPS base URL with a signed
- * query (best effort, using the storage presigner when available); {@code HOSTED_RELAY} is not
- * configured in the local build and fails explicitly. Every produced URL runs through a
- * reachability probe (HTTP GET with a range header) before publishing uses it.
+ * Media-delivery adapter (SRS §3.2, T052/T053): stages videos in Firebase Storage for platforms
+ * that download them, presigns internal storage URLs for uploads this service performs, and probes
+ * every URL (HTTP GET with a range header) before publishing uses it.
  */
 public class HttpMediaDeliveryAdapter implements MediaDeliveryPort {
 
-  /** Public endpoint backing the presigned URLs, and relay configuration when supported. */
-  public record Settings(String relayBaseUrl) {}
+  private static final String STAGING_PREFIX = "publish-staging/";
+  private static final Logger log = LoggerFactory.getLogger(HttpMediaDeliveryAdapter.class);
 
   private final ObjectStoragePort storage;
   private final SocialHttpTransport transport;
-  private final Settings settings;
-  private final MediaRelayService relay;
-
-  public HttpMediaDeliveryAdapter(
-      ObjectStoragePort storage, SocialHttpTransport transport, Settings settings) {
-    this(storage, transport, settings, null);
-  }
+  private final StagingBucketPort stagingBucket;
+  private final Supplier<Optional<StagingBucketPort.Access>> access;
 
   public HttpMediaDeliveryAdapter(
       ObjectStoragePort storage,
       SocialHttpTransport transport,
-      Settings settings,
-      MediaRelayService relay) {
+      StagingBucketPort stagingBucket,
+      Supplier<Optional<StagingBucketPort.Access>> access) {
     this.storage = storage;
     this.transport = transport;
-    this.settings = settings;
-    this.relay = relay;
+    this.stagingBucket = stagingBucket;
+    this.access = access;
   }
 
   @Override
-  public DeliveredMedia deliver(MediaDeliveryConfig config, String objectKey, String contentType) {
-    if (config.mode() == MediaDeliveryMode.HOSTED_RELAY) {
-      if (settings.relayBaseUrl() == null || settings.relayBaseUrl().isBlank()) {
-        throw new MediaDeliveryException(
-            "MEDIA_DELIVERY_NOT_CONFIGURED",
-            "HOSTED_RELAY media delivery requires a configured relay base URL.");
-      }
-      if (relay == null) {
-        throw new MediaDeliveryException(
-            "MEDIA_DELIVERY_NOT_CONFIGURED",
-            "HOSTED_RELAY media delivery requires the studio media relay, which is not enabled.");
-      }
-      Duration ttl = Duration.ofSeconds(config.signedUrlTtlSeconds());
-      String url = stripSlash(settings.relayBaseUrl()) + relay.signedPath(objectKey, ttl);
+  public DeliveredMedia stage(String objectKey, String contentType, Duration ttl) {
+    StagingBucketPort.Access bucket =
+        access
+            .get()
+            .orElseThrow(() ->
+                new MediaDeliveryException(
+                    "FIREBASE_STORAGE_NOT_CONFIGURED",
+                    "Set up Firebase Storage under Admin Settings before publishing to Instagram"
+                        + " or Facebook."));
+    String name = STAGING_PREFIX + UUID.randomUUID() + ".mp4";
+    try (InputStream content = storage.openStream(objectKey)) {
+      stagingBucket.upload(bucket, name, content, contentType);
       return new DeliveredMedia(
-          url, config.mode().name(), Instant.now().plus(ttl), null, objectKey);
+          stagingBucket.signedUrl(bucket, name, ttl).toString(),
+          "FIREBASE_STAGING",
+          Instant.now().plus(ttl),
+          name,
+          objectKey);
+    } catch (IOException | RuntimeException exception) {
+      log.warn("Could not stage {} in Firebase Storage", objectKey, exception);
+      delete(bucket, name);
+      throw new MediaDeliveryException(
+          "FIREBASE_STAGING_FAILED", "The video could not be uploaded to Firebase Storage.");
     }
-    if (config.mode() == MediaDeliveryMode.DIRECT_PUBLIC_HTTPS) {
-      if (config.publicBaseUrl() == null) {
-        throw new MediaDeliveryException(
-            "MEDIA_DELIVERY_NOT_CONFIGURED",
-            "DIRECT_PUBLIC_HTTPS media delivery requires a public HTTPS base URL.");
-      }
-      // Direct public HTTPS: the object is publicly readable under the configured base URL; an
-      // expiring signed URL is still produced so publishing links expire.
-      return signed(objectKey, config);
-    }
-    return signed(objectKey, config);
-  }
-
-  private DeliveredMedia signed(String objectKey, MediaDeliveryConfig config) {
-    return signed(objectKey, config, false);
   }
 
   @Override
-  public DeliveredMedia deliverInternal(
-      MediaDeliveryConfig config, String objectKey, String contentType) {
-    // Signed against the storage endpoint this service talks to, so the service can read the object
-    // even when the browser-facing endpoint is a loopback/local address.
-    return signed(objectKey, config, true);
-  }
-
-  private DeliveredMedia signed(String objectKey, MediaDeliveryConfig config, boolean internal) {
+  public DeliveredMedia deliverInternal(String objectKey, String contentType, Duration ttl) {
     try {
-      Duration ttl = Duration.ofSeconds(config.signedUrlTtlSeconds());
-      URI url =
-          internal
-              ? storage.presignedInternalGetUrl(objectKey, ttl)
-              : storage.presignedGetUrl(objectKey, ttl);
       return new DeliveredMedia(
-          url.toString(),
-          internal ? "INTERNAL_SIGNED" : config.mode().name(),
+          storage.presignedInternalGetUrl(objectKey, ttl).toString(),
+          "INTERNAL_SIGNED",
           Instant.now().plus(ttl),
           null,
           objectKey);
@@ -147,14 +124,30 @@ public class HttpMediaDeliveryAdapter implements MediaDeliveryPort {
 
   @Override
   public void revoke(DeliveredMedia media) {
-    // Presigned URLs expire on their own; there is no remote revocation call for object storage.
+    if (media.revokeToken() != null) {
+      access.get().ifPresent(bucket -> delete(bucket, media.revokeToken()));
+    }
   }
 
-  private static String stripSlash(String value) {
-    String trimmed = value.trim();
-    while (trimmed.endsWith("/")) {
-      trimmed = trimmed.substring(0, trimmed.length() - 1);
+  @Override
+  public int purgeStaged(Instant cutoff) {
+    try {
+      return access
+          .get()
+          .map(bucket -> stagingBucket.deleteOlderThan(bucket, STAGING_PREFIX, cutoff))
+          .orElse(0);
+    } catch (RuntimeException exception) {
+      log.warn("Could not purge old staged videos from Firebase Storage", exception);
+      return 0;
     }
-    return trimmed;
+  }
+
+  private void delete(StagingBucketPort.Access bucket, String name) {
+    try {
+      stagingBucket.delete(bucket, name);
+    } catch (RuntimeException exception) {
+      // The hourly purge retries leftovers.
+      log.warn("Could not delete staged video {}", name, exception);
+    }
   }
 }

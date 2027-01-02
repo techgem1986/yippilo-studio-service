@@ -1,20 +1,18 @@
 package com.yippilo.studio.api.security;
 
+import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseToken;
 import jakarta.annotation.PreDestroy;
-import java.io.FileInputStream;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.stereotype.Service;
 
 /**
- * Verifies Firebase ID tokens issued by the client-side Firebase SDK. On first use the Firebase
- * Admin SDK is initialized from either a service-account file or inline JSON.
+ * Verifies Firebase ID tokens issued by the client-side Firebase SDK: signature, expiry and
+ * project. Disabled users are blocked by the application's own account status.
  */
 @Service
 public class FirebaseTokenService implements InitializingBean {
@@ -37,26 +35,14 @@ public class FirebaseTokenService implements InitializingBean {
       throw new IllegalStateException("Firebase is enabled but firebase.project-id is not configured.");
     }
     try {
-      FirebaseOptions.Builder optionsBuilder = FirebaseOptions.builder().setProjectId(properties.projectId());
-      InputStream serviceAccountStream;
-      if (properties.serviceAccountJson() != null && !properties.serviceAccountJson().isBlank()) {
-        serviceAccountStream =
-            new java.io.ByteArrayInputStream(
-                properties.serviceAccountJson().getBytes(StandardCharsets.UTF_8));
-      } else if (properties.serviceAccountPath() != null
-          && !properties.serviceAccountPath().isBlank()) {
-        serviceAccountStream = new FileInputStream(properties.serviceAccountPath());
-      } else {
-        throw new IllegalStateException(
-            "Firebase is enabled but neither firebase.service-account-json nor "
-                + "firebase.service-account-path is configured.");
-      }
-      try (serviceAccountStream) {
-        GoogleCredentials credentials = GoogleCredentials.fromStream(serviceAccountStream);
-        FirebaseOptions options = optionsBuilder.setCredentials(credentials).build();
-        this.firebaseApp = FirebaseApp.initializeApp(options, "yippilo-auth");
-        this.firebaseAuth = FirebaseAuth.getInstance(firebaseApp);
-      }
+      // The Admin SDK insists on credentials, but ID token verification never sends them.
+      FirebaseOptions options =
+          FirebaseOptions.builder()
+              .setProjectId(properties.projectId())
+              .setCredentials(GoogleCredentials.create(new AccessToken("unused", null)))
+              .build();
+      this.firebaseApp = FirebaseApp.initializeApp(options, "yippilo-auth");
+      this.firebaseAuth = FirebaseAuth.getInstance(firebaseApp);
     } catch (Exception ex) {
       throw new IllegalStateException("Failed to initialize Firebase Admin SDK", ex);
     }
@@ -82,7 +68,7 @@ public class FirebaseTokenService implements InitializingBean {
       throw new FirebaseTokenVerificationException("INVALID_TOKEN", "ID token is required.");
     }
     try {
-      return firebaseAuth.verifyIdToken(idToken, true);
+      return firebaseAuth.verifyIdToken(idToken);
     } catch (com.google.firebase.auth.FirebaseAuthException ex) {
       throw new FirebaseTokenVerificationException("INVALID_TOKEN", "Invalid or expired Firebase ID token.", ex);
     }

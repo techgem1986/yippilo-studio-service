@@ -31,11 +31,11 @@ public interface SocialOAuthProvider {
   }
 
   /**
-   * Where the effective app credentials come from: {@code ENVIRONMENT} (deployment variables),
-   * {@code APP_SETTINGS} (stored in-app by an administrator) or {@code NONE}.
+   * Where the effective app credentials come from: {@code APP_SETTINGS} (stored in-app by an
+   * administrator) or {@code NONE}.
    */
   default String credentialSource(SocialPlatform platform) {
-    return configured(platform) ? "ENVIRONMENT" : "NONE";
+    return configured(platform) ? "APP_SETTINGS" : "NONE";
   }
 
   /**

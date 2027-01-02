@@ -5,6 +5,7 @@ import com.yippilo.studio.domain.provider.ProviderModel;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -27,4 +28,7 @@ public interface ModelRepository {
   /** Replaces a model's capabilities and primary type (operator capability override). */
   void updateCapabilities(
       UUID id, Capability modelType, List<Capability> capabilities, Instant now);
+
+  /** Sets admin-entered prices that take precedence over discovered ones; {@code null} clears. */
+  void updatePriceOverride(UUID id, Map<String, Object> pricing, Instant now);
 }

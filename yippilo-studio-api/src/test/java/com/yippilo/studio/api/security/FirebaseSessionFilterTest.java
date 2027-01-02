@@ -38,7 +38,7 @@ class FirebaseSessionFilterTest {
     MockHttpSession session = (MockHttpSession) request.getSession();
     FilterChain chain = mock(FilterChain.class);
 
-    new FirebaseSessionFilter(new FirebaseProperties("project", "", "", true), users)
+    new FirebaseSessionFilter(new FirebaseProperties("project", true), users)
         .doFilter(request, new MockHttpServletResponse(), chain);
 
     assertThat(session.isInvalid()).isTrue();
@@ -61,7 +61,7 @@ class FirebaseSessionFilterTest {
     MockHttpServletRequest request = new MockHttpServletRequest();
     MockHttpSession session = (MockHttpSession) request.getSession();
 
-    new FirebaseSessionFilter(new FirebaseProperties("project", "", "", true), users)
+    new FirebaseSessionFilter(new FirebaseProperties("project", true), users)
         .doFilter(request, new MockHttpServletResponse(), mock(FilterChain.class));
 
     assertThat(session.isInvalid()).isTrue();

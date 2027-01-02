@@ -44,6 +44,9 @@ class SocialPublishingAdaptersWireMockTest {
   @BeforeEach
   void reset() {
     server.resetAll();
+    server.stubFor(
+        get(urlPathEqualTo("/graph/v23.0/page-1"))
+            .willReturn(aResponse().withStatus(200).withBody("{\"access_token\":\"page-token\"}")));
   }
 
   private static String base() {
@@ -142,7 +145,7 @@ class SocialPublishingAdaptersWireMockTest {
 
     FacebookPublishingAdapter facebook =
         new FacebookPublishingAdapter(
-            new FacebookPublishingAdapter.Settings(base() + "/graph", "v23.0"), TRANSPORT);
+            new FacebookPublishingAdapter.Settings(base() + "/graph", "v23.0", 1, 0), TRANSPORT);
     UploadSession fbSession =
         facebook.beginUpload(credentials("page-1"), metadata("T", "c", "PRIVATE"));
     assertThatThrownBy(() ->
@@ -169,5 +172,78 @@ class SocialPublishingAdaptersWireMockTest {
         instagram.upload(
             credentials("ig-1"), igSession, metadata(null, "Caption #tag", "PUBLIC"), mediaUrl());
     assertThat(igResult.externalPostId()).isEqualTo("ig-media-1");
+  }
+
+  @Test
+  void facebookKeepsTheStagedVideoUntilFacebookHasDownloadedIt() {
+    server.stubFor(
+        post(urlPathEqualTo("/graph/v23.0/page-1/videos"))
+            .willReturn(aResponse().withStatus(200).withBody("{\"id\":\"fb-1\"}")));
+    FacebookPublishingAdapter facebook =
+        new FacebookPublishingAdapter(
+            new FacebookPublishingAdapter.Settings(base() + "/graph", "v23.0", 2, 0), TRANSPORT);
+    PublishingMetadata metadata = metadata("T", "c", "PUBLIC");
+    UploadSession session = facebook.beginUpload(credentials("page-1"), metadata);
+
+    stubFacebookStatus("{\"status\":{\"uploading_phase\":{\"status\":\"in_progress\"}}}");
+    assertThat(
+            facebook
+                .upload(credentials("page-1"), session, metadata, mediaUrl())
+                .mediaStillNeeded())
+        .isTrue();
+
+    stubFacebookStatus("{\"status\":{\"uploading_phase\":{\"status\":\"complete\"}}}");
+    assertThat(
+            facebook
+                .upload(credentials("page-1"), session, metadata, mediaUrl())
+                .mediaStillNeeded())
+        .isFalse();
+    server.verify(
+        com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor(
+                urlPathEqualTo("/graph/v23.0/page-1/videos"))
+            .withHeader(
+                "Authorization",
+                com.github.tomakehurst.wiremock.client.WireMock.equalTo("Bearer page-token")));
+
+    stubFacebookStatus("{\"status\":{\"video_status\":\"error\"}}");
+    assertThatThrownBy(
+            () -> facebook.upload(credentials("page-1"), session, metadata, mediaUrl()))
+        .isInstanceOf(PublishingProviderException.class)
+        .hasMessageContaining("could not process");
+  }
+
+  @Test
+  void facebookRejectionsCarryMetasReason() {
+    server.stubFor(
+        post(urlPathEqualTo("/graph/v23.0/page-1/videos"))
+            .willReturn(
+                aResponse()
+                    .withStatus(400)
+                    .withBody("{\"error\":{\"message\":\"Bad video\",\"code\":100}}")));
+    FacebookPublishingAdapter facebook =
+        new FacebookPublishingAdapter(
+            new FacebookPublishingAdapter.Settings(base() + "/graph", "v23.0", 1, 0), TRANSPORT);
+    PublishingMetadata metadata = metadata("T", "c", "PUBLIC");
+    UploadSession session = facebook.beginUpload(credentials("page-1"), metadata);
+
+    assertThatThrownBy(
+            () -> facebook.upload(credentials("page-1"), session, metadata, mediaUrl()))
+        .hasMessageContaining("HTTP 400")
+        .hasMessageContaining("Meta says: Bad video (code 100)");
+  }
+
+  @Test
+  void metaPublishingExplainsThatFirebaseStorageMustBeSetUp() {
+    HttpMediaDeliveryAdapter delivery =
+        new HttpMediaDeliveryAdapter(null, TRANSPORT, null, java.util.Optional::empty);
+    assertThatThrownBy(
+            () -> delivery.stage("out.mp4", "video/mp4", java.time.Duration.ofHours(1)))
+        .hasMessageContaining("Set up Firebase Storage under Admin Settings");
+  }
+
+  private static void stubFacebookStatus(String body) {
+    server.stubFor(
+        get(urlPathEqualTo("/graph/v23.0/fb-1"))
+            .willReturn(aResponse().withStatus(200).withBody(body)));
   }
 }

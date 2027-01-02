@@ -167,7 +167,7 @@ public final class ProviderDtos {
   public record AddCredentialRequest(
       @NotNull UUID providerId,
       @NotBlank @Size(max = 120) String credentialName,
-      @NotBlank @Pattern(regexp = "BYOK|MANAGED") String billingMode,
+      @NotBlank @Pattern(regexp = "BYOK") String billingMode,
       @NotBlank @Size(min = 8, max = 4096) String apiKey,
       @DecimalMin("0") BigDecimal monthlyBudgetUsd) {}
 

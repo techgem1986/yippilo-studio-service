@@ -22,14 +22,12 @@ import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.springframework.stereotype.Component;
 
 /**
  * Pollinations image adapter (SRS §4.2). Pollinations does not require an API key: validation
  * checks endpoint reachability and the static catalog is labelled as a snapshot rather than remote
  * discovery. Only IMAGE is implemented.
  */
-@Component
 public class PollinationsProviderAdapter implements ProviderAdapter, ImageGenerationProvider {
 
   private final ProviderHttpTransport transport;

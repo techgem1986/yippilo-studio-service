@@ -1,8 +1,6 @@
 package com.yippilo.studio.api.social;
 
 import static com.yippilo.studio.api.social.SocialDtos.ConnectAccountRequest;
-import static com.yippilo.studio.api.social.SocialDtos.MediaDeliveryConfigResponse;
-import static com.yippilo.studio.api.social.SocialDtos.MediaDeliveryRequest;
 import static com.yippilo.studio.api.social.SocialDtos.OAuthAppRequest;
 import static com.yippilo.studio.api.social.SocialDtos.OAuthAppResponse;
 import static com.yippilo.studio.api.social.SocialDtos.OAuthStartResponse;
@@ -12,7 +10,6 @@ import static com.yippilo.studio.api.social.SocialDtos.SocialAccountResponse;
 import com.yippilo.studio.api.web.UserContextResolver;
 import com.yippilo.studio.api.web.UserContextResolver.UserContext;
 import com.yippilo.studio.application.shared.ApplicationException;
-import com.yippilo.studio.application.social.MediaDeliveryService;
 import com.yippilo.studio.application.social.SocialAccountService;
 import com.yippilo.studio.application.social.SocialOAuthAppService;
 import com.yippilo.studio.domain.social.SocialAccount;
@@ -39,7 +36,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Social account OAuth and media-delivery endpoints (FR-SOC-001/004/007/010/011). */
+/** Social account OAuth endpoints (FR-SOC-001/004/007/010/011). */
 @RestController
 @RequestMapping("/api/v1/social")
 @Tag(name = "Social")
@@ -49,19 +46,16 @@ public class SocialController {
 
   private final SocialAccountService accountService;
   private final SocialOAuthAppService oauthAppService;
-  private final MediaDeliveryService mediaDeliveryService;
   private final UserContextResolver contextResolver;
   private final String frontendBaseUrl;
 
   public SocialController(
       SocialAccountService accountService,
       SocialOAuthAppService oauthAppService,
-      MediaDeliveryService mediaDeliveryService,
       UserContextResolver contextResolver,
       @Value("${yippilo.social.frontend-base-url:http://localhost:3000}") String frontendBaseUrl) {
     this.accountService = accountService;
     this.oauthAppService = oauthAppService;
-    this.mediaDeliveryService = mediaDeliveryService;
     this.contextResolver = contextResolver;
     this.frontendBaseUrl = frontendBaseUrl;
   }
@@ -181,31 +175,6 @@ public class SocialController {
     UserContext context = contextResolver.resolve(authentication, request);
     accountService.disconnect(context.userId(), context.userId(), id);
     return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
-  }
-
-  @GetMapping("/media-delivery")
-  @Operation(summary = "Current media-delivery configuration and readiness")
-  public MediaDeliveryConfigResponse mediaDelivery(
-      Authentication authentication, HttpServletRequest request) {
-    UserContext context = contextResolver.resolve(authentication, request);
-    return MediaDeliveryConfigResponse.from(
-        mediaDeliveryService.get(context.userId(), context.userId()));
-  }
-
-  @PutMapping("/media-delivery")
-  @Operation(summary = "Configure direct public HTTPS, temporary signed hosting or hosted relay")
-  public MediaDeliveryConfigResponse updateMediaDelivery(
-      @RequestBody MediaDeliveryRequest body,
-      Authentication authentication,
-      HttpServletRequest request) {
-    UserContext context = contextResolver.resolve(authentication, request);
-    return MediaDeliveryConfigResponse.from(
-        mediaDeliveryService.update(
-            context.userId(),
-            context.userId(),
-            body.mode(),
-            body.publicBaseUrl(),
-            body.signedUrlTtlSeconds()));
   }
 
   private ResponseEntity<Void> redirect(String query) {

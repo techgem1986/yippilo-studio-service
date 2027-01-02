@@ -16,8 +16,7 @@ import java.util.List;
 /**
  * Seeds the built-in provider catalog into the platform-wide registry (FR-AI-001). Provider rows
  * are global after the workspace removal, so the catalog is topped up once at startup. Only static,
- * public endpoints are seeded; custom OpenAI-compatible endpoints are registered by an
- * administrator.
+ * public endpoints with registered adapters are seeded.
  */
 public final class ProviderCatalogSeeder {
 

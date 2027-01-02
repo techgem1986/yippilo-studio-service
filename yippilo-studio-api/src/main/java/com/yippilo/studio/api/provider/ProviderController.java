@@ -63,7 +63,7 @@ public class ProviderController {
 
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
-  @Operation(summary = "Register a provider or custom OpenAI-compatible endpoint")
+  @Operation(summary = "Register a supported AI provider")
   public ProviderResponse register(
       @Valid @RequestBody RegisterProviderRequest body,
       Authentication authentication,
@@ -150,7 +150,7 @@ public class ProviderController {
 
   @PostMapping("/credentials")
   @ResponseStatus(HttpStatus.CREATED)
-  @Operation(summary = "Add an encrypted BYOK or MANAGED credential")
+  @Operation(summary = "Add an encrypted BYOK credential")
   public CredentialResponse addCredential(
       @Valid @RequestBody AddCredentialRequest body,
       Authentication authentication,
@@ -215,7 +215,7 @@ public class ProviderController {
       return BillingMode.valueOf(value);
     } catch (IllegalArgumentException exception) {
       throw ApplicationException.validation(
-          "INVALID_BILLING_MODE", "Billing mode must be BYOK or MANAGED.");
+          "INVALID_BILLING_MODE", "New provider credentials must use BYOK.");
     }
   }
 

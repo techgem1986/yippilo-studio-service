@@ -14,8 +14,9 @@ import com.yippilo.studio.application.provider.port.SecretCipher;
 import com.yippilo.studio.application.shared.port.AuditPort;
 import com.yippilo.studio.application.shared.port.IdGenerator;
 import com.yippilo.studio.application.shared.port.TransactionRunner;
+import com.yippilo.studio.application.provider.billing.port.ServiceAccountInspector;
+import com.yippilo.studio.application.social.FirebaseStorageSettingsService;
 import com.yippilo.studio.application.social.MediaDeliveryService;
-import com.yippilo.studio.application.social.MediaRelayService;
 import com.yippilo.studio.application.social.OAuthStateService;
 import com.yippilo.studio.application.social.PublishMetadataService;
 import com.yippilo.studio.application.social.PublishNowService;
@@ -27,14 +28,13 @@ import com.yippilo.studio.application.social.SocialOAuthAppService;
 import com.yippilo.studio.application.social.SocialTokenCipher;
 import com.yippilo.studio.application.social.SocialTokenScopeMigrationService;
 import com.yippilo.studio.application.social.port.EngagementRepository;
-import com.yippilo.studio.application.social.port.MediaDeliveryConfigRepository;
+import com.yippilo.studio.application.social.port.FirebaseStorageRepository;
 import com.yippilo.studio.application.social.port.MediaDeliveryPort;
-import com.yippilo.studio.application.social.port.OAuthAppCredentials;
+import com.yippilo.studio.application.social.port.StagingBucketPort;
 import com.yippilo.studio.application.social.port.PublishingAttemptRepository;
 import com.yippilo.studio.application.social.port.PublishingJobRepository;
 import com.yippilo.studio.application.social.port.SocialAccountRepository;
 import com.yippilo.studio.application.social.port.SocialOAuthAppRepository;
-import com.yippilo.studio.application.social.port.SocialOAuthCredentialSource;
 import com.yippilo.studio.application.social.port.SocialOAuthProvider;
 import com.yippilo.studio.application.social.port.SocialPublishingProvider;
 import com.yippilo.studio.application.video.RenderQualityGate;
@@ -42,7 +42,6 @@ import com.yippilo.studio.application.video.port.VideoProjectRepository;
 import com.yippilo.studio.application.video.port.VideoRenderRepository;
 import java.time.Clock;
 import java.util.List;
-import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationRunner;
@@ -75,31 +74,9 @@ public class SocialConfiguration {
 
   // ---- OAuth providers ----
 
-  /**
-   * Deployment-level OAuth app credentials (environment variables). When present they take
-   * precedence over the admin-managed app settings, so a hosted deployment can lock the platform
-   * OAuth app and tenants cannot change it.
-   */
-  @Bean
-  public SocialOAuthCredentialSource socialOAuthCredentialSource(SocialProperties properties) {
-    return provider -> {
-      SocialProperties.Google google = properties.getGoogle();
-      SocialProperties.Meta meta = properties.getMeta();
-      OAuthAppCredentials credentials =
-          switch (provider) {
-            case "google" ->
-                new OAuthAppCredentials(google.getClientId(), google.getClientSecret());
-            case "meta" -> new OAuthAppCredentials(meta.getClientId(), meta.getClientSecret());
-            default -> null;
-          };
-      return Optional.ofNullable(credentials).filter(OAuthAppCredentials::complete);
-    };
-  }
-
   @Bean
   public SocialOAuthAppService socialOAuthAppService(
       SocialOAuthAppRepository appRepository,
-      SocialOAuthCredentialSource environmentCredentials,
       SecretCipher secretCipher,
       AdminGuard adminGuard,
       TransactionRunner transactions,
@@ -107,7 +84,6 @@ public class SocialConfiguration {
       Clock clock) {
     return new SocialOAuthAppService(
         appRepository,
-        environmentCredentials,
         secretCipher,
         adminGuard,
         transactions,
@@ -160,7 +136,10 @@ public class SocialConfiguration {
       SocialProperties properties, SocialHttpTransport transport) {
     return new FacebookPublishingAdapter(
         new FacebookPublishingAdapter.Settings(
-            properties.getMeta().getGraphBaseUrl(), properties.getMeta().getApiVersion()),
+            properties.getMeta().getGraphBaseUrl(),
+            properties.getMeta().getApiVersion(),
+            properties.getInstagram().getStatusPolls(),
+            properties.getInstagram().getPollDelayMs()),
         transport);
   }
 
@@ -177,28 +156,26 @@ public class SocialConfiguration {
   }
 
   @Bean
-  public MediaRelayService mediaRelayService(SecretCipher secretCipher, Clock clock) {
-    return new MediaRelayService(secretCipher, clock);
+  public FirebaseStorageSettingsService firebaseStorageSettingsService(
+      FirebaseStorageRepository repository,
+      StagingBucketPort stagingBucket,
+      ServiceAccountInspector inspector,
+      SecretCipher secretCipher,
+      AdminGuard adminGuard,
+      AuditPort auditPort,
+      Clock clock) {
+    return new FirebaseStorageSettingsService(
+        repository, stagingBucket, inspector, secretCipher, adminGuard, auditPort, clock);
   }
 
   @Bean
   public MediaDeliveryPort mediaDeliveryPort(
       ObjectStoragePort objectStoragePort,
       SocialHttpTransport transport,
-      SocialProperties properties,
-      MediaRelayService mediaRelayService) {
-    // The relay serves media from the API's own public origin: an explicit relay base URL wins,
-    // otherwise the OAuth callback base URL is reused (one public exposure of the API then covers
-    // OAuth callbacks and media publishing).
-    String relayBaseUrl =
-        properties.getRelayBaseUrl() == null || properties.getRelayBaseUrl().isBlank()
-            ? properties.getOauthCallbackBaseUrl()
-            : properties.getRelayBaseUrl();
+      StagingBucketPort stagingBucket,
+      FirebaseStorageSettingsService firebaseStorage) {
     return new HttpMediaDeliveryAdapter(
-        objectStoragePort,
-        transport,
-        new HttpMediaDeliveryAdapter.Settings(relayBaseUrl),
-        mediaRelayService);
+        objectStoragePort, transport, stagingBucket, firebaseStorage::access);
   }
 
   @Bean
@@ -226,14 +203,8 @@ public class SocialConfiguration {
 
   @Bean
   public MediaDeliveryService mediaDeliveryService(
-      MediaDeliveryConfigRepository configRepository,
-      MediaDeliveryPort mediaDeliveryPort,
-      AdminGuard adminGuard,
-      AuditPort auditPort,
-      TransactionRunner transactions,
-      Clock clock) {
-    return new MediaDeliveryService(
-        configRepository, mediaDeliveryPort, adminGuard, auditPort, transactions, clock);
+      MediaDeliveryPort mediaDeliveryPort, Clock clock) {
+    return new MediaDeliveryService(mediaDeliveryPort, clock);
   }
 
   @Bean

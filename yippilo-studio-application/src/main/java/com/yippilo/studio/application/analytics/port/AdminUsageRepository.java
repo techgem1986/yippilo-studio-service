@@ -10,28 +10,33 @@ import java.util.List;
  */
 public interface AdminUsageRepository {
 
-  /** Totals across one time range; {@code actualCostRows} counts rows reporting provider cost. */
-  record UsageTotals(
-      long calls,
-      long inputTokens,
-      long outputTokens,
+  /**
+   * Usage rows that share provider, task, model, unit and the flags that decide whether their
+   * numbers are actual, estimated or unknown.
+   *
+   * @param unit {@code null} when nothing was measured
+   * @param measured usage was reported by the provider or counted exactly
+   * @param costReported rows carry a charge confirmed by the provider or the owner
+   */
+  record UsageSlice(
+      String providerKey,
+      String providerLabel,
+      String task,
+      String modelKey,
+      String modelLabel,
+      String unit,
+      boolean measured,
+      boolean succeeded,
+      boolean costKnown,
+      boolean costReported,
+      long rows,
+      long attempts,
+      BigDecimal quantity,
       BigDecimal estimatedCost,
-      BigDecimal actualCost,
-      BigDecimal totalCost,
-      long actualCostRows) {}
+      BigDecimal actualCost) {}
 
-  /** One breakdown bucket (provider, task or model) with call counts and cost totals. */
-  record BreakdownRow(
-      String key,
-      String label,
-      long calls,
-      long inputTokens,
-      long outputTokens,
-      BigDecimal estimatedCost,
-      BigDecimal totalCost) {}
-
-  /** Usage per time bucket (hour/day/week). */
-  record UsageBucket(Instant bucketStart, long calls, BigDecimal spend) {}
+  /** Calls and estimated spend per time bucket (hour/day/week). */
+  record UsageBucket(Instant bucketStart, long calls, BigDecimal estimatedSpend) {}
 
   /** Video counts per time bucket (hour/day/week). */
   record CountBucket(Instant bucketStart, long count) {}
@@ -42,13 +47,7 @@ public interface AdminUsageRepository {
 
   long countTerminalPublishingJobs(Instant from, Instant to);
 
-  UsageTotals usageTotals(Instant from, Instant to);
-
-  List<BreakdownRow> usageByProvider(Instant from, Instant to);
-
-  List<BreakdownRow> usageByTask(Instant from, Instant to);
-
-  List<BreakdownRow> usageByModel(Instant from, Instant to);
+  List<UsageSlice> usageSlices(Instant from, Instant to);
 
   /**
    * @param unit one of {@code hour}, {@code day}, {@code week}

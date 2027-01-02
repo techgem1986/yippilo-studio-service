@@ -23,7 +23,7 @@ class ProviderReservationPersistenceIT extends AbstractIntegrationTest {
   @Autowired private JdbcClient jdbc;
   @Autowired private SpendReservationRepository reservations;
   @Autowired private ProviderAdmissionService admission;
-  @Autowired private com.yippilo.studio.application.settings.SystemSettingsService settings;
+  @Autowired private com.yippilo.studio.application.settings.QualityGateSettingsService settings;
   @Autowired private com.yippilo.studio.application.video.RenderQualityGate qualityGate;
 
   @Test
@@ -40,16 +40,16 @@ class ProviderReservationPersistenceIT extends AbstractIntegrationTest {
             "ADMIN")
         .update();
     try {
-      settings.updateQualityGate(adminId, false);
+      settings.update(adminId, false);
       assertThat(qualityGate.check((com.yippilo.studio.domain.video.VideoRender) null).allowed())
           .isTrue();
-      settings.updateQualityGate(adminId, true);
+      settings.update(adminId, true);
       assertThat(qualityGate.check((com.yippilo.studio.domain.video.VideoRender) null).allowed())
           .isFalse();
-      assertThatThrownBy(() -> settings.updateQualityGate(UUID.randomUUID(), false))
+      assertThatThrownBy(() -> settings.update(UUID.randomUUID(), false))
           .hasMessageContaining("Administrator");
     } finally {
-      settings.updateQualityGate(adminId, true);
+      settings.update(adminId, true);
     }
   }
 

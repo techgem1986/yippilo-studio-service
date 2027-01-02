@@ -4,5 +4,7 @@ package com.yippilo.studio.domain.provider;
 public enum UsageSource {
   PROVIDER_REPORTED,
   USER_REPORTED,
+  /** Counted exactly by the application (images, characters). */
+  MEASURED,
   ESTIMATED
 }
